@@ -10,3 +10,7 @@ __pycache__/
 .vscode/
 # Local Codex CLI rules/permissions are machine-local; never commit them.
 .codex/
+# Build artifacts (python3 -m build) are release outputs, never committed; see doc/RELEASING.md.
+/dist/
+/build/
+/*.egg-info/
