@@ -1385,7 +1385,9 @@ class _E2EBase(unittest.TestCase):
                     raise
 
     def select_project(self) -> None:
-        values = json.loads(self.page.rpc("optionValues"))
+        # The select is cleared and refilled by loadProjects(); assert only
+        # after a bounded wait so an in-flight refetch is not read as absence.
+        values = self._wait_option_value(self.project_id)
         self.assertIn(self.project_id, values)
         self.assertEqual("ok", self.page.rpc("setSelect", "#project-select",
                                             self.project_id))
@@ -1430,6 +1432,51 @@ class _E2EBase(unittest.TestCase):
             " ? __e2e.logText() : ''",
             timeout=timeout, what=f"log line containing {fragment!r}")
         return str(text)
+
+    def _option_values(self) -> list[str]:
+        return json.loads(self.page.rpc("optionValues"))
+
+    def _wait_option_value(self, expected: str, *, timeout: float = 25.0,
+                           what: str = "") -> list[str]:
+        """Bounded poll until the project select really offers ``expected``.
+
+        ``loadProjects()`` clears the select before it refetches, so ``[]`` is
+        a legitimate transient state (notably right after a restart, when the
+        page also re-renders the no-project option).  A JS ``indexOf("")``
+        probe is vacuously true against any string and therefore proves
+        nothing; this helper requires a non-empty option list *and* the value
+        to be present.  Returns the observed values so callers can keep their
+        stricter assertions; ``self.fail`` carries the last observation.
+        """
+        deadline = time.monotonic() + timeout
+        last: list[str] = []
+        while time.monotonic() < deadline:
+            last = self._option_values()
+            if last and expected in last:
+                return last
+            time.sleep(0.1)
+        self.fail(
+            f"project options never offered {expected!r} within {timeout}s"
+            f" ({what or 'option value'}); last observed: {last!r}")
+
+    def _wait_banner(self, fragment: str, *,
+                     timeout: float = 15.0) -> str:
+        """Bounded poll until the banner text contains ``fragment``.
+
+        Banners are written by async refresh/stream callbacks and by click
+        handlers, so a neighbouring chip/DOM signal does not imply the banner
+        has already been painted.
+        """
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            last = str(self.page.rpc("banner"))
+            if fragment in last:
+                return last
+            time.sleep(0.1)
+        self.fail(
+            f"banner never contained {fragment!r} within {timeout}s;"
+            f" last observed: {last[:300]!r}")
 
     # -- durable facts ------------------------------------------------------------
 
@@ -1516,7 +1563,10 @@ class M306AuthAndServerAbsenceTests(_E2EBase):
         self.page.wait(
             "__e2e.mainText().indexOf('No project exists') !== -1",
             timeout=25, what="honest no-project state")
-        values = json.loads(self.page.rpc("optionValues"))
+        # "" is in [""] but JS indexOf("") matches ANY string, so a bounded
+        # poll must demand a non-empty option list first (see helper).
+        values = self._wait_option_value(
+            "", timeout=25, what="honest no-project option rendered")
         self.assertEqual([""], values,
                          "empty store must present the honest no-project option")
         self.assertIn("(no projects in the store)", self.page.js(
@@ -1548,7 +1598,7 @@ class M306AuthAndServerAbsenceTests(_E2EBase):
         self.page.click_css("#refresh")
         self.page.wait("__e2e.chip() === 'server: unreachable'",
                       what="unreachable chip")
-        banner = self.page.rpc("banner")
+        banner = self._wait_banner("API unreachable")
         self.assertIn("API unreachable", banner)
         # The app stays interactive and honest while offline (no crash, no
         # fabricated data, no lost page state): the shell, its nav, and the
@@ -1566,12 +1616,13 @@ class M306AuthAndServerAbsenceTests(_E2EBase):
         self.page.click_css("#refresh")
         self.page.wait("__e2e.chip().indexOf('up') !== -1",
                       what="chip up after backend restart")
-        self.page.wait(
-            f"__e2e.optionValues().indexOf({json.dumps(self.project_id)})"
-            " !== -1 ? JSON.stringify(true) : ''",
-            timeout=25, what="projects load again after recovery")
-        self.assertIn(self.project_id,
-                     json.loads(self.page.rpc("optionValues")))
+        # Recovery must prove the option list is non-empty AND carries the
+        # expected value: after a restart the select is cleared before the
+        # refetch, and for the no-project store the expected value is "",
+        # which a bare JS indexOf("") would match against the empty list.
+        self._wait_option_value(
+            self.project_id, timeout=25,
+            what="projects load again after recovery")
         self.assert_no_page_errors()
 
 
@@ -2044,7 +2095,8 @@ class M306EventStreamTests(_E2EBase):
 
         # disconnect: the store keeps growing, the page just stops tailing.
         self.page.click_button("Disconnect")
-        self.assertIn("Disconnected from the stream", self.page.rpc("banner"))
+        self.assertIn("Disconnected from the stream",
+                      self._wait_banner("Disconnected from the stream"))
         self._make_events(2, "missed")
         rest_total = len(self.rest_event_seqs())
         missed_count = rest_total - len(seqs)
@@ -2136,7 +2188,8 @@ class M306EventStreamTests(_E2EBase):
         # Disconnect: the live line is removed entirely (no frozen
         # "connecting… seq N" tail), the badge keeps the true cursor.
         self.page.click_button("Disconnect")
-        self.assertIn("Disconnected from the stream", self.page.rpc("banner"))
+        self.assertIn("Disconnected from the stream",
+                      self._wait_banner("Disconnected from the stream"))
         snap = chrome()
         self.assertEqual(snap["spinner"], "",
                        "a stopped stream must not leave a stream line behind")
