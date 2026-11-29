@@ -7,7 +7,15 @@ name = "teamcraft"
 version = "0.2.0.dev0"
 description = "Local-first orchestration boundaries for TeamCraft"
 readme = "README.md"
+license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+]
 # M3-01 API security shell: FastAPI serves the guarded HTTP surface and
 # Uvicorn is the default ASGI server (loopback bind enforced in
 # teamcraft/api/config.py + serve.py, not by these libraries).

@@ -337,7 +337,7 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py wake-reconcile --wake-id WAK
   --evidence-json '{"observed": "..."}'
 ```
 
-Ambiguous deliveries become `unknown` and are never resent automatically; `--resolution not-submitted` blocks the Wake instead of triggering a resend; acknowledgement requires the native CEO session id printed in the Wake prompt and moves the acknowledgement cursor forward monotonically. Real-Herdr delivery, restart recovery, and identity-drift verification are deferred and remain unverified — see [`doc/M2-09_WAKE_DISPATCH_STATUS.md`](doc/M2-09_WAKE_DISPATCH_STATUS.md).
+Ambiguous deliveries become `unknown` and are never resent automatically; `--resolution not-submitted` blocks the Wake instead of triggering a resend; acknowledgement requires the native CEO session id printed in the Wake prompt and moves the acknowledgement cursor forward monotonically. Real-Herdr delivery has since been reproduced at runner level (`submitted`/`delivered`, §12.54), but **the CEO did not ack it** (`ceo_acknowledged=false`, `acknowledged_seq=0`); restart recovery was not separately demonstrated, and identity drift is only partially reproduced (a stale session-id replay was rejected at the identity gate with zero prompts sent). Auto-start remains off, and cloud forward dispatch is still PENDING — see [`doc/M2-09_WAKE_DISPATCH_STATUS.md`](doc/M2-09_WAKE_DISPATCH_STATUS.md).
 
 ## Report-only verification and approval
 
@@ -534,12 +534,30 @@ Verified (2026-11-11, macOS arm64, Google Chrome 157.0.8103.50, Python 3.13.14, 
 
 ## Verification
 
-Run the regression suite with:
+Current local record (2026-11-29, macOS arm64, Python 3.13.14). These are **machine-local records, not CI evidence**: M2–M6 have no E-grade CI. GitHub Actions has not run against this working tree, and the §12.63 cloud/hybrid pilot called a cloud model through the **local OpenCode CLI provider**, not TeamCraft cloud transport.
 
 ```bash
-python3 -B -m unittest discover -s .agents/skills/teamcraft/tests -v
-python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests
+python3 -B -m unittest discover -s .agents/skills/teamcraft/tests -p 'test_*.py'
 ```
+
+- Full repository suite: **1845 tests OK (4 skipped)** (§12.63/§12.64; the pytest reading of 1841 passed / 4 skipped plus 724 subtests is the same set).
+- Skill suite: **95 tests OK**.
+- Focused suites: providers **25**, router **17**, dispatch_routing **17**, teamctl **34**, templates **50**, diagnostics **53**, web **35 + 21**, wake **32**, escalation **30**, and m506_pilot **62** at §12.56 — **83** after the cloud/hybrid arms were added in §12.63.
+- Newer command surfaces:
+
+```bash
+python3 .agents/skills/teamcraft/scripts/teamctl.py providers-probe \
+  --harness opencode --inference --inference-model <id>
+python3 scripts/m506_pilot.py --dry-run
+python3 -m teamcraft.templates list
+```
+
+`providers-probe --inference` issues one real loopback chat-completion request and is therefore not part of the normal offline suite; `m506_pilot.py --dry-run` prints the pilot plan without model calls (the §12.56 two-run record was byte-identical at plan hash `a1504ce0…`; the current output also carries the disabled cloud/hybrid block); `teamcraft.templates list` reads the local template store (it reports "no template config store" when none is configured).
+
+### Earlier verification records
+
+The dated records below are preserved from earlier acceptance rounds; where they overlap with the current numbers above, the current numbers win.
 
 The Skill suite (89 tests on 2026-11-08) covers state recovery, concurrent ownership reservations, member operation locking, moved panes, recovery from start failures, ambiguous task submission, session identity checks, OpenCode configuration merging, CLI contracts, invalid input, legacy-state refusal, runtime symlink safety, and the SQLite runtime plus CEO bootstrap/reconcile and wake CLI surfaces.
 
@@ -560,8 +578,18 @@ The project has also completed one live OpenCode workflow: the CEO created a dev
 - Both `idle` and `done` can indicate a completed, settled task; do not wait only for `done`.
 - `unknown` means the live state could not be verified and must not be treated as completion.
 - Ownership provides team coordination, not a security sandbox.
-- M4-04 implements local-only Commit/Diff evidence and exact Commit/branch acceptance across Core, CLI, runtime adapter, and authenticated API, and was independently accepted on 2026-11-14 after the focused reconciliation scope-order recheck described above. M4-05 now supplies the bounded Core direct-PR adapter and evidence/approval/merge state machine, plus authenticated API and six `teamctl` surfaces; 83 focused tests and the final 988/988 full run pass, and the independent tester recommended PASS. One load-induced timeout in the pre-existing M4-04 API verifier fixture was stabilized by raising only its test timeout from 10 to 30 seconds; the file then passed twice at 27/27. Real GitHub and GitHub Actions are not claimed. Deployment and the rich M6-02 diff UI remain outside this slice.
-- The M3-01 security shell, M3-02 query API, M3-03 SSE resume, M3-04 command API, M3-05 minimal web console, and the M3-06 browser E2E suite are implemented and verified by automated tests, a local loopback HTTP smoke, and repeatable headless-Chromium E2E against Fake Herdr (20 tests green twice consecutively; six real console defects fixed in `teamcraft/api/web/app.js`). Occupied-attempt cancellation is recorded durably but carried out by the fenced runtime executor; the bundled console ships inside normal wheel and sdist installs (declared as `package-data` in `pyproject.toml`; both archives inspected offline and the default installed `WEB_ROOT` verified to resolve and serve the three assets). The Chromium E2E drives the console through real Chrome DevTools Protocol input, but every runtime scenario is Fake Herdr executing the same Core primitives: it is explicitly **not** real-Herdr evidence, and Safari/Firefox behaviour is not covered.
-- Trusted-host receipts for CEO bootstrap, and real-Herdr wake delivery/restart recovery/identity-drift, are deferred and remain unverified; offline/mock regressions do not substitute for them.
+- **Real Herdr Wake:** runner-level `submitted`/`delivered` has been reproduced under operator authorization (§12.54). **The CEO did not ack the Wake** (`ceo_acknowledged=false`, `acknowledged_seq=0`), and the other three wakes stayed pending. Restart recovery was not separately demonstrated; identity drift is only partially reproduced (a stale session-id replay was rejected at the identity gate with zero prompts, and no Wake was resent). Auto-start remains off.
+- **Real oMLX inference:** `teamctl providers-probe --inference` is implemented and can record `inference_request=supported` when a single chat completion returns non-empty content (§12.59). That proves one request succeeded — **not** inference quality, correctness, or stability. The catalog snapshot intentionally stays `inference_request=unknown`, and the inference result is not yet consumed by the Router.
+- **Router:** it is wired into main dispatch and binds the Attempt capability snapshot with exactly one immutable `route.decided` event (§12.57); default launch without `--route` is unchanged. Routing is fail-closed and currently opencode-only; provider names must match snapshots exactly and no cloud candidates are configured. **TeamCraft cloud transport is still missing** (`cloud_transport_unavailable`), and cloud forward dispatch remains PENDING.
+- **M6-04 templates:** Task Brief templates are wired into `prepare_attempt_brief` and `teamctl launch` with fail-closed validation, and the default brief bytes are unchanged (§12.55). Real-Herdr template delivery is not verified, and an already-written Attempt brief remains immutable.
+- **M6-03 diagnostics:** the redacted bundle is a local Python interface, not a CLI/HTTP entry registered in this round (§12.31/§12.61). Residual redaction boundaries remain (for example, a credential tail containing literal escaped quotes can escape when the credential itself carries quotes; `secrets=` can erase it exactly), and the bundle is not a security boundary.
+- **M5-06 cloud/hybrid pilot:** §12.63 ran real cloud model calls through the local OpenCode CLI provider (`cloud` 8/8, `hybrid` 6/8, totals `$0.002832`; N=1). TeamCraft did not enforce the budget, cloud temperature, or model pin, and those numbers are not comparable with the §12.56 local arms. This is **not** cloud transport evidence, and no cost-benefit claim follows from it.
+- M4-04 implements local-only Commit/Diff evidence and exact Commit/branch acceptance across Core, CLI, runtime adapter, and authenticated API, and was independently accepted on 2026-11-14 after the focused reconciliation scope-order recheck described above. M4-05 supplies the bounded Core direct-PR adapter and evidence/approval/merge state machine, plus the authenticated API and six `teamctl` surfaces, and was independently accepted on 2026-11-15 (83 focused tests and a 988/988 full run at that round; the current full-suite record is 1845 above). One load-induced timeout in the pre-existing M4-04 API verifier fixture was stabilized by raising only its test timeout from 10 to 30 seconds; the file then passed twice at 27/27. Real GitHub network/authentication and GitHub Actions are not claimed. Deployment is not part of this slice.
+- The M3-01 security shell, M3-02 query API, M3-03 SSE resume, M3-04 command API, M3-05 minimal web console, and the M3-06 browser E2E suite are implemented and verified by automated tests, a local loopback HTTP smoke, and repeatable headless-Chromium E2E against Fake Herdr (20 tests green twice consecutively, and 21/21 after the §12.62 Events-seq badge assertion; six real console defects were fixed in `teamcraft/api/web/app.js`). Occupied-attempt cancellation is recorded durably but carried out by the fenced runtime executor; the bundled console ships inside normal wheel and sdist installs (declared as `package-data` in `pyproject.toml`; both archives inspected offline and the default installed `WEB_ROOT` verified to resolve and serve the three assets). The Chromium E2E drives the console through real Chrome DevTools Protocol input, but every runtime scenario is Fake Herdr executing the same Core primitives: it is explicitly **not** real-Herdr evidence, and Safari/Firefox behaviour is not covered.
+- Trusted-host receipts for CEO bootstrap remain unverified. Real-Herdr wake delivery is reproduced only to runner-level `submitted`; CEO ack did not happen, restart recovery was not separately demonstrated, and identity drift is only partially reproduced. Offline/mock regressions do not substitute for any of these.
 - Use a new member name for a new task after completing or releasing a member. Historical task archival and member reuse are not implemented.
 - Installing the skill into another project also requires the role profiles, with provider, model, and permission paths adjusted for the target machine.
+
+## License
+
+TeamCraft is licensed under the [Apache License 2.0](LICENSE). Release steps and versioning are documented in [`doc/RELEASING.md`](doc/RELEASING.md), and notable changes are tracked in [`CHANGELOG.md`](CHANGELOG.md).

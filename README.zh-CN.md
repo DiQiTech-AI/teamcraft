@@ -334,7 +334,7 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py wake-reconcile --wake-id WAK
   --evidence-json '{"observed": "..."}'
 ```
 
-投递结果不明的 Wake 会转为 `unknown`，绝不自动重发；`--resolution not-submitted` 会阻断该 Wake 而不触发重发；确认（ack）必须携带 Wake 提示中打印的 native CEO Session ID，确认游标单调递增。真实 Herdr 投递、重启恢复与身份漂移验证仍延期且未验证，见 [`doc/M2-09_WAKE_DISPATCH_STATUS.md`](doc/M2-09_WAKE_DISPATCH_STATUS.md)。
+投递结果不明的 Wake 会转为 `unknown`，绝不自动重发；`--resolution not-submitted` 会阻断该 Wake 而不触发重发；确认（ack）必须携带 Wake 提示中打印的 native CEO Session ID，确认游标单调递增。真实 Herdr 投递已复现到 runner 级 `submitted`/`delivered`（§12.54），但 **CEO 未 ack**（`ceo_acknowledged=false`、`acknowledged_seq=0`）；重启恢复未单列验证，身份漂移仅部分复现（旧 session-id 重放在身份 gate 即被拒、零 prompt 发送、无重发）；auto-start 保持关闭，云端正向派发仍 PENDING。见 [`doc/M2-09_WAKE_DISPATCH_STATUS.md`](doc/M2-09_WAKE_DISPATCH_STATUS.md)。
 
 ## Report-only 验证与审批
 
@@ -531,12 +531,30 @@ API 现已通过 `teamcraft/api/web/` 内置一套零依赖的最小 Web 控制�
 
 ## 验证
 
-运行回归测试：
+当前本机记录（2026-11-29，macOS arm64，Python 3.13.14）。这些是**本机记录，不是 CI 证据**：M2–M6 无 E 级 CI，GitHub Actions 未在本工作树运行；§12.63 的云端/混合试点经**本地 OpenCode CLI provider** 调用云端模型，**不是 TeamCraft cloud transport**。
 
 ```bash
-python3 -B -m unittest discover -s .agents/skills/teamcraft/tests -v
-python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests
+python3 -B -m unittest discover -s .agents/skills/teamcraft/tests -p 'test_*.py'
 ```
+
+- 全量仓库套件：**1845 tests OK（4 skipped）**（§12.63/§12.64；pytest 口径 1841 passed / 4 skipped + 724 subtests 为同一集合）。
+- Skill 套件：**95 tests OK**。
+- 关键定向：providers **25** / router **17** / dispatch_routing **17** / teamctl **34** / templates **50** / diagnostics **53** / web **35 + 21** / wake **32** / escalation **30** / m506_pilot **62**（§12.56；加入 cloud/hybrid 两臂后 §12.63 为 **83**）。
+- 较新的命令入口：
+
+```bash
+python3 .agents/skills/teamcraft/scripts/teamctl.py providers-probe \
+  --harness opencode --inference --inference-model <id>
+python3 scripts/m506_pilot.py --dry-run
+python3 -m teamcraft.templates list
+```
+
+`providers-probe --inference` 会向本机 loopback 发起一次真实 chat completion，因此不在常规离线套件内；`m506_pilot.py --dry-run` 不调用模型、只输出试点计划（§12.56 两次运行逐字节一致，计划哈希 `a1504ce0…`；当前输出另含默认关闭的 cloud/hybrid 块）；`teamcraft.templates list` 读取本地模板 store（未配置时报告 "no template config store"）。
+
+### 早期验证记录
+
+以下为早期验收轮次的本机记录，保留作历史；与上方当前数字重叠时，以当前数字为准。
 
 Skill 套件现有 89 项测试（2026-11-08），覆盖状态恢复、并发 ownership 预留、成员操作锁、pane 移动、启动失败恢复、任务发送歧义、会话身份检查、OpenCode 配置合并、CLI 契约、输入错误、旧状态安全拒绝、运行目录 symlink 安全，以及 SQLite 运行时与 CEO bootstrap/对账、wake CLI 等场景。
 
@@ -557,8 +575,18 @@ M4-06 验证与独立验收（2026-11-26，macOS 本机）：定向运行 `pytho
 - `idle` 和 `done` 都可能表示已完成且处于稳定状态；不能只等待 `done`。
 - `unknown` 表示无法核实实时状态，不应据此推断任务完成。
 - ownership 只负责团队协调，不提供安全沙箱。
-- M4-04 已实现 Core、CLI、runtime adapter 与认证 API 的 local-only Commit/Diff evidence 和精确 Commit/分支接受，并在上述 reconcile scope 顺序定向复验后于 2026-11-14 通过独立验收。M4-05 现已提供受限的 Core direct-PR adapter、evidence/approval/merge 状态机、认证 API 与六个 `teamctl` 表面；83 项定向测试和最终 988/988 全量通过，独立 tester 建议 PASS。既有 M4-04 API verifier 测试夹具的一次负载超时通过仅放宽测试 timeout（10→30 秒）稳定，随后该文件连续两次 27/27 通过；本文不声称真实 GitHub 或 GitHub Actions 结果。部署与 M6-02 丰富 Diff 页面仍不在本切片范围。
-- M3-01 安全壳、M3-02 Query API、M3-03 SSE 恢复、M3-04 Command API、M3-05 最小 Web 控制台与 M3-06 浏览器 E2E 套件均已实现，且经自动化测试、本机 loopback HTTP 冒烟与可重复的 Fake-Herdr 无头 Chromium E2E 验证（连续两次全量 20 项绿色；`teamcraft/api/web/app.js` 修复 6 个真实控制台缺陷）。取消被占用 Attempt 只持久记录、由带 fencing 的 runtime executor 执行；内置控制台随常规 wheel 与 sdist 安装分发（`pyproject.toml` 已声明 `package-data`；两类归档已离线构建并检视，默认安装态 `WEB_ROOT` 已验证可解析并提供三个资产）。Chromium E2E 以真实 Chrome DevTools Protocol 输入驱动控制台，但一切 runtime 场景均为执行同一套 Core 原语的 Fake Herdr：它**不是**真实 Herdr 证据，Safari/Firefox 行为亦未覆盖。
-- CEO bootstrap 的可信宿主回执，以及真实 Herdr 的 Wake 投递/重启恢复/身份漂移验证仍延期且未验证；离线/Mock 回归不能替代。
+- **真实 Herdr Wake：** 已由操作者授权复现 runner 级 `submitted`/`delivered`（§12.54）。**CEO 未 ack 该 Wake**（`ceo_acknowledged=false`、`acknowledged_seq=0`），其余 3 个 wake 保持 pending。重启恢复未单列验证；身份漂移仅部分复现（旧 session-id 重放在身份 gate 即被拒，零 prompt、未重发）。auto-start 保持关闭。
+- **真实 oMLX 推理：** `teamctl providers-probe --inference` 已实现，单次 chat completion 返回非空内容时可记录 `inference_request=supported`（§12.59）。这只证明一次请求成功，**不证明**推理质量、正确性或稳定性；catalog 快照按 D3 继续为 `inference_request=unknown`，该推理事实尚未被 Router 消费。
+- **Router：** 已接入主 dispatch，并以恰好一条不可变的 `route.decided` 事件绑定 Attempt 能力快照（§12.57）；不带 `--route` 的默认 launch 行为不变。路由 fail-closed，当前仅支持 opencode；provider 名称须与快照精确一致，未配置云端候选。**TeamCraft cloud transport 仍然缺失**（`cloud_transport_unavailable`），云端正向派发仍 PENDING。
+- **M6-04 模板：** Task Brief 模板已接入 `prepare_attempt_brief` 与 `teamctl launch`，校验 fail-closed，默认 brief 字节不变（§12.55）。真实 Herdr 模板投递未验证，已写入的 Attempt brief 仍不可变。
+- **M6-03 诊断包：** 脱敏诊断包是本地 Python 接口，不是本轮登记的 CLI/HTTP 入口（§12.31/§12.61）。仍有脱敏边界残余（例如凭据本身带引号时，含字面转义引号的凭据尾部可能逃逸；可用 `secrets=` 精确擦除），且它不是安全边界。
+- **M5-06 云端/混合试点：** §12.63 经本地 OpenCode CLI provider 发起真实云端模型调用（`cloud` 8/8、`hybrid` 6/8、totals `$0.002832`；N=1）。TeamCraft 未强制预算、云端温度或模型 pin，且这些数字不可与 §12.56 的本地两臂直接比较。此事实**不是** cloud transport 证据，也不构成任何成本收益结论。
+- M4-04 已实现 Core、CLI、runtime adapter 与认证 API 的 local-only Commit/Diff evidence 和精确 Commit/分支接受，并在上述 reconcile scope 顺序定向复验后于 2026-11-14 通过独立验收。M4-05 提供受限的 Core direct-PR adapter、evidence/approval/merge 状态机、认证 API 与六个 `teamctl` 表面，并于 2026-11-15 通过独立验收（该轮 83 项定向测试、988/988 全量通过；当前全量记录见上方 1845）。既有 M4-04 API verifier 测试夹具的一次负载超时通过仅放宽测试 timeout（10→30 秒）稳定，随后该文件连续两次 27/27 通过；本文不声称真实 GitHub 网络/认证或 GitHub Actions 结果。部署不在本切片范围。
+- M3-01 安全壳、M3-02 Query API、M3-03 SSE 恢复、M3-04 Command API、M3-05 最小 Web 控制台与 M3-06 浏览器 E2E 套件均已实现，且经自动化测试、本机 loopback HTTP 冒烟与可重复的 Fake-Herdr 无头 Chromium E2E 验证（连续两次全量 20 项绿色，§12.62 Events-seq 徽标断言后为 21/21；`teamcraft/api/web/app.js` 修复 6 个真实控制台缺陷）。取消被占用 Attempt 只持久记录、由带 fencing 的 runtime executor 执行；内置控制台随常规 wheel 与 sdist 安装分发（`pyproject.toml` 已声明 `package-data`；两类归档已离线构建并检视，默认安装态 `WEB_ROOT` 已验证可解析并提供三个资产）。Chromium E2E 以真实 Chrome DevTools Protocol 输入驱动控制台，但一切 runtime 场景均为执行同一套 Core 原语的 Fake Herdr：它**不是**真实 Herdr 证据，Safari/Firefox 行为亦未覆盖。
+- CEO bootstrap 的可信宿主回执仍未验证。真实 Herdr Wake 投递仅复现到 runner 级 `submitted`；CEO ack 未发生，重启恢复未单列验证，身份漂移仅部分复现。离线/Mock 回归不能替代上述任何一项。
 - 完成或释放成员后，新任务应使用新的成员名；历史任务归档和成员复用尚未实现。
 - 把 Skill 用到其他项目时，需要一并部署角色配置，并按目标机器调整 provider、模型和权限路径。
+
+## 许可证
+
+团匠采用 [Apache License 2.0](LICENSE)。发布步骤与版本说明见 [`doc/RELEASING.md`](doc/RELEASING.md)，主要变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。
