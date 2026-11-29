@@ -64,6 +64,7 @@ _CREDENTIAL_TEXT = re.compile(
 
 ProcessRunner = Callable[[Sequence[str], str, float], tuple[int, str]]
 HttpGetter = Callable[[str, float], tuple[int, bytes]]
+HttpPoster = Callable[[str, bytes, float], tuple[int, bytes]]
 
 
 def _now(clock: Clock | None) -> datetime:
@@ -329,13 +330,19 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
         _iso(observed + timedelta(seconds=ttl_seconds)))
 
 
-def _loopback_models_url(base_url: str) -> str:
+def _validated_loopback_base(base_url: str):
+    """Validate the shared oMLX transport constraints and return the URL parts.
+
+    Literal addresses only: accepting ``localhost`` would make the trust
+    decision depend on mutable hosts/DNS resolution.  Only plain http without
+    userinfo/query/fragment is allowed, so a probe can never be steered at a
+    credential-bearing or non-loopback endpoint.
+    """
+
     try:
         parsed = urlsplit(base_url)
         host = parsed.hostname
         try:
-            # Literal addresses only: accepting ``localhost`` would make the
-            # trust decision depend on mutable hosts/DNS resolution.
             loopback = host is not None and ipaddress.ip_address(host).is_loopback
         except ValueError:
             loopback = False
@@ -343,6 +350,11 @@ def _loopback_models_url(base_url: str) -> str:
         raise ValidationError("oMLX base URL is invalid") from exc
     if parsed.scheme != "http" or not loopback or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValidationError("oMLX probe requires an unauthenticated loopback http URL")
+    return parsed
+
+
+def _loopback_models_url(base_url: str) -> str:
+    parsed = _validated_loopback_base(base_url)
     path = parsed.path.rstrip("/")
     if path.endswith("/models"):
         model_path = path
@@ -351,6 +363,18 @@ def _loopback_models_url(base_url: str) -> str:
     else:
         model_path = path + "/v1/models"
     return urlunsplit((parsed.scheme, parsed.netloc, model_path, "", ""))
+
+
+def _loopback_chat_url(base_url: str) -> str:
+    parsed = _validated_loopback_base(base_url)
+    path = parsed.path.rstrip("/")
+    if path.endswith("/chat/completions"):
+        chat_path = path
+    elif path.endswith("/v1"):
+        chat_path = path + "/chat/completions"
+    else:
+        chat_path = path + "/v1/chat/completions"
+    return urlunsplit((parsed.scheme, parsed.netloc, chat_path, "", ""))
 
 
 class _RefuseRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -385,6 +409,37 @@ def _default_http_get(url: str, timeout: float) -> tuple[int, bytes]:
     except urllib.error.HTTPError as exc:
         return int(exc.code), b""
     except (urllib.error.URLError, TimeoutError, OSError):
+        return 0, b""
+
+
+def _default_http_post(url: str, body: bytes, timeout: float) -> tuple[int, bytes]:
+    """POST a bounded JSON body to an already-validated loopback URL.
+
+    Deliberately separate from :func:`_default_http_get`: the inference probe
+    sends a JSON request body and classifies timeouts distinctly from a
+    disconnected service.  No Authorization header, no ambient proxy, and the
+    same redirect-refusal guarantee apply.
+    """
+
+    request = urllib.request.Request(
+        url, data=body, method="POST",
+        headers={"Accept": "application/json",
+                 "Content-Type": "application/json"},
+    )
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _RefuseRedirectHandler())
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return int(response.status), response.read(262145)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), b""
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise TimeoutError("oMLX inference request timed out") from exc
+        return 0, b""
+    except TimeoutError:
+        raise
+    except OSError:
         return 0, b""
 
 
@@ -432,6 +487,118 @@ def probe_omlx(base_url: str = "http://127.0.0.1:8000/v1", *, getter: HttpGetter
         {"model_catalog": "supported" if health == "healthy" else "unknown"},
         {"inference_request": "unknown", "event_stream": "unsupported", "prompt_ack": "unsupported"},
         health, reason, url, _iso(observed), _iso(observed + timedelta(seconds=ttl_seconds)))
+
+
+#: The only request this probe is allowed to send.  A fixed single-turn prompt
+#: keeps the inference evidence narrow: it proves a chat completion round-trip
+#: returned usable content, not model quality or task capability.
+_INFERENCE_PROMPT = "Reply with the single word OK."
+#: Completion budget for the probe.  Reasoning models spend tokens on private
+#: ``reasoning_content`` before emitting ``message.content``, so a tiny budget
+#: can make a healthy service look empty (``finish_reason="length"`` with
+#: ``content=null``).  512 tokens is still a bounded probe but leaves room for
+#: a short reasoning preamble plus the one-word answer.
+INFERENCE_PROBE_MAX_TOKENS = 512
+#: Wall-clock budget for the single probe request.  Loopback cold starts were
+#: measured at 24-32s when the model is not resident, so the previous 30s
+#: default raced the service's own warm-up and produced spurious timeouts.
+INFERENCE_PROBE_TIMEOUT_SECONDS = 90.0
+
+
+def _inference_body(model: str) -> bytes:
+    return _canonical({
+        "model": model,
+        "messages": [{"role": "user", "content": _INFERENCE_PROMPT}],
+        "temperature": 0,
+        "max_tokens": INFERENCE_PROBE_MAX_TOKENS,
+    }).encode("utf-8")
+
+
+def probe_omlx_inference(base_url: str = "http://127.0.0.1:8000/v1", *, model: str,
+                         poster: HttpPoster | None = None, clock: Clock | None = None,
+                         ttl_seconds: int = DEFAULT_TTL_SECONDS,
+                         timeout: float = INFERENCE_PROBE_TIMEOUT_SECONDS) -> CapabilitySnapshot:
+    """Probe one real chat completion on an unauthenticated loopback oMLX.
+
+    ``inference_request`` is declared ``supported`` ONLY when a real POST to
+    ``/chat/completions`` returns HTTP 200 with a JSON object whose first
+    choice carries a non-blank ``message.content``.  Catalog readability
+    (:func:`probe_omlx`) deliberately remains a separate, weaker observation.
+    Credential-shaped model identifiers are refused before any request; a
+    credential-shaped response is failed closed as ``invalid_response``.
+
+    The request uses :data:`INFERENCE_PROBE_MAX_TOKENS` and defaults to
+    :data:`INFERENCE_PROBE_TIMEOUT_SECONDS` so reasoning models and cold starts
+    are measured rather than truncated.  A reasoning-only completion still
+    stays ``empty_content``/``unhealthy``: a larger budget relaxes the probe's
+    resource limits, never its support criteria.
+    """
+
+    if ttl_seconds <= 0:
+        raise ValidationError("ttl_seconds must be positive")
+    # Validate the model before touching the network.  ``_safe_name`` applies
+    # both the bounded-identifier rule and the existing secret detector, so a
+    # credential-shaped model can never be echoed into a snapshot.
+    model = str(_safe_name(model, "model"))
+    url = _loopback_chat_url(base_url)
+    observed = _now(clock)
+    capabilities = {"inference_request": "unknown"}
+    health, reason = "unhealthy", "invalid_response"
+    try:
+        status, body = (poster or _default_http_post)(
+            url, _inference_body(model), timeout)
+    except TimeoutError:
+        status, body = 0, b""
+        reason = "timeout"
+    except (urllib.error.URLError, OSError):
+        status, body = 0, b""
+        reason = "service_disconnected"
+    if reason != "timeout":
+        if status == 0:
+            reason = "service_disconnected"
+        elif status != 200:
+            reason = "http_error"
+        elif len(body) > 262144:
+            reason = "invalid_response"
+        else:
+            try:
+                document = json.loads(body.decode("utf-8"))
+                if not isinstance(document, dict):
+                    raise TypeError("oMLX inference response must be a JSON object")
+                choices = document.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    raise TypeError("oMLX inference response requires choices")
+                first = choices[0]
+                if not isinstance(first, dict):
+                    raise TypeError("oMLX inference choice must be an object")
+                message = first.get("message")
+                if not isinstance(message, dict):
+                    raise TypeError("oMLX inference choice requires a message")
+                content = message.get("content")
+                reasoning = message.get("reasoning_content")
+                if isinstance(content, str) and content.strip():
+                    # Only the declared content is untrusted text we would
+                    # acknowledge; usage keys such as ``prompt_tokens`` are
+                    # counters, not credentials, so the whole document is not
+                    # scanned here.
+                    _reject_secrets(content, "omlx.inference.content")
+                    health, reason = "healthy", "ok"
+                    capabilities = {"inference_request": "supported"}
+                elif (content is None
+                      or (isinstance(content, str) and not content.strip())) \
+                        and isinstance(reasoning, str) and reasoning.strip():
+                    # A reasoning-only completion: the service answered, but
+                    # no usable content exists.  This is NOT inference support.
+                    reason = "empty_content"
+                else:
+                    reason = "invalid_response"
+            except (UnicodeDecodeError, json.JSONDecodeError, AttributeError,
+                    TypeError, ValueError, ValidationError):
+                reason = "invalid_response"
+    return CapabilitySnapshot(
+        "provider", "omlx-inference", None, "omlx", (model,),
+        {"model_catalog": "unknown"}, capabilities, health, reason, url,
+        _iso(observed), _iso(observed + timedelta(seconds=ttl_seconds)))
 
 
 def record_capability_probe(conn: storage.TeamCraftConnection, project_id: str,
@@ -531,5 +698,6 @@ def get_attempt_capabilities(conn: storage.TeamCraftConnection, attempt_id: str)
 
 __all__ = ["ATTEMPT_CAPABILITY_EVENT", "CAPABILITY_PROBE_EVENT", "CapabilitySnapshot",
            "CLAUDE_COMPATIBLE_VERSIONS", "CLAUDE_CONTRACT_REQUIRES_SKILL",
+           "INFERENCE_PROBE_MAX_TOKENS", "INFERENCE_PROBE_TIMEOUT_SECONDS",
            "bind_attempt_capabilities", "get_attempt_capabilities", "latest_capability_probes",
-           "probe_harness", "probe_omlx", "record_capability_probe"]
+           "probe_harness", "probe_omlx", "probe_omlx_inference", "record_capability_probe"]

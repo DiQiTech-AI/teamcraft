@@ -2283,10 +2283,21 @@ def _commit_launch_route(
 def providers_probe(args: argparse.Namespace) -> int:
     """Probe local harnesses + oMLX and durably record capability snapshots."""
 
+    inference = bool(getattr(args, "inference", False))
+    inference_model = getattr(args, "inference_model", None)
+    if inference != (inference_model is not None):
+        raise TeamctlError(
+            "--inference and --inference-model must be used together"
+        )
     if _providers is None:
         raise TeamctlError(
             "providers-probe requires a current TeamCraft core with M5-01"
             " providers; refresh the bundled core"
+        )
+    if inference and not hasattr(_providers, "probe_omlx_inference"):
+        raise TeamctlError(
+            "providers-probe --inference requires a current TeamCraft core"
+            " with M5 inference probes; refresh the bundled core"
         )
     root = resolve_project_root(getattr(args, "cwd", None))
     store = StateStore(root)
@@ -2332,9 +2343,30 @@ def providers_probe(args: argparse.Namespace) -> int:
             omlx = _providers.probe_omlx(
                 getattr(args, "omlx_url", "http://127.0.0.1:8000/v1")
             )
-            _providers.record_capability_probe(conn, project_id, omlx)
         except _CoreError as exc:
             raise TeamctlError(f"cannot probe oMLX: {exc}") from exc
+        inference_snapshot = None
+        if inference:
+            # Membership is checked against the just-read catalog BEFORE any
+            # inference request, so an unknown/misspelled model never causes a
+            # POST to the local service.
+            if inference_model not in omlx.models:
+                raise TeamctlError(
+                    "--inference-model must appear in the oMLX catalog"
+                    f" (observed: {', '.join(omlx.models) or 'none'})"
+                )
+            try:
+                inference_snapshot = _providers.probe_omlx_inference(
+                    getattr(args, "omlx_url", "http://127.0.0.1:8000/v1"),
+                    model=inference_model,
+                )
+            except _CoreError as exc:
+                raise TeamctlError(
+                    f"cannot probe oMLX inference: {exc}") from exc
+        # Both snapshots share provider entity_type but have distinct names, so
+        # the append-only registry keeps catalog and inference facts separate
+        # instead of overwriting one with the other.
+        _providers.record_capability_probe(conn, project_id, omlx)
         snapshots.append({
             "kind": omlx.entity_type,
             "name": omlx.name,
@@ -2342,9 +2374,24 @@ def providers_probe(args: argparse.Namespace) -> int:
             "reason": omlx.reason_code,
             "version": omlx.version,
             "models": list(omlx.models),
+            "capabilities": dict(omlx.capabilities),
             "snapshot_digest": omlx.snapshot_digest,
             "probed": True,
         })
+        if inference_snapshot is not None:
+            _providers.record_capability_probe(
+                conn, project_id, inference_snapshot)
+            snapshots.append({
+                "kind": inference_snapshot.entity_type,
+                "name": inference_snapshot.name,
+                "health": inference_snapshot.health,
+                "reason": inference_snapshot.reason_code,
+                "version": inference_snapshot.version,
+                "models": list(inference_snapshot.models),
+                "capabilities": dict(inference_snapshot.capabilities),
+                "snapshot_digest": inference_snapshot.snapshot_digest,
+                "probed": True,
+            })
     finally:
         conn.close()
     output: dict[str, Any] = {
@@ -5449,6 +5496,16 @@ def build_parser() -> argparse.ArgumentParser:
     providers_probe_parser.add_argument(
         "--omlx-url", default="http://127.0.0.1:8000/v1",
         help="loopback oMLX base URL",
+    )
+    providers_probe_parser.add_argument(
+        "--inference", action="store_true",
+        help="also POST a bounded chat completion probe (requires"
+             " --inference-model)",
+    )
+    providers_probe_parser.add_argument(
+        "--inference-model", metavar="ID", default=None,
+        help="catalog model ID to use for the inference probe (requires"
+             " --inference)",
     )
     add_cwd(providers_probe_parser)
     providers_probe_parser.set_defaults(handler=providers_probe)

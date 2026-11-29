@@ -386,7 +386,7 @@ M2-07 的 GitHub 失租窗口只使用可控 Fake 外部调用验证 Leader/Reco
 
 | ID / 依赖 | 实施步骤 | 独立验收标准 | 主要风险 |
 |---|---|---|---|
-| **M5-01 Harness/Provider 能力注册与健康检查（实现及当前版本本机核验完成，验收通过（2026-11-28；证据见 §12.51）；原证据见 12.25）**；依赖 M2-01、M1-08 | 记录 Harness/Provider/Model 版本、Skill/规则发现、事件/ack 能力、来源和探测时间；Codex/OpenCode 仅执行隔离的版本探测，oMLX 仅查询 loopback 模型目录，Claude 标为待适配；不读取/存储明文密钥 | 本地服务断开被识别；过期/未知健康不视为 healthy；不支持的发现/ack 安全降级；实际选择与能力快照记录到 Attempt。2026-11-20 当前版本本机结果：Codex/OpenCode/oMLX 有界探测 healthy，定向测试 9/9 通过，待独立 tester 验收（该独立验收已于 2026-11-28 复验通过，见 §12.51） | 探测结果不证明推理可用；版本/模型名不稳定；文档能力与实机不同 |
+| **M5-01 Harness/Provider 能力注册与健康检查（实现及当前版本本机核验完成，验收通过（2026-11-28；证据见 §12.51）；原证据见 12.25；真实 oMLX 推理端到端已实测（§12.59））**；依赖 M2-01、M1-08 | 记录 Harness/Provider/Model 版本、Skill/规则发现、事件/ack 能力、来源和探测时间；Codex/OpenCode 仅执行隔离的版本探测，oMLX 仅查询 loopback 模型目录，Claude 标为待适配；不读取/存储明文密钥 | 本地服务断开被识别；过期/未知健康不视为 healthy；不支持的发现/ack 安全降级；实际选择与能力快照记录到 Attempt。2026-11-20 当前版本本机结果：Codex/OpenCode/oMLX 有界探测 healthy，定向测试 9/9 通过，待独立 tester 验收（该独立验收已于 2026-11-28 复验通过，见 §12.51） | 探测结果不证明推理可用；版本/模型名不稳定；文档能力与实机不同 |
 | **M5-02 确定性 Router（实现完成，验收通过（2026-11-28；证据见 §12.51）；Router 已接入主 dispatch 并绑定 Attempt 能力快照（见 §12.57）；原证据见 12.26）**；依赖 M5-01、M2-02 | 纯决策层配置 local-first、任务风险、能力要求、人工覆盖；消费 M5-01 快照并输出选择、稳定 reason code 与决策 digest；高风险规则优先 | 相同输入/配置得到相同结果；认证/密钥/部署任务不会仅因便宜走弱模型；unknown/unhealthy/stale、能力不足和无效覆盖 fail closed；用户覆盖有显式审计 | 风险分类错误；策略过度复杂 |
 | **M5-03 有界失败升级、CEO Wake 与预算（任务完成，两项验证延期；见 12.27）**；依赖 M5-02、M2-05、M2-09 | 复用 max Attempts/超时/失败分类，增加云端 Token/Wake 预算和升级 Approval；local unavailable 时 BLOCKED/NEEDS_HUMAN 或获批升级；未知 Token 以 NULL 和保守策略处理 | 不无限重试；UNKNOWN 不计作可自动重试失败；合并 Wake 遵守预算且紧急项可升级；未知用量不当作 0、免费或完整预算；预算不足不调用云端 | Provider 用量不可比；未知导致保守阻塞；Wake 预算延误事件（两项延期验证结果见 §12.52；升级链路已闭环、真实投递已复现，runner 级 submitted 见 §12.53/§12.54） |
 | **M5-04 Usage 数据与价格来源（用户验收通过；见 12.28）**；依赖 M1-03、M5-01 | 分别记录 CEO、Worker、Verifier 的 Harness/model、source、exact/estimated、input/output/cache tokens、响应/Wake 次数、时长、币种、价格版本；未知保持 NULL | 缺失显示 unavailable；估算与实数可区分；本地/云端和 CEO/Worker 可筛分；价格可追溯 | Harness 不暴露用量；订阅额度无法折算 |
@@ -1443,6 +1443,8 @@ Owner 决定：本机 `claude` 不可得（PG-1），Claude 适配与真实 leg 
 
 **后续更新（2026-11-28）**：Router 已接入主 dispatch、Attempt 能力快照已绑定，见 §12.57。
 
+**后续更新（2026-11-29）**：真实 oMLX 推理端到端已实测，`inference_request=supported`（见 §12.59）。
+
 
 ### 12.52 M5-03 延期验证结果（2026-11-28）
 
@@ -1683,3 +1685,39 @@ Owner 决定：本机 `claude` 不可得（PG-1），Claude 适配与真实 leg 
 **独立验收**：独立 tester **PASS**——数字/commit 对账（本节后述全部数字与 §12.56/§12.53/§12.54/§12.57 及 RFC §3.3 一致）、GAP 状态一致性、合规边界（proposal-only）、结构与范围均通过；另记录 **5 项非阻断措辞观察**，已由 RFC 的后续修补处理。
 
 **边界与未声称**：GAP-1/GAP-6/GAP-7 仍 **OPEN**；GAP-4 真实云派发 **PENDING**；正式 cloud-vs-mixed 对照 **PENDING**；GitHub Actions 未运行；无实现代码、依赖、Schema 迁移、配置键或监听新增；本节不声称"已批准实施"——RFC 状态仍是待第二方安全评审的 REVIEWED DRAFT。RFC 的复核更新与本报告数字的核对基准是当前工作树（HEAD `85845de`），RFC 改动的持久性以 CEO 提交为准；历史 §12.x 记录保留不删。
+
+### 12.59 真实 oMLX 推理端到端（2026-11-29）
+
+**登记口径**：本节登记本地 loopback oMLX 上**首次真实推理请求端到端**的实现、修正历史、三组独立复跑与任务级 E2E，闭环 §12.51 残余风险中"真实 oMLX 服务端到端未验证（PENDING）"里**推理请求**这一项。代码改动三件——`teamcraft/providers.py`（新增 `probe_omlx_inference` 与探针常量）、`.agents/skills/teamcraft/scripts/teamctl.py`（新增 `--inference`/`--inference-model`）、新增 `tests/test_providers_inference.py`——登记时**均未提交**（由 CEO 提交），无 Schema 变更；本次登记仅改动本文档，未 commit/push。§12.25/§12.51 历史记录保留不删改。文档由本地 oMLX `Qwen3.8-Flash-Next-oQ4e-mtp` 撰写。
+
+**背景**：M5-01 的 oMLX 探测只能读取 `/v1/models` 目录；按缺陷 D3 的修复口径，目录可读 ≠ 推理可用，`inference_request` 已降级为 `unknown`（§12.51）。要把该事实升级为有证据的判定，需要真实推理探针：实际发起 `chat/completions` 请求，仅在拿到非空补全时判 `supported`。
+
+**实现**：
+
+- `teamcraft/providers.py` 新增 `probe_omlx_inference`：loopback-only、显式空代理、拒绝一切 3xx 重定向（延续 D2/D4 约束）；常量 `INFERENCE_PROBE_MAX_TOKENS = 512`、`INFERENCE_PROBE_TIMEOUT_SECONDS = 90.0`；请求 `temperature=0`。
+- 判定：仅 HTTP 200 **且** `message.content` 非空 → `inference_request=supported`；HTTP 200 但 content 为空（含仅 reasoning 的情形）→ `empty_content`、快照 `unhealthy`。
+- CLI：`teamctl providers-probe --inference --inference-model ID`，两标志必须成对使用，且 model 必须存在于 catalog 快照中。
+- 快照命名：推理结果写入独立的 `omlx-inference` 快照，不污染 catalog 快照 `omlx`。
+- 测试：新增 `tests/test_providers_inference.py` 共 20 项。
+
+**首版失败与修正（诚实记录）**：首版探针取 `max_tokens=16`，对真实 reasoning 模型发起请求得到 HTTP 200、`finish_reason=length`、`content=null`（模型仍在 reasoning 阶段，content 未产出）——探针如实报 `unhealthy/empty_content`、`inference_request=unknown`。该判定本身正确（未误报 supported），但预算不满足探针目的；修正为 token 预算 512、超时 90s。
+
+**修复后真实结果（本机 loopback oMLX，两模型）**：
+
+- 开发者首跑：oQ4e 与 4bit 两模型均 HTTP 200、`finish_reason=stop`、`content="OK"`、`inference_request=supported`；oQ4e 快照 digest `f7dd6989…`、4bit `da3126a7…`；4bit 模型加载 31.5s（总 33.1s）。
+- CEO 复跑（刷新 bundle 后走 CLI）：oQ4e `e9cca326b038`、4bit `ef62bed5dd7e`（observed_at 不同 → digest 不同，属预期）。
+- 独立 tester 复跑：oQ4e `ce3b1656…`（21s）、4bit `b1e3f973…`（23s）；另以 direct POST 独立佐证 HTTP 200 / `stop` / `OK`。
+- DB 事件（`provider.capability_probe`）：catalog 快照 `omlx` 的 `inference_request` 仍为 **unknown**（D3 结论未回退，目录事实与推理事实分离）；`omlx-inference` 快照 supported/healthy/ok。
+
+**任务级 E2E（真实推理）**：`python3 scripts/m506_pilot.py --run --task merge_intervals --output /tmp/m506_infer_e2e` → single 臂 1/1（wall 8.792s / generation 8.000s）、mixed 臂 1/1（wall 110.866s / generation 77.810s），truncated 0。
+
+**测试与独立验收**：
+
+- `tests/test_providers_inference.py` **20 OK**；`tests/test_providers_m501.py` **25 OK**；全量 `unittest` **Ran 1784, OK（4 skipped）**。
+- 独立 tester **PASS**。非阻断观察：响应凭据扫描仅覆盖 `message.content`（探针不持久化响应文本）；`inference_request=supported` 事实尚未被 Router 消费；CLI 对 unhealthy 推理快照仍 exit 0；冷启动/reasoning 预算是长期风险；探针仅覆盖 omlx provider。
+
+**边界与未声称**：本节不证明推理质量、正确性或稳定性——探针只断言"单次请求拿到非空补全"；冷启动模型加载可能超过 90s 超时，届时探针报 unhealthy/timeout，与 unsupported 的区分仍需运行观察；仅覆盖本地 loopback oMLX，不推广到 Codex/OpenCode/Claude 或任何云端端点；`inference_request=supported` 尚未被 Router 消费；CLI 对 unhealthy 推理快照 exit 0 是探针命令的设计选择；GitHub Actions 未运行；代码在登记时未提交，持久性以 CEO 提交为准；历史 §12.x 记录保留不删。
+
+### 12.60 整体验收总结（2026-11-29）
+
+TeamCraft 2.0 的整体验收总结登记于新文档 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md`（与本节同批创建，随本次提交入库），口径为**只汇总既有登记、不新增结论**，如与本文 §12.x 正文冲突以 §12.x 为准；本节不复制其内容，仅登记其位置与口径。
