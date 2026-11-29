@@ -1696,6 +1696,8 @@ Owner 决定：本机 `claude` 不可得（PG-1），Claude 适配与真实 leg 
 
 **后续更新标记（2026-11-29，见 §12.63/§12.64）**：本节登记时点的两项事实**在其时点成立且保留原文不改**——① 当时 `scripts/m506_pilot.py` 只有 single/mixed 两臂（"无云端臂"）；② GAP-2 的 cloud-vs-mixed 与 GAP-7 的第二方评审状态。同日稍后的 §12.63 为 harness 增加 `cloud`/`hybrid` 两条臂并完成**模型级**云端对照（cloud 8/8、hybrid 6/8、totals $0.002832），但其云端调用经**本地 OpenCode CLI provider**、**不是 TeamCraft cloud transport**，且与 §12.56 本地两臂**不可直接比较**；§12.64 的 RFC §6A 为**模型辅助**红队（17 项发现），**不是人类第二方安全评审**。因此本节的 GAP-2（transport 级正式对照）、GAP-4（真实云派发）与 **GAP-7（OPEN）**状态**均未改变**，§9 条件与 §12 verdict 亦不变。
 
+**后续更新（2026-11-29）**：关于 CI 的“无 E 级证据”表述已由 §12.65 更正（green run 46279978536）。
+
 ### 12.59 真实 oMLX 推理端到端（2026-11-29）
 
 **登记口径**：本节登记本地 loopback oMLX 上**首次真实推理请求端到端**的实现、修正历史、三组独立复跑与任务级 E2E，闭环 §12.51 残余风险中"真实 oMLX 服务端到端未验证（PENDING）"里**推理请求**这一项。代码改动三件——`teamcraft/providers.py`（新增 `probe_omlx_inference` 与探针常量）、`.agents/skills/teamcraft/scripts/teamctl.py`（新增 `--inference`/`--inference-model`）、新增 `tests/test_providers_inference.py`——登记时**均未提交**（由 CEO 提交），无 Schema 变更；本次登记仅改动本文档，未 commit/push。§12.25/§12.51 历史记录保留不删改。文档由本地 oMLX `Qwen3.8-Flash-Next-oQ4e-mtp` 撰写。
@@ -1845,6 +1847,8 @@ TeamCraft 2.0 的整体验收总结登记于新文档 `doc/TEAMCRAFT_2_0_ACCEPTA
 
 **边界与未声称**：本节**不**声称 TeamCraft 具备云端 transport；**不**声称存在预算强制、温度强制或模型 pin；**不**声称任何成本或成功率收益（"50%"仍只是目标非承诺）；**不**以此关闭 M5-03 的"云端正向派发 PENDING"（§12.27/§12.52 原文不改，云端正向派发指经 TeamCraft 派发路径，本轮未经该路径）；Router 仍是**库级消费**（§12.57 的主 dispatch 接线不含云端候选）；verifier 仍是**正确性守卫而非安全边界**（进程内 `ctypes`/伪造 nonce/excepthook 可绕过，结论仅适用于非对抗性模型输出）；GitHub Actions 未运行；cloud/hybrid 的 provider 快照为 `pilot_catalog` 构造而非探针；登记时代码未提交，上述数字的可复跑基准是**含未提交改动的工作树**，持久性以 CEO 提交为准；§12.29/§12.56 记录保留不删改。
 
+**后续更新（2026-11-29）**：关于 CI 的“无 E 级证据”表述已由 §12.65 更正（green run 46279978536）。
+
 ### 12.64 M6-05 §6A 对抗评审（2026-11-29）
 
 **登记口径**：本节登记 `doc/M6_05_REMOTE_MULTI_MACHINE_RFC.md` 新增 **§6A 独立模型辅助对抗评审**及其已采纳的文本修订。RFC 仍是 **proposal-only**：零实现、零网络动作、零公网监听（即使带 flag 也没有）、零新增依赖、对现有模块零改动。RFC 改动在登记时**未提交**（由 CEO 提交）；本次登记仅改动本文件与验收总结文档，未 commit/push。§12.58（同轮 RFC 复核）记录保留不删改。本节由本地 oMLX `Qwen3.8-Flash-Next-oQ4e-mtp` 撰写。
@@ -1871,3 +1875,65 @@ TeamCraft 2.0 的整体验收总结登记于新文档 `doc/TEAMCRAFT_2_0_ACCEPTA
 **边界与未声称**：本节不声称实施任何远程/多机能力，不声称存在公网监听、凭据、依赖或代码改动（本轮 RFC 文本之外零改动）；**不**声称 §6 威胁模型已通过第二方安全评审——GAP-7 OPEN，任何实现之前仍需**人类**第二方评审留痕并处置发现；不声称 §11 新禁令已被实现或已被测试——它们是 RFC 层面的文本约束，其 enforcement 仍待 D2/D3/D4/D7/D8 证据；severity 为条件性判定（B/C 若被实现），Option A 下均为潜在；§6A 为文档级红队（无代码检查、无运行系统、无利用尝试）；GAP-1/GAP-6 仍 OPEN、GAP-4 云端正向派发仍 PENDING、GitHub Actions 未运行；RFC 改动的持久性以 CEO 提交为准；§12.58 及更早记录保留不删改。
 
 **本次文档变更（M5-06 云端臂与 §6A 登记轮，2026-11-29）**：仅改 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 与 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 两个文件（§9.5 M5-06 行注、§9.6 M6-05 行注、新增 §12.63 与 §12.64、验收总结表的 M5-06/M6-05 行、图例与状态统计 32/34→**34/34（含范围限定）**、§3 PENDING 清单的口径补注）；**§3 的 PENDING/OPEN 条目一条未删除**；未改代码、测试或 RFC，未 commit/push，历史记录不删改。**统计口径**：34/34 指**里程碑交付验收**（每项都有独立 tester PASS、Owner 接受或 RFC/proposal-only 范围的复核结论），**不代表**外部条件已完成——TeamCraft 云端 transport、GitHub Actions / E 级 CI、人类第二方威胁评审（GAP-7）、真实 Herdr Harness E2E、CEO ack、真实重启恢复等仍未完成，全部保留在 §3 清单中。
+
+**后续更新（2026-11-29）**：关于 CI 的“无 E 级证据”表述已由 §12.65 更正（green run 46279978536）。
+
+### 12.65 GitHub Actions CI 恢复与首个全绿（2026-11-29）
+
+**登记口径**：本节登记本仓库 GitHub Actions CI 的**既有事实**、M3-06 浏览器用例在 CI 上的竞态失败与其修复、CI 覆盖在"本轮误改"之后的恢复与扩展，以及**首个 4/4 全绿 run `46279978536`**。证据来源：`gh` CLI 对 GitHub API 的**只读**查询（`gh run list`/`gh run view`、`actions/workflows/404607146/runs`、`--log`/`--log-failed`、`branches/main/protection`），以及本地工作树对 `.github/workflows/ci.yml`、`tests/test_web_m306.py` 与 `git log` 的检视。本节**未复跑**本地全量或浏览器套件；**仅改动 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 与 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 两个文件，未 commit/push**；历史 §12.x 记录与各里程碑验收结论一条不删。本文档由本地 oMLX `Qwen3.8-Flash-Next-oQ4e-mtp` 撰写。
+
+**更正声明（本节首要目的；关于 CI 的事实以本节为准）**：此前 §12.58/§12.63/§12.64 以及验收总结文档 §1 图例 E 行与 §3 清单中"M2–M6 无 E 级证据""GitHub Actions 未运行／未在本工作树运行"的表述**不准确**。事实是：本仓库**一直有 CI**——workflow **`CI`（id `404607146`，状态 active）**，触发为 `push`（`branches: ["**"]`，即全分支）+ `pull_request` + `workflow_dispatch`，自 **2026-11-02** 起持续运行：该 workflow 的**首个 run 是 `41461763132` @ `acfe9c9`（2026-11-02T14:25:10Z，failure）**，即 §12.7 已登记的 M1-07 门禁首跑；截至本节登记累计 **126 次运行（success 66 / failure 59 / cancelled 1）**。因此准确的说法是：**M2–M6 的里程碑验收是在本地证据基础上做出、当时未把 CI 结果纳入验收证据链**，而**不是**"仓库没有 CI"或"CI 未运行"。历史行文中"GitHub Actions 未在本工作树运行"一类句子按各自登记时点**原文保留、不删除**，但**统一以本节的更正为准**；此后引用 CI 时不得再写"无 E 级 CI"。同时必须保留另一侧边界：CI 全绿**只是测试级证据**，不构成真实 Herdr Harness、真实云端 transport 或真实 oMLX/OpenCode 调用的证据（见下文"E 级范围与未覆盖项"）。
+
+**历史运行（workflow `CI` / `404607146`，均为 `push` 事件、`main` 分支；时间 UTC）**：
+
+| Run | head | 起 | 结论 | 关键事实 |
+|---|---|---|---|---|
+| `41461763132` | `acfe9c9` | 2026-11-02 14:25:10 | **failure** | 该 workflow 首跑（引入 M1-07 的 Python 3.10/Linux 门禁）；失败与根因修复为历史记录，见 §12.7 |
+| `46108778804` | `1904ed6` | 2026-11-28 04:42:21 | failure | §12.52 登记轮（"docs: record M5-03 deferred verification results"）——同一时段 CI 仍在使用 |
+| `46110864888`、`46113975546`、`46121850508`、`46151715834`、`46161304424` | `ff5393e`、`08e4308`、`d19c10a`、`10323d8`、`85845de` | 2026-11-28 05:10–15:42 | success | §12.53–§12.57 登记轮的对应提交**全部经过 CI 并通过**；这些节当时写"GitHub Actions 未运行"，属失实表述，由本节更正 |
+| `46208547145` | `065091a` | 2026-11-29 00:53:18 | **failure** | macOS 3.13 腿失败：`test_web_m306.M306BackendRestartTests.test_restart_converges_without_duplicate_commands_or_wakes` → `AssertionError: 'ok' != 'no-option:08c45da1-…'`（选项尚未填充即执行选择）；`Ran 1764 tests`、`FAILED (failures=1, skipped=5)`；ubuntu 3.10 腿 success |
+| `46224223842` | `5283671` | 2026-11-29 04:18:31 | success | 11m50s（§12.59 真实 oMLX 推理探针 + 验收总结轮） |
+| `46237693306` | `a1e29b2` | 2026-11-29 07:22:24 | success | 11m28s（§12.61 轮：M6-03 原子导出与脱敏 + 验收补齐） |
+| `46247767303` | `cfc8d39` | 2026-11-29 09:30:49 | success | 12m15s（§12.62 轮：M2-01/M2-07/M2-08/M2-09/M5-03 补齐与 M3-05 徽标修复） |
+| `46258065509` | `9dfad6f` | 2026-11-29 11:36:16 | **failure** | macOS 3.13 腿失败：`test_web_m306.M306AuthAndServerAbsenceTests.test_server_absence_is_a_distinct_state_and_recovers`（`tests/test_web_m306.py:1573`）→ `AssertionError: '' not found in []`；`Ran 1845 tests in 609.959s`、`FAILED (failures=1, skipped=5)`；ubuntu 3.10（M1-07 gate）腿 success |
+| `46278136935` | `fe33801` | 2026-11-29 15:23:20（15:24:49 终止） | **cancelled** | 本轮误改后的 run：job 名回退为 `test (ubuntu-latest, Python 3.10)`（无 M1-07 gate 标注）、`test (macos-14, Python 3.13)`、`test (ubuntu-latest, Python 3.13)`，三条 test 腿全部 cancelled，仅 `package` success |
+| `46279978536` | `e98e74b` | 2026-11-29 15:43:09（15:55:41 完成） | **success** | **首个 4/4 全绿**，明细见下节 |
+
+**失败根因（`46258065509`，及同族的 `46208547145`）**：`M306AuthAndServerAbsenceTests` 的 `project_id` 是**空串**（该用例本身验证"无项目／服务缺席"的诚实空态），而等待条件写成对 `optionValues()` 求 `indexOf("")`——空串在**任何**数组（含空数组 `[]`）中都能命中，条件恒真、等待立刻返回；此时 `loadProjects()` 正在清空 `<select>`，于是最终断言 `assertIn(self.project_id, json.loads(self.page.rpc("optionValues")))` 恰好读到清空后的瞬时 `[]`，在 macOS runner 上稳定失败（`'' not found in []`）。同一族竞态在 `46208547145` 表现为选项尚未填充就执行选择：`'ok' != 'no-option:<uuid>'`。两者均为**测试等待条件的缺陷**，不是产品行为回归（同期 ubuntu 3.10 腿均通过）。
+
+**修复内容（peer 交付物，本节仅登记引用，未代改）**：`tests/test_web_m306.py` 引入**有界轮询**辅助——`_wait_option_value(expected, *, timeout=25.0, …)`（该文件 1439 行，用于 1390/1568/1623）与 `_wait_banner(fragment, *, …)`（1462 行，用于 1601/2099/2192），把等待条件改为"选项里真的出现目标值 / 目标横幅真的出现"，取代恒真的 `indexOf("")`；空串场景由此获得真实等待上界而非立即通过。修复随提交 **`e98e74b`**（"fix: stabilize M3-06 select race; restore full CI coverage"）入库。修复轮报告的本地 E2E 为 `tests/test_web_m306.py` **21/21**（与 §12.62 的 21 项口径一致）——**该数字为修复轮口径，本节未复跑浏览器套件**；CI 侧的真实执行情况见下节。
+
+**CI 覆盖的恢复与扩展（`fe33801` 误改 → `e98e74b` 恢复并保留扩展）**：
+
+- **`fe33801` 的误改项，已由 `e98e74b` 恢复**：`on.push.branches` 由 `["**"]`（全分支）收窄为 `[main]`；ubuntu 3.10 腿的 `required: mandatory` 与 job 名中的 `(M1-07 gate)` 标注被删除（job 名回退为 `test (<os>, Python <x.y>)`）；`macos-latest` 被写成 `macos-14`；`Package install check` 与 `Installer smoke (isolated target)` 两步被删除；core/skill 套件从 `python -B -m unittest discover … -v` 退化为非 `-B`、非 verbose，安装由 `pip install '.[test]'` 改为 `pip install -e ".[test]"`。
+- **恢复后的三条 test 腿**：**ubuntu-latest + Python 3.10 = mandatory（M1-07 gate）**、**macos-latest + Python 3.13 = baseline**、**ubuntu-latest + Python 3.13 = baseline**（第三条为本轮新增，误改前的基线只有 Linux/3.10 mandatory 与 macOS/3.13 baseline）。
+- **保留并新增的打包面**：**`package` job**（ubuntu-latest / Python 3.13）——`python -m build` 产出 sdist + wheel，断言 wheel 内含 `teamcraft/api/web/index.html`、`teamcraft/api/web/app.js`、`teamcraft/api/web/style.css` 与 LICENSE，并跑 `test_bundle_m405.py` 离线 bundle 测试；`permissions: contents: read` 与 `concurrency`（`cancel-in-progress: true`）亦为 `fe33801` 引入、`e98e74b` 保留。
+- **每条 test 腿的步骤序列**：`pip install '.[test]'` → 全量 unittest（`tests/`）→ Skill 契约套件（`.agents/skills/teamcraft/tests`）→ Package install check（干净目录导入安装态包并断言 `SCHEMA_VERSION`）→ 隔离目标 Installer smoke（`--dry-run` + 真实安装 + `teamctl.py`/`SKILL.md` 存在 + 安装后 skill 套件复跑）→ `python -m compileall -q teamcraft` → `git diff --check`。
+
+**Green run `46279978536`（首个 4/4 全绿）**：workflow `CI`（`404607146`）、event `push`、branch `main`、head `e98e74b`；`2026-11-29T15:43:09Z` 起、`15:55:41Z` 完成（整 run 12m32s），结论 **success**；<https://github.com/DiQiTech-AI/teamcraft/actions/runs/46279978536>
+
+| Job | 结论 | 耗时 | 日志内记录 |
+|---|---|---|---|
+| `ubuntu-latest / Python 3.10 (M1-07 gate)` | success | **5m02s** | 全量 `Ran 1845 tests in 264.207s` → **`OK (skipped=7)`**；Skill 套件 `Ran 95 tests` → `OK`（Skill contract 步骤与 Installer smoke 内各一次）；`test_web_m306.py` **21 项全部启动、0 失败、0 skip** |
+| `ubuntu-latest / Python 3.13 (baseline)` | success | **4m41s** | 全量 `Ran 1845 tests in 248.884s` → **`OK (skipped=7)`**；Skill `Ran 95 tests OK` ×2；`test_web_m306.py` **21 项启动、0 失败** |
+| `macos-latest / Python 3.13 (baseline)` | success | **12m26s** | 全量 `Ran 1845 tests in 688.696s` → **`OK (skipped=5)`**；Skill `Ran 95 tests OK` ×2；`test_web_m306.py` **21 项全部启动、0 失败、0 skip** |
+| `package (ubuntu-latest, Python 3.13)` | success | **11s** | sdist + wheel 构建、web 资产与 LICENSE 断言通过、`test_bundle_m405.py` → `OK` |
+
+合计 **4/4 jobs success**；单 job 耗时按 API `startedAt`→`completedAt` 相减。此前 `46224223842`/`46237693306`/`46247767303` 三次成功 run 是**两腿**矩阵时代（Linux/3.10 mandatory + macOS/3.13 baseline）的全绿；`46279978536` 是**三条 test 腿 + package** 四 job 结构下的首个全绿。
+
+**E 级范围与未覆盖项（必须与"全绿"一并引用）**：
+
+- **CI 证明什么**：完整 unittest（**1845 项**）+ Skill 契约套件（**95 项**）在 **3 个 GitHub-hosted runner**（ubuntu 3.10、ubuntu 3.13、macOS 3.13）上通过；包与安装在干净环境可安装、可导入、可用；M3-06 的 Chromium E2E 套件在**三条腿上均实际执行**（各 21 项、0 失败）。这构成**测试级 E 级证据**——"在远端 CI 环境上自动化复现完整离线套件与打包检查"。
+- **CI 不证明什么（以下逐项不得由"全绿"推出）**：
+  1. **真实 Herdr Harness**——CI 内 M3-06 的全部 runtime 场景仍是 **Fake Herdr**（§12.21/§12.61 口径不变）；真实 Herdr 投递、重启恢复、身份漂移与可信宿主回执仍未验证。
+  2. **真实云端 transport**——仓库内仍无出站云客户端，云端正向派发仍 **PENDING**（§12.27/§12.52），transport 级正式 cloud-vs-mixed 对照仍 **PENDING**（§12.56/§12.63）。
+  3. **真实 oMLX / OpenCode / Codex / Claude 调用**——CI **不发起任何真实模型请求**：`tests/test_providers_inference.py` 在 CI 上由 loopback 模拟服务器覆盖；§12.59 的真实推理与 §12.63 的云端/混合臂只发生在操作者本机。
+  4. **发布**——`package` job **只构建与断言，不发布**：不推 PyPI、不打 tag、不创建 GitHub Release；`doc/RELEASING.md` 规定发布为**人工**动作（Agent/CI 不得 `git tag`、`git push`、`twine upload`、`gh release create`），其 §3 发布门禁不因本节点 CI 全绿而自动满足。
+  5. **非 Chromium 引擎（Safari/Firefox）、真实拔线级网络断连、长时运维与多机瓶颈数据（GAP-1/GAP-6）**——维持既有未验证／OPEN 口径。
+  6. **门禁强制力**——`main` **未配置 branch protection / required status checks**（GitHub API 对 `branches/main/protection` 返回 `Branch not protected`）。因此 "mandatory" 目前**只是 workflow 内声明**（matrix `required: mandatory` + job 名 `(M1-07 gate)`），**不是 GitHub 侧的强制状态检查**；M1-07 门禁的实际强制力仍依赖流程与人工，属已知残余。
+- **全绿 ≠ 零跳过**：CI 上 ubuntu 两条腿 `skipped=7`、macOS 腿 `skipped=5`（例如 live runtime DB 缺席、live bridge／原生会话注册、大小写不敏感卷等场景）；这些 skip **不计为证据**。
+- **CI 存在 ≠ CI 一直全绿**：该 workflow 累计 126 次运行中有 **59 次 failure**，失败分散在 2026-11-02 至 11-29 的多个日期；本节的"全绿"仅指 run `46279978536`（及其之前三次两腿全绿）。
+
+**不确定项（如实登记）**：① `46278136935` 被**取消的原因**在 API 中不可见（只有 `conclusion=cancelled`，15:23:20Z 起、15:24:49Z 止）；该时刻之前同一 concurrency group（`CI` × `refs/heads/main`）没有更新的 run（`e98e74b` 的 run 15:43:09Z 才开始），故**可排除 `cancel-in-progress` 并发取代**，最可能是人工取消，但无法由现有证据确证。② "本地 E2E 21/21"为修复轮（peer）报告口径，本节未复跑浏览器套件；CI 侧已逐条核对 ubuntu 3.10 与 macOS 3.13 两腿的 m306 明细（各 21 项启动、0 失败、0 skip），ubuntu 3.13 腿同样核对到 21 项启动、0 失败，但未比对其与另两腿的用例名差异（Python 3.10 的 verbose 输出不含方法全名）。③ CI 上的 skip 计数（7/5）与本地登记的 `skipped=4` 不一致，本节未逐项核对差异原因，不据此得出新结论。④ 本节全部 CI 数字来自 GitHub API 的只读查询，属**外部系统的当时状态**；若 run 记录被删除或仓库迁移，需重新取证。
+
+**本次文档变更**：仅改 `doc/TEAMCRAFT_2_0_M0_REVIEW.md`（新增本节，并在 §12.58、§12.63、§12.64 各追加一行后续更新标记）与 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md`（§1 图例 E 行、§2.6 统计备注、§3 的"GitHub Actions / E 级 CI"行、§4 新增 CI 取证命令行与 §5 的范围限定改述）；**未改代码、测试、README 或 `.github/workflows/`**；未 commit/push；历史 §12.x 记录与各里程碑验收结论一条未删改。

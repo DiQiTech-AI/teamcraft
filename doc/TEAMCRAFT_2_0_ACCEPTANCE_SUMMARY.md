@@ -1,11 +1,11 @@
 # TeamCraft 2.0 整体验收总结（M2–M6）
 
 - **截至**：2026-11-29
-- **证据基准**：`doc/TEAMCRAFT_2_0_M0_REVIEW.md` §9.5/§9.6 与 §12.x；最新登记以 §12.58（M6-05 RFC 复核）、§12.59（真实 oMLX 推理端到端）、§12.61（M3/M4/M5-05/M6-02/M6-03 验收补齐）、§12.62（M2 补齐、M5-03 验收与 M3-05 徽标修复）、§12.63（M5-06 云端/混合臂）与 §12.64（M6-05 §6A 对抗评审）为准。
+- **证据基准**：`doc/TEAMCRAFT_2_0_M0_REVIEW.md` §9.5/§9.6 与 §12.x；最新登记以 §12.58（M6-05 RFC 复核）、§12.59（真实 oMLX 推理端到端）、§12.61（M3/M4/M5-05/M6-02/M6-03 验收补齐）、§12.62（M2 补齐、M5-03 验收与 M3-05 徽标修复）、§12.63（M5-06 云端/混合臂）、§12.64（M6-05 §6A 对抗评审）与 **§12.65（GitHub Actions CI 恢复与首个全绿；**关于 CI 的事实以 §12.65 为准**）**为准。
 - **覆盖范围**：M2–M6 共 34 个任务项（M2 9 项、M3 6 项、M4 6 项、M5 6 项、M6 7 项）。M1 不在本表展开，见 §9.1 与 §12.x。
-- **口径声明**：本文档是汇总，不产生新结论。结论列只转述 §9.x 行文或 §12.x 登记；与 §12.x 冲突时以 §12.x 为准。本文档位置另见 §12.60。
+- **口径声明**：本文档是汇总，不产生新结论。结论列只转述 §9.x 行文或 §12.x 登记；与 §12.x 冲突时以 §12.x 为准。本文档位置另见 §12.60。本文件中关于 GitHub Actions / E 级 CI 的表述**全部转述 §12.65**（该节以 GitHub API 只读查询取证），本文档不另行给出 CI 结论。
 
-**状态词说明（仅用于本表，不改变 §9.x/§12.x 原文）**：§9.x 已明确标注的实现状态优先采用（如「实现完成」）；「任务完成」按 `实现完成` 记，延期项留在「残余/边界」列；有「独立验收 PASS」「用户验收通过」「功能验收通过」「完成并关闭」「关闭登记」依据，或经 §12.61/§12.62/§12.63/§12.64 登记为 PASS/Owner 接受的，记为 `验收通过`；写「实现任务完成/登记完成」且同时注明实机未验证、或没有独立验收登记的，记为 `实现完成（未独立验收）`；M5-06 记为 `验收通过（试点范围：本地+云端模型级；TeamCraft transport 仍 PENDING）`——其**经 TeamCraft transport 的正式云端对照**仍记为 **PENDING**；M6-05 记为 `验收通过（RFC；实施 No change，GAP-7 OPEN）`——其 **RFC 仍是待人类第二方安全评审的 REVIEWED DRAFT**，实施状态为 No change。关闭、延期与实机验证缺口在「残余/边界」列保留原文事实。**`验收通过` 一律指里程碑交付层面的验收，不代表外部条件（TeamCraft 云端 transport、GitHub Actions / E 级 CI、人类第二方评审、真实 Harness E2E、CEO ack）已完成——这些全部保留在 §3 清单中。**
+**状态词说明（仅用于本表，不改变 §9.x/§12.x 原文）**：§9.x 已明确标注的实现状态优先采用（如「实现完成」）；「任务完成」按 `实现完成` 记，延期项留在「残余/边界」列；有「独立验收 PASS」「用户验收通过」「功能验收通过」「完成并关闭」「关闭登记」依据，或经 §12.61/§12.62/§12.63/§12.64 登记为 PASS/Owner 接受的，记为 `验收通过`；写「实现任务完成/登记完成」且同时注明实机未验证、或没有独立验收登记的，记为 `实现完成（未独立验收）`；M5-06 记为 `验收通过（试点范围：本地+云端模型级；TeamCraft transport 仍 PENDING）`——其**经 TeamCraft transport 的正式云端对照**仍记为 **PENDING**；M6-05 记为 `验收通过（RFC；实施 No change，GAP-7 OPEN）`——其 **RFC 仍是待人类第二方安全评审的 REVIEWED DRAFT**，实施状态为 No change。关闭、延期与实机验证缺口在「残余/边界」列保留原文事实。**`验收通过` 一律指里程碑交付层面的验收，不代表外部条件已完成——其中「GitHub Actions / E 级 CI」已由 §12.65 登记为「已通过（测试级）」（green run `46279978536`，4/4 jobs；仅覆盖离线 unittest + Skill 套件与打包/安装检查），而 TeamCraft 云端 transport、人类第二方评审、真实 Harness E2E、CEO ack 等仍未完成——上述各项全部保留在 §3 清单中。**
 
 ## 1. 验证等级图例
 
@@ -15,9 +15,11 @@
 | **B** | 真实本地进程/HTTP/SQLite（loopback、临时项目根） | M3-01/M3-05 loopback HTTP、M4-05/M4-06 本地 Git、M5-01 推理探针、M5-06 本地试点与云端/混合臂的本地腿（§12.56/§12.63） |
 | **C** | 真实本地 Harness（Herdr pane、OpenCode/Codex/Claude CLI） | M5-02/M5-03 真实 pane、M6-06/M6-07 真实 local-only leg |
 | **D** | 真实浏览器（Chromium） | M3-06 无头 Chrome、M6-01 真实 Chromium |
-| **E** | 真实云 / CI | M1 历史 GitHub Actions 有 E 级证据（run 41466544296 @ d7fddcd、41779790463 @ 6638341，见 §12.7/§12.9）；M2–M6 本轮验收无 E 级证据（仓库无出站云客户端，GitHub Actions 未在本工作树运行）。**注**：§12.63 的 M5-06 云端/混合臂确实发起了真实云端模型调用，但走的是本地 **OpenCode CLI provider**（`opencode run`，计费到 OpenCode 账号），**不是 TeamCraft cloud transport**，故**不计入本表 E 级**；TeamCraft transport 级云证据仍缺 |
+| **E** | 真实云 / CI | **GitHub Actions / E 级 CI：已通过（测试级）**。CI（workflow `CI`，id **`404607146`**，触发 `push`（全分支）+ `pull_request` + `workflow_dispatch`）自 **2026-11-02** 起持续运行（首跑 `41461763132` @ `acfe9c9`，累计 126 次运行）；M1 历史 GitHub Actions 证据为 run 41466544296 @ d7fddcd、41779790463 @ 6638341（见 §12.7/§12.9）；**M2–M6 的首个四 job 全绿 run 是 `46279978536` @ `e98e74b`（2026-11-29）**——`ubuntu-latest/Python 3.10 (M1-07 gate)` 5m02s、`ubuntu-latest/Python 3.13 (baseline)` 4m41s、`macos-latest/Python 3.13 (baseline)` 12m26s、`package` 11s，三条 test 腿各 `Ran 1845 tests OK` + Skill 套件 `Ran 95 tests OK`。**边界（必读）**：该 E 级只覆盖**离线 unittest + Skill 套件与打包/安装检查**——M3-06 的浏览器 E2E 在 CI 上仍走 **Fake Herdr**，CI **不发起**任何真实模型请求，**不代表真实 Herdr Harness、真实云端 transport 或真实 oMLX/OpenCode 调用**；`package` job 只构建与断言、**不发布**；`main` 未配置 branch protection / required status checks，"mandatory" 目前只是 workflow 内声明。**此前"M2–M6 无 E 级证据 / GitHub Actions 未在本工作树运行"的表述不准确，已由 §12.65 更正**。**另注**：§12.63 的 M5-06 云端/混合臂确实发起了真实云端模型调用，但走的是本地 **OpenCode CLI provider**（`opencode run`，计费到 OpenCode 账号），**不是 TeamCraft cloud transport**，故**不计入本表 E 级**；TeamCraft transport 级云证据仍缺 |
 
 ## 2. 里程碑验收表
+
+> **读取本表前须知（CI 口径）**：本表 §2.1–§2.5 各行"残余/边界"列中"GitHub Actions 未运行／未验证"的句子是**各自登记时点的原始记录，保留不删**；**关于 CI 的事实统一以 §12.65 为准**——GitHub Actions（workflow `CI`，id `404607146`）自 2026-11-02 起持续运行，并已于 2026-11-29 取得首个四 job 全绿 run **`46279978536`**，该项状态为**已通过（测试级）**（仅离线 unittest + Skill 套件与打包/安装检查；**不含**真实 Herdr Harness、真实云端 transport 与真实 oMLX/OpenCode 调用）。**本表各里程碑的验收结论不因本更正而改变。**
 
 ### 2.1 M2 — Watcher & Safe Recovery
 
@@ -91,13 +93,15 @@
 
 **34/34 的确切含义（必读）**：**34/34 指里程碑交付验收**——每一项都有独立 tester PASS、Owner 接受，或在该项自身范围内（M6-05 = proposal-only RFC）的复核结论加 tester PASS；**不代表外部条件已完成**。TeamCraft 云端 transport、GitHub Actions / E 级 CI、人类第二方威胁模型评审（GAP-7）、真实 Herdr Harness E2E、CEO ack、真实重启恢复、多机瓶颈与长时运维数据、凭据 custody 设计等**全部仍未完成**，逐条保留在 §3 且一条未删除。历史统计（16/34 → 32/34）保留不删，只做追加；各项状态词与 §12.63/§12.64 及 §9.5/§9.6 行注一致，本表不新增任何范围之外的结论。
 
+**CI 状态更正（2026-11-29，见 §12.65）**：**此前"M2–M6 无 E 级证据"的表述已由 §12.65 更正**——本仓库的 GitHub Actions workflow `CI`（id **`404607146`**，push 全分支 + PR + dispatch）自 **2026-11-02** 起持续运行（首跑 `41461763132` @ `acfe9c9`），并已于 2026-11-29 在 M2–M6 的提交上取得首个四 job 全绿 run **`46279978536`** @ `e98e74b`（`ubuntu-latest/Python 3.10 (M1-07 gate)` **5m02s**、`ubuntu-latest/Python 3.13 (baseline)` **4m41s**、`macos-latest/Python 3.13 (baseline)` **12m26s**、`package` **11s**）。因此本文件 §1 图例 E 行、§3 清单以及 §2.1–§2.5 各行"残余/边界"列中"GitHub Actions 未运行／未验证"的句子，均属各自登记时点的原始记录：**保留不删，但关于 CI 的事实统一以 §12.65 为准**，该项状态记为**已通过（测试级）**——仅覆盖离线 unittest + Skill 套件与打包/安装检查，**不含**真实 Herdr Harness、真实云端 transport 与真实 oMLX/OpenCode 调用，`package` job 亦不发布。**本更正不改变任何里程碑的验收结论**：34/34 的口径与其"仅指里程碑交付验收"的限定不变，其余外部条件仍逐条保留在 §3，一条未删除。
+
 ## 3. 全局 PENDING / 未声称清单
 
 | 项 | 状态 | 依据 | 说明 |
 |---|---|---|---|
 | 云端正向派发 | PENDING | §12.27、§12.52、§12.56、§12.58、§12.62、§12.63 | 仓库内无出站云客户端；scheduler 报 `cloud_transport_unavailable`。**§12.63 的云端调用不构成该项闭环**：那是经本地 OpenCode CLI provider 直接调云端模型，未经 TeamCraft 派发/transport 路径 |
 | 正式 cloud-vs-mixed 对照 | PENDING（transport 级） | §12.29、§12.56、§12.58、§12.63 | **模型级**对照已做（§12.63：cloud 8/8 与 hybrid 6/8，均经 OpenCode provider）；但 harness/协议与 §12.56 本地臂不同构、云端温度未强制、模型版本未 pin，故仍不得据此宣称收益；经 TeamCraft transport 的正式对照仍未做 |
-| GitHub Actions / E 级 CI | M2–M6 无 E 级证据 | §12.7、§12.9、§12.18、§12.21、§12.58、§12.59、§12.63 | M1 历史 GitHub Actions 有 E 级证据（run 41466544296 @ d7fddcd、41779790463 @ 6638341，见 §12.7/§12.9）；M2–M6 本轮验收无 E 级证据；§12.63 的真实云端调用经 OpenCode CLI provider，**不计为 TeamCraft 的 E 级证据**，CI 亦未在本工作树运行 |
+| GitHub Actions / E 级 CI | **已通过（测试级）**（2026-11-29；此前"M2–M6 无 E 级证据"的表述已由 §12.65 更正） | **§12.65（取证节）**；历史行 §12.7、§12.9、§12.18、§12.21、§12.58、§12.59、§12.63 | CI（workflow `CI`，id **`404607146`**，push 全分支 + PR + dispatch）自 **2026-11-02** 起持续运行（首跑 `41461763132` @ `acfe9c9`）；首个四 job 全绿 run **`46279978536`** @ `e98e74b`：`ubuntu-latest/Python 3.10 (M1-07 gate)` **5m02s**、`ubuntu-latest/Python 3.13 (baseline)` **4m41s**、`macos-latest/Python 3.13 (baseline)` **12m26s**、`package` **11s**；三条 test 腿各 `Ran 1845 tests OK` + Skill 套件 `Ran 95 tests OK`。**范围限定（不得超出）**：仅覆盖**离线 unittest + Skill 套件与打包/安装检查**——M3-06 浏览器 E2E 在 CI 上仍走 **Fake Herdr**，CI **不发起**真实模型请求，故**不代表**真实 Herdr Harness、真实云端 transport 或真实 oMLX/OpenCode 调用；`package` job 只构建与断言、**不发布**；`main` 未配置 branch protection / required status checks（"mandatory" 只是 workflow 内声明）；CI 仍存在 skip（ubuntu 两条腿 7、macOS 腿 5），skip 不计证据。§12.63 的真实云端调用经 OpenCode CLI provider，**不计为 TeamCraft 的 E 级证据**（该口径不变） |
 | 第二方威胁评审（GAP-7） | OPEN | §12.58、§12.64 | RFC §6 威胁模型仍为 first-pass；§12.64 的 §6A 是**模型辅助**（`deepseek-flash`，经 OpenCode）对抗评审，**明确不是人类第二方评审**，不解除该 gate；实施前必须完成并处置发现 |
 | 远程/多机能力 | No change（proposal-only） | §12.58、§12.64 | 无实现、无网络动作、无公网监听；无满足 D1 重开阈值的持续争用证据，公网监听仍被禁止；§6A 的 17 项发现（9 High/6 Medium/2 Low）只形成 RFC 文本禁令与 D2/D4/D7/D8 gate，**无任何 enforcement 实现或测试证据** |
 | 非 Chromium 浏览器 | 未验证 | §12.21 | Safari/Firefox 的 `fetch`-SSE 与 `sessionStorage` 未覆盖 |
@@ -130,6 +134,7 @@
 | `python3 scripts/m506_pilot.py --run --arms cloud,hybrid --output <dir>` | §12.63 | cloud **8/8 / wall 23.627s / $0.002482**；hybrid **6/8 / wall 468.948s / $0.000350 / 截断 2**；totals **local 6 / cloud 10 / $0.002832** | 本次**未复跑**：会经本地 OpenCode CLI 向云端发起真实调用并产生真实费用，而 TeamCraft **未强制预算**（`budget_enforced_by_teamcraft=false`），复跑须操作者明确批准。替代核验：最终轮 `harness_sha256=38b949b992328437b63978843e07c9e5cd2e4fa8d44f1d51bede0061913af3e4` 与工作树 `scripts/m506_pilot.py` 逐字节一致、`tasks_sha256=c677b60c…` 与 `scripts/m506_tasks.json` 一致；arm 级成本相加 $0.002482+$0.000350=$0.002832 与 totals 一致（原始 per-step 求和 0.002832090，差 9e-08 < 1e-6） |
 | `teamctl providers-probe --harness opencode --inference --inference-model <id>` | §12.59 | HTTP 200 / `finish_reason=stop` / `content="OK"`；CEO 复跑 digest `e9cca326b038`（oQ4e）、`ef62bed5dd7e`（4bit） | 本次未复跑（会发起真实推理请求）；不覆盖 §12.59 |
 | `python3 -m teamcraft.templates list` | §12.55（模板接线） | 该命令本身无 §12.x 数字 | 本次复跑 exit 0：`no template config store ... nothing stored`（当前工作树无模板 store） |
+| `gh run view 46279978536`（及配套只读 API 查询） | §12.65 | 4/4 jobs success——`ubuntu-latest/Python 3.10 (M1-07 gate)` **5m02s**、`ubuntu-latest/Python 3.13 (baseline)` **4m41s**、`macos-latest/Python 3.13 (baseline)` **12m26s**、`package (ubuntu-latest, Python 3.13)` **11s**；三条 test 腿 `Ran 1845 tests OK`（skipped=7/7/5）+ Skill `Ran 95 tests OK` | 本次 CI 取证方式（只读，未改 workflow）：`gh run list --workflow=CI`、`gh run view <run> --json jobs,conclusion,…`、`gh run view <run> --log` / `--log-failed`、`gh api repos/<owner>/<repo>/actions/workflows/404607146/runs`（累计 126 次运行，首跑 `41461763132`）、`gh api …/branches/main/protection`（返回 `Branch not protected`）。数字取自 GitHub API 的**当时状态**，属外部系统证据；本轮**未**为此复跑本地套件 |
 
 **数字口径说明**：
 
@@ -140,6 +145,6 @@
 
 ## 5. 未验证 / 不适用声明
 
-本摘要不替代 §12.x 的完整限制声明。它只把 §9.5/§9.6 行与 §12.x 登记整理为表格，**不新增验收判断，也不改变任何 PENDING 状态**。所有标为 `PENDING`、`proposal-only`、`未验证`、`OPEN` 或「未发生」的项，在取得新的、可复核的 §12.x 证据之前，不得被表述为通过、可用或已批准实施。特别是：本文不声称云端派发、正式 cloud-vs-mixed 对照、M2–M6 的 GitHub Actions、远程/多机能力、第二方威胁评审或推理质量指标已经成立；M6-05 的 RFC 仍是待第二方安全评审的 REVIEWED DRAFT，任何实现之前均需重新履行 §12.58 的四条件重开清单。
+本摘要不替代 §12.x 的完整限制声明。它只把 §9.5/§9.6 行与 §12.x 登记整理为表格，**不新增验收判断，也不改变任何 PENDING 状态**。所有标为 `PENDING`、`proposal-only`、`未验证`、`OPEN` 或「未发生」的项，在取得新的、可复核的 §12.x 证据之前，不得被表述为通过、可用或已批准实施。特别是：本文不声称云端派发、正式 cloud-vs-mixed 对照、远程/多机能力、第二方威胁评审或推理质量指标已经成立；**GitHub Actions / E 级 CI 已由 §12.65 更正并登记为「已通过（测试级）」**（green run `46279978536` @ `e98e74b`），但本文**仍不声称** CI 覆盖真实 Herdr Harness、真实云端 transport 或真实 oMLX/OpenCode 调用，也不声称已发布制品；M6-05 的 RFC 仍是待第二方安全评审的 REVIEWED DRAFT，任何实现之前均需重新履行 §12.58 的四条件重开清单。
 
-**§12.63/§12.64 轮的范围限定**：本节两项登记只记录已发生的事实——M5-06 新增 `cloud`/`hybrid` 臂并**经本地 OpenCode CLI provider** 完成真实云端模型级对照（不是 TeamCraft 云端 transport、TeamCraft 未强制预算、云端温度未强制、模型版本未 pin、与 §12.56 本地臂不可直接比较、N=1），以及 M6-05 §6A 的**模型辅助**对抗评审（reviewer `deepseek-flash`，**不是人类第二方安全评审**，**GAP-7 仍 OPEN**，结论仍为 **No change / No public listener**）。二者均不改变任何 PENDING/OPEN 状态，也不新增实现、监听、依赖或凭据。**「34/34 已完成验收（含范围限定）」指里程碑交付验收**——每项在其自身范围内取得独立 tester PASS 或 Owner 接受；**不代表外部条件已完成**：TeamCraft 云端 transport、经 transport 的正式 cloud-vs-mixed 对照、GitHub Actions / E 级 CI、人类第二方威胁模型评审（GAP-7）、真实 Herdr Harness E2E、CEO ack、真实重启恢复、多机瓶颈与长时运维数据、凭据 custody 设计与撤销演练等仍未完成，逐条保留于 §3，一条未删除。
+**§12.63/§12.64 轮的范围限定**：本节两项登记只记录已发生的事实——M5-06 新增 `cloud`/`hybrid` 臂并**经本地 OpenCode CLI provider** 完成真实云端模型级对照（不是 TeamCraft 云端 transport、TeamCraft 未强制预算、云端温度未强制、模型版本未 pin、与 §12.56 本地臂不可直接比较、N=1），以及 M6-05 §6A 的**模型辅助**对抗评审（reviewer `deepseek-flash`，**不是人类第二方安全评审**，**GAP-7 仍 OPEN**，结论仍为 **No change / No public listener**）。二者均不改变任何 PENDING/OPEN 状态，也不新增实现、监听、依赖或凭据。**「34/34 已完成验收（含范围限定）」指里程碑交付验收**——每项在其自身范围内取得独立 tester PASS 或 Owner 接受；**不代表外部条件已完成**：TeamCraft 云端 transport、经 transport 的正式 cloud-vs-mixed 对照、GitHub Actions / E 级 CI、人类第二方威胁模型评审（GAP-7）、真实 Herdr Harness E2E、CEO ack、真实重启恢复、多机瓶颈与长时运维数据、凭据 custody 设计与撤销演练等仍未完成，逐条保留于 §3，一条未删除。清单中的 **GitHub Actions / E 级 CI 一项已由 §12.65 更正为「已通过（测试级）」**（green run `46279978536` @ `e98e74b`，4/4 jobs）——引用该项时必须连同其范围限定一并引用：仅覆盖离线 unittest + Skill 套件与打包/安装检查，**不含**真实 Herdr Harness、真实云端 transport 与真实 oMLX/OpenCode 调用，`package` job 不发布，且 `main` 未配置 required status checks。
