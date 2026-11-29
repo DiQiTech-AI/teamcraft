@@ -17,9 +17,12 @@ Contract pinned by this module and ``tests/test_diagnostics_m603.py``:
   passes exact-value secret scrubbing (caller-registered secrets, longest
   first — the M3-01 pattern, duplicated locally because the core package
   stays dependency- and ``teamcraft.api``-import-free), known secret-shape
-  patterns, POSIX/home/Windows absolute-path replacement, control-character
-  stripping, and a final residual scan that FAILS CLOSED
-  (:class:`SanitizationRefusal`) rather than emit a possibly-leaking bundle;
+  patterns (including ``Authorization: Bearer|Basic`` header values, bare
+  ``Bearer``/``Basic`` credentials, and quoted forms of both — a quoted
+  credential is redacted at any length), POSIX/home/Windows absolute-path
+  replacement, control-character stripping, and a final residual scan that
+  FAILS CLOSED (:class:`SanitizationRefusal`) rather than emit a
+  possibly-leaking bundle;
 * **evidenced failures only** — a failure record is accepted only with a
   64-hex evidence digest and only through a strict per-field allowlist;
   free-text ``detail`` is sanitized and hard-clipped
@@ -35,9 +38,15 @@ Contract pinned by this module and ``tests/test_diagnostics_m603.py``:
 * **preview/export scope parity** — :func:`export_bundle` writes EXACTLY the
   bytes the preview already produced (manifest plus one canonical JSON file per
   selected section) — export has no private data path of its own — and refuses
-  to overwrite any existing target file before writing anything
-  (fail-before-write, then O_EXCL per file), verifying every written file's
-  SHA-256 against the manifest after the write.
+  to overwrite any existing target (a non-empty directory, a symlink, a file)
+  before writing anything;
+* **atomic export** — the bundle is assembled in a private staging directory
+  created next to ``output_dir`` (same filesystem), every file is written
+  O_EXCL/0600, fsynced and read back against the manifest digest, and only
+  then is the staging directory renamed onto ``output_dir`` in one atomic
+  step.  A pre-existing EMPTY ``output_dir`` is replaced (no-overwrite
+  semantics preserved); any failure removes the staging directory and leaves
+  the target with zero files.
 
 Local-only by design: this module performs no network I/O and adds no
 transport; a later route/CLI integration (see module history of M3-04/M6-02)
@@ -50,7 +59,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -180,6 +191,27 @@ _KV_SECRET_RE = re.compile(
     r"|credential)[A-Za-z0-9_\-]*)\s*[:=]\s*([^\s,;]+)"
 )
 
+#: ``Authorization: Bearer|Basic <credential>`` — the header names the scheme
+#: explicitly, so the credential is scrubbed regardless of length (the scheme
+#: is kept: it is not the secret).  A quoted credential (``"..."``/``'...'``)
+#: is ALWAYS a credential, at any length, and keeps its quotes around the
+#: marker; an unquoted one runs to whitespace/``,``/``;``.
+_AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(Authorization)(\s*:\s*)(Bearer|Basic)(\s+)"
+    r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;]+)"
+)
+
+#: Bare ``Bearer <credential>`` / ``Basic <credential>``.  The 8-character
+#: floor on the unquoted branch keeps ordinary prose (``the Bearer of this
+#: claim``) untouched; real HTTP credentials are longer.  Quoted content is
+#: scrubbed at any length (``Bearer "abc"``), quotes included, and the
+#: base64/base64url/JWT characters stay covered so a JWT is removed whole
+#: instead of leaving its dotted tail behind.
+_BARE_AUTH_RE = re.compile(
+    r"(?i)\b(Bearer|Basic)(\s+)"
+    r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;]{8,})"
+)
+
 
 class SanitizationRefusal(ValidationError):
     """A value still looks secret/path-bearing after sanitization.
@@ -250,7 +282,9 @@ def _trim_partial_markers(text: str) -> str:
     A half marker (``password=[REDA``) would still read to the residual scan
     as a key=value with a value, i.e. a false refusal; trimming the tail
     keeps clipping honest without ever re-exposing content (markers only ever
-    shrink text).
+    shrink text).  The same rule covers a clip that lands inside a *quoted*
+    marker (``Bearer "[REDA``), dropping the dangling quote with it so the
+    quote pair can never keep a partial marker alive.
     """
 
     changed = True
@@ -262,12 +296,71 @@ def _trim_partial_markers(text: str) -> str:
                     text = text[:-cut]
                     changed = True
                     break
+                if text.endswith((marker[:cut] + '"', marker[:cut] + "'")):
+                    # Drop the partial marker and its opening quote together.
+                    text = text[:-cut - 1]
+                    changed = True
+                    break
+            if changed:
+                break
+            # A clip can also leave the WHOLE marker wrapped in an opening
+            # quote whose closer fell past the limit: `Bearer "[REDACTED]`.
+            # A balanced pair (`Bearer "[REDACTED]"`) ends with the marker
+            # plus its closer, so it never matches this rule.
+            for quote in ('"', "'"):
+                if text.endswith(quote + marker):
+                    text = text[:-len(marker) - 1]
+                    changed = True
+                    break
     return text
+
+
+def _split_credential_quotes(credential: str) -> tuple[str, str]:
+    """Split a matched credential into ``(quote, inner)``.
+
+    ``quote`` is the wrapping character (``"``/``'``) when the match is a
+    closed quoted string, else the empty string; ``inner`` is the content.
+    """
+
+    if (
+        len(credential) >= 2
+        and credential[0] == credential[-1]
+        and credential[0] in "\"'"
+    ):
+        return credential[0], credential[1:-1]
+    return "", credential
+
+
+def _redacted_credential(credential: str) -> str:
+    """Marker for a matched credential, preserving any wrapping quotes.
+
+    ``Bearer "abc"`` becomes ``Bearer "[REDACTED]"`` — the quotes are
+    punctuation, not the secret, and keeping them keeps the text readable.
+    """
+
+    quote, _ = _split_credential_quotes(credential)
+    if quote:
+        return f"{quote}{SECRET_MARKER}{quote}"
+    return SECRET_MARKER
 
 
 def _shape_scrub(text: str) -> str:
     for pattern in _SECRET_SHAPE_PATTERNS:
         text = pattern.sub(SECRET_MARKER, text)
+    # Authorisation credentials before the generic key=value rule: in
+    # ``token: Bearer "abc"`` the KV rule would otherwise consume ``Bearer``
+    # as the value and leave the quoted credential exposed.  They also run
+    # before path replacement: a token may contain "/" (JWT/base64) and must
+    # be removed whole, not turned into <path>.
+    text = _AUTH_HEADER_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}{m.group(4)}"
+        f"{_redacted_credential(m.group(5))}",
+        text,
+    )
+    text = _BARE_AUTH_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{_redacted_credential(m.group(3))}",
+        text,
+    )
     text = _KV_SECRET_RE.sub(rf"\1={SECRET_MARKER}", text)
     text = _WINDOWS_PATH_RE.sub(PATH_MARKER, text)
     text = _POSIX_PATH_RE.sub(PATH_MARKER, text)
@@ -278,6 +371,25 @@ def _markers_only(value: str) -> bool:
     return value.replace(SECRET_MARKER, "").replace(PATH_MARKER, "") == ""
 
 
+def _residual_auth(text: str) -> bool:
+    """True when an auth credential survived scrubbing (scheme is fine).
+
+    Quoted credentials are unwrapped before the marker check so the scrub
+    artifact ``Bearer "[REDACTED]"`` is clean while ``Bearer "abc"`` (any
+    quoted content that is not purely markers) still fails closed.
+    """
+
+    for match in _AUTH_HEADER_RE.finditer(text):
+        _, content = _split_credential_quotes(match.group(5))
+        if not _markers_only(content):
+            return True
+    for match in _BARE_AUTH_RE.finditer(text):
+        _, content = _split_credential_quotes(match.group(3))
+        if not _markers_only(content):
+            return True
+    return False
+
+
 def _residual_category(text: str, secrets: tuple[str, ...]) -> str | None:
     """Last-line scan: ``secret``, ``path`` or ``None`` for clean text.
 
@@ -285,6 +397,8 @@ def _residual_category(text: str, secrets: tuple[str, ...]) -> str | None:
     only when its value carries something beyond scrub markers, so the
     scrubber's own artifacts (``token=[REDACTED]``) never masquerade as a
     fresh leak — while any value that still holds content fails closed.
+    ``Authorization: Bearer [REDACTED]`` is likewise a scrub artifact; a
+    scheme followed by any other credential is a leak.
     """
 
     if any(secret in text for secret in secrets):
@@ -294,6 +408,8 @@ def _residual_category(text: str, secrets: tuple[str, ...]) -> str | None:
     for match in _KV_SECRET_RE.finditer(text):
         if not _markers_only(match.group(2)):
             return "secret"
+    if _residual_auth(text):
+        return "secret"
     if _WINDOWS_PATH_RE.search(text) or _POSIX_PATH_RE.search(text):
         return "path"
     return None
@@ -845,12 +961,182 @@ class ExportResult:
     total_bytes: int
 
 
-def export_bundle(preview: DiagnosticsPreview, output_dir: str | os.PathLike[str]) -> ExportResult:
-    """Write exactly the preview's bytes under ``output_dir``.
+def _write_all(fd: int, data: bytes) -> None:
+    """Write every byte (``os.write`` may be short); never loop forever."""
 
-    Fail-before-write: if ANY target file already exists, nothing is written;
-    each file is then created exclusively (O_EXCL, 0600) and verified against
-    its manifest digest by reading it back.
+    offset = 0
+    total = len(data)
+    while offset < total:
+        written = os.write(fd, data[offset:])
+        if written <= 0:
+            raise StorageError(
+                "short write while exporting diagnostics; nothing was published"
+            )
+        offset += written
+
+
+def _fsync_directory(path: Path) -> None:
+    """Best-effort directory fsync (unsupported on some platforms/filesystems).
+
+    File contents are already fsynced individually; syncing the directories
+    makes the rename durable where the platform allows it.  A failure here is
+    not allowed to abort the export.
+    """
+
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _discard_stage(stage: Path) -> None:
+    """Remove the staging tree; cleanup errors never mask the original one."""
+
+    try:
+        shutil.rmtree(str(stage), ignore_errors=True)
+    except OSError:  # pragma: no cover - defensive; ignore_errors is enough
+        pass
+
+
+def _refuse_existing_target(out: Path, targets: list[tuple[str, str]]) -> None:
+    """Fail before writing anything unless ``out`` is absent or an empty dir.
+
+    A non-empty directory, a symlink and a plain file all keep their previous
+    "never overwrite" meaning; the staged bundle is only landed on a path this
+    check cleared (and re-checked right before the rename).
+    """
+
+    if out.is_symlink():
+        raise ValidationError(
+            f"refusing to overwrite existing diagnostics target {str(out)!r}; "
+            "nothing was written"
+        )
+    if not out.exists():
+        return
+    if not out.is_dir():
+        raise ValidationError(
+            f"refusing to overwrite existing diagnostics target {str(out)!r}; "
+            "nothing was written"
+        )
+    try:
+        entries = list(out.iterdir())
+    except OSError as exc:
+        raise ValidationError(
+            f"cannot inspect diagnostics output_dir {str(out)!r}: {exc}"
+        ) from exc
+    for rel, _ in targets:
+        if (out / rel).exists():
+            raise ValidationError(
+                f"refusing to overwrite existing diagnostics file {rel!r}; "
+                "nothing was written"
+            )
+    if entries:
+        raise ValidationError(
+            f"output_dir {str(out)!r} is not empty; refusing to overwrite; "
+            "nothing was written"
+        )
+
+
+def _publish_stage(stage: Path, out: Path) -> None:
+    """Atomically rename the fully verified staging tree onto ``out``.
+
+    ``_refuse_existing_target`` already ran before staging; the target is
+    re-checked inside the rename window so a concurrent writer can never be
+    merged over or silently replaced.
+    """
+
+    if out.is_symlink():
+        raise ValidationError(
+            f"refusing to overwrite existing diagnostics target {str(out)!r}; "
+            "nothing was written"
+        )
+    if out.exists():
+        if not out.is_dir():
+            raise ValidationError(
+                f"refusing to overwrite existing diagnostics target "
+                f"{str(out)!r}; nothing was written"
+            )
+        try:
+            if any(out.iterdir()):
+                raise ValidationError(
+                    f"output_dir {str(out)!r} became non-empty during export; "
+                    "nothing was written"
+                )
+            # Preserve "never merge over a target": only a proven-empty
+            # directory is replaced, and only by the atomic rename below.
+            os.rmdir(str(out))
+        except ValidationError:
+            raise
+        except OSError as exc:
+            raise StorageError(
+                f"cannot replace empty diagnostics output_dir {str(out)!r}: {exc}"
+            ) from exc
+    try:
+        os.rename(str(stage), str(out))
+    except OSError as exc:
+        raise StorageError(
+            f"cannot atomically publish diagnostics bundle at {str(out)!r}: {exc}"
+        ) from exc
+
+
+def _verify_manifest(
+    preview: DiagnosticsPreview, written: list[ExportedFile]
+) -> None:
+    """Cross-check the preview's manifest against the staged files.
+
+    Three invariants: the declared ``manifest_digest`` matches the canonical
+    manifest body, the manifest lists exactly the staged section files (no
+    missing and no extra entry), and each listed digest/size matches the
+    bytes that were actually read back from the staging directory.
+    """
+
+    manifest = preview.manifest
+    body = dict(manifest)
+    declared = body.pop("manifest_digest", None)
+    if not isinstance(declared, str) or declared != _sha256_hex(_canonical_json(body)):
+        raise StorageError(
+            "diagnostics manifest digest does not match its canonical contents"
+        )
+    entries = manifest.get("files")
+    if not isinstance(entries, list):
+        raise StorageError("diagnostics manifest has no files list")
+    expected = [f"sections/{name}.json" for name, _ in preview.sections]
+    listed = [
+        entry.get("path") if isinstance(entry, Mapping) else None
+        for entry in entries
+    ]
+    if listed != expected:
+        raise StorageError(
+            "diagnostics manifest does not list exactly the staged sections"
+        )
+    for entry in entries:
+        on_stage = next((f for f in written if f.name == entry["path"]), None)
+        if (
+            on_stage is None
+            or on_stage.sha256 != entry["sha256"]
+            or on_stage.bytes != entry["bytes"]
+        ):
+            raise StorageError(
+                f"diagnostics export manifest mismatch for {entry['path']!r}"
+            )
+
+
+def export_bundle(preview: DiagnosticsPreview, output_dir: str | os.PathLike[str]) -> ExportResult:
+    """Write exactly the preview's bytes under ``output_dir``, atomically.
+
+    The bundle is staged in a private directory in the target's parent (same
+    filesystem, so ``os.rename`` is atomic), each file is created exclusively
+    (O_EXCL, 0600), fsynced, read back and verified against its manifest
+    digest; the manifest's own file entries are then cross-checked.  Only
+    after every check passes is the staging tree renamed onto ``output_dir``.
+    Any failure removes the staging tree and leaves the target untouched —
+    there is never a half-written bundle.
     """
 
     if not isinstance(preview, DiagnosticsPreview):
@@ -867,12 +1153,6 @@ def export_bundle(preview: DiagnosticsPreview, output_dir: str | os.PathLike[str
     ]
     targets.append((MANIFEST_FILENAME, preview.manifest_text))
 
-    for rel, _ in targets:
-        if (out / rel).exists():
-            raise ValidationError(
-                f"refusing to overwrite existing diagnostics file "
-                f"{rel!r}; nothing was written"
-            )
     total = sum(len(text.encode("utf-8")) for _, text in targets)
     if total > MAX_BUNDLE_BYTES:
         raise BundleTooLargeError(
@@ -880,35 +1160,71 @@ def export_bundle(preview: DiagnosticsPreview, output_dir: str | os.PathLike[str
             "budget"
         )
 
-    (out / SECTIONS_DIRNAME).mkdir(parents=True, exist_ok=True)
-    written: list[ExportedFile] = []
-    for rel, text in targets:
-        data = text.encode("utf-8")
-        fd = os.open(str(out / rel), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            os.write(fd, data)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        written_path = out / rel
-        readback = written_path.read_bytes()
-        if _sha256_hex(readback.decode("utf-8")) != _sha256_hex(text):
-            raise StorageError(
-                f"diagnostics export verification failed for {rel!r}; "
-                "the written file does not match the previewed bytes"
+    _refuse_existing_target(out, targets)
+
+    parent = out.parent
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise StorageError(
+            f"cannot prepare diagnostics export parent {str(parent)!r}: {exc}"
+        ) from exc
+    try:
+        stage = Path(
+            tempfile.mkdtemp(
+                prefix=f".{out.name or 'bundle'}.stage-", dir=str(parent)
             )
-        written.append(
-            ExportedFile(name=rel, bytes=len(readback), sha256=_sha256_hex(
-                readback.decode("utf-8")))
         )
-    # Manifest-embedded digests must match what actually landed on disk.
-    manifest = preview.manifest
-    for entry in manifest["files"]:
-        on_disk = next(f for f in written if f.name == entry["path"])
-        if on_disk.sha256 != entry["sha256"] or on_disk.bytes != entry["bytes"]:
-            raise StorageError(
-                f"diagnostics export manifest mismatch for {entry['path']!r}"
+    except OSError as exc:
+        raise StorageError(
+            f"cannot create diagnostics staging directory next to {str(out)!r}: "
+            f"{exc}"
+        ) from exc
+
+    try:
+        # Private staging area; only the owner may traverse it while the
+        # bundle is being assembled (files are 0600, dirs 0700 — a directory
+        # needs its execute bit to be usable at all).
+        os.chmod(str(stage), 0o700)
+        sections_dir = stage / SECTIONS_DIRNAME
+        sections_dir.mkdir(mode=0o700)
+        os.chmod(str(sections_dir), 0o700)
+        written: list[ExportedFile] = []
+        for rel, text in targets:
+            data = text.encode("utf-8")
+            path = stage / rel
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                # Deterministic 0600 regardless of the caller's umask.
+                os.fchmod(fd, 0o600)
+                _write_all(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            readback = path.read_bytes()
+            digest = hashlib.sha256(readback).hexdigest()
+            if digest != hashlib.sha256(data).hexdigest():
+                raise StorageError(
+                    f"diagnostics export verification failed for {rel!r}; "
+                    "the staged file does not match the previewed bytes"
+                )
+            written.append(
+                ExportedFile(name=rel, bytes=len(readback), sha256=digest)
             )
+
+        # Manifest-embedded digests must match what was actually staged.
+        _verify_manifest(preview, written)
+
+        _fsync_directory(sections_dir)
+        _fsync_directory(stage)
+        _publish_stage(stage, out)
+    except BaseException:
+        # A half-built bundle must never survive a failure.  Cleanup errors
+        # are deliberately swallowed so the original exception is the one the
+        # caller sees.
+        _discard_stage(stage)
+        raise
+
     return ExportResult(
         output_dir=str(out),
         files=tuple(written),

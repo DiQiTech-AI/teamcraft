@@ -1,11 +1,11 @@
 # TeamCraft 2.0 整体验收总结（M2–M6）
 
 - **截至**：2026-11-29
-- **证据基准**：`doc/TEAMCRAFT_2_0_M0_REVIEW.md` §9.5/§9.6 与 §12.x；最新登记以 §12.58（M6-05 RFC 复核）与 §12.59（真实 oMLX 推理端到端）为准。
+- **证据基准**：`doc/TEAMCRAFT_2_0_M0_REVIEW.md` §9.5/§9.6 与 §12.x；最新登记以 §12.58（M6-05 RFC 复核）、§12.59（真实 oMLX 推理端到端）与 §12.61（M3/M4/M5-05/M6-02/M6-03 验收补齐）为准。
 - **覆盖范围**：M2–M6 共 34 个任务项（M2 9 项、M3 6 项、M4 6 项、M5 6 项、M6 7 项）。M1 不在本表展开，见 §9.1 与 §12.x。
 - **口径声明**：本文档是汇总，不产生新结论。结论列只转述 §9.x 行文或 §12.x 登记；与 §12.x 冲突时以 §12.x 为准。本文档位置另见 §12.60。
 
-**状态词说明（仅用于本表，不改变 §9.x/§12.x 原文）**：§9.x 已明确标注的实现状态优先采用（如「实现完成」）；「任务完成」按 `实现完成` 记，延期项留在「残余/边界」列；有「独立验收 PASS」「用户验收通过」「功能验收通过」「完成并关闭」或「关闭登记」依据的记为 `验收通过`；写「实现任务完成/登记完成」且同时注明实机未验证、或没有独立验收登记的，记为 `实现完成（未独立验收）`；M5-06 的正式对照记为 `PENDING`；M6-05 的 RFC 记为 `proposal-only`。关闭、延期与实机验证缺口在「残余/边界」列保留原文事实。
+**状态词说明（仅用于本表，不改变 §9.x/§12.x 原文）**：§9.x 已明确标注的实现状态优先采用（如「实现完成」）；「任务完成」按 `实现完成` 记，延期项留在「残余/边界」列；有「独立验收 PASS」「用户验收通过」「功能验收通过」「完成并关闭」「关闭登记」依据，或经 §12.61 登记为 PASS/Owner 接受的，记为 `验收通过`；写「实现任务完成/登记完成」且同时注明实机未验证、或没有独立验收登记的，记为 `实现完成（未独立验收）`；M5-06 的正式对照记为 `PENDING`；M6-05 的 RFC 记为 `proposal-only`。关闭、延期与实机验证缺口在「残余/边界」列保留原文事实。
 
 ## 1. 验证等级图例
 
@@ -38,19 +38,19 @@
 | 项 | 结论 | 证据 | 等级 | 残余/边界 |
 |---|---|---|---|---|
 | M3-01 API 安全壳 | 验收通过 | §12.18：CEO 验收；73 定向、core 468、Skill 89、lint 与本机 loopback HTTP 冒烟 | A、B | GitHub Actions 未运行；无 E 级证据 |
-| M3-02 Query API 与快照 | 实现完成（未独立验收） | §9.3 行；§12.19–§12.21：查询面被 M3-04/05/06 消费；FR-009 记 M3-02–M3-06 实现完成 | A | 无单独验收记录；真实浏览器渲染属 M3-06 |
-| M3-03 SSE 与断线恢复 | 实现完成（未独立验收） | §12.19：事件 seq；§12.21：断线补拉、游标与客户端去重 | A、D | 已知 `test_api_m303` 全量负载敏感性（§12.20/§12.21）；代理缓冲未覆盖 |
-| M3-04 Task/调度/Wake Command 与 Approval API | 实现完成 | §12.19：67 定向、18 teamctl、core 638；两项 tester 阻塞已修复 | A | 真实浏览器/E2E 与 GitHub Actions 未运行；Web 属 M3-05 |
-| M3-05 最小 Web 页面 | 实现完成 | §12.20：35 定向、core 673、loopback HTTP 冒烟、wheel/sdist 资产检视 | A、B | 真实浏览器渲染/点击未验证，由 M3-06 覆盖 |
-| M3-06 浏览器 E2E 与恢复 | 实现完成 | §12.21：20 项 Chromium E2E 连续两次通过；core 693；Chrome 157.0.8103.50 | A、D | 全部 runtime 场景为 Fake Herdr；真实 Herdr、非 Chromium、GitHub Actions 未验证 |
+| M3-02 Query API 与快照 | 验收通过 | §12.61：独立 tester PASS（`test_api_m302` 40/40、独立探针 21/21）；读请求全库 digest 不变、NULL 不伪造、长日志截断；原证据见 §9.3、§12.19–§12.21 | A | 真实浏览器渲染属 M3-06；真实 Herdr 数据源未参与本轮验收 |
+| M3-03 SSE 与断线恢复 | 验收通过 | §12.61：独立 tester PASS（`test_api_m303` 44/44、探针 14/14）；`after`/`Last-Event-ID` 与 DB 一致、缺口回 `snapshot_required`、重复投递去重；原证据见 §12.19、§12.21 | A、D | 全量负载敏感性历史记录见 §12.20/§12.21；代理缓冲未覆盖 |
+| M3-04 Task/调度/Wake Command 与 Approval API | 验收通过 | §12.61：独立 tester PASS（`test_api_m304` 67/67、探针 27/27）；幂等冲突 409、无 Key 422、stale 409、DAG 环返回路径、手动 wake 零 prompt、暂停不绕 Leader、运行中变更 `EVIDENCE_STALE`、CLI/API 同转换；原证据见 §12.19 | A | 真实浏览器/E2E 归 M3-05/M3-06；GitHub Actions 未运行 |
+| M3-05 最小 Web 页面 | 验收通过 | §12.61：`test_web_m305.py` 35 OK（CEO 复跑）；净化/无 demo/身份不可变/409/一次写入一条 Command；原证据见 §12.20 | A、B | 低危：Events 视图 seq 徽标停滞（`app.js:1832/1932/1999`），不影响功能收敛；GitHub Actions 未运行 |
+| M3-06 浏览器 E2E 与恢复 | 验收通过 | §12.61：`test_web_m306.py` 20 OK（真实 Chrome 157，连续两次；CEO 复跑 20 OK）；CLI/Web parity 4/4；原证据见 §12.21 | A、D | 全部 runtime 场景为 Fake Herdr（非真实 Harness E2E）；真实 Herdr、非 Chromium、GitHub Actions 未验证 |
 
 ### 2.3 M4 — Workspace & Verification
 
 | 项 | 结论 | 证据 | 等级 | 残余/边界 |
 |---|---|---|---|---|
-| M4-01 Workspace 路径与 Diff Gate | 实现完成（未独立验收） | §12.22：M4-01/02/03 回归 119 tests + 10 subtests；§12.32：M4 相邻 318 | A | 无单独验收记录；rename、submodule、大小写与嵌套仓库边界 |
-| M4-02 Worktree 生命周期 | 实现完成（未独立验收） | §12.22：同上；§12.32：清理只走 `git worktree remove` 且不带 `--force` | A | Worktree 非沙箱；磁盘增长；脏/未合并/身份不明 Worktree 不自动删除 |
-| M4-03 Worktree Verifier 增强 | 实现完成（未独立验收） | §12.22：同上；验证前后完整 Diff Gate | A | verifier 非沙箱；项目测试副作用、秘密输出与平台差异 |
+| M4-01 Workspace 路径与 Diff Gate | 验收通过 | §12.61：`test_workspaces_m401`；90 个独立反例全过；`../`/绝对路径/symlink/大小写/untracked/rename/staged+unstaged 均按标准；原证据见 §12.22、§12.32 | A | 预先存在的 tracked symlink 指向仓库外时，变更集 Diff Gate 不可见（verifier 可经其写出仍 PASS）；submodule/嵌套仓库边界见 §9.4 |
+| M4-02 Worktree 生命周期 | 验收通过 | §12.61：`test_worktrees_m402` + `runtime_adapter_m402`；两 worktree 隔离、失败留脏现场、身份篡改拒绝；原证据见 §12.22、§12.32 | A | Worktree 非沙箱；磁盘增长；脏/未合并/身份不明 Worktree 不自动删除 |
+| M4-03 Worktree Verifier 增强 | 验收通过 | §12.61：`test_verification_m403` + `runtime_adapter_m403` + `storage_migrations_m403`；非零/超时/崩溃/无命令/越权均不 PASS；并发不污染；日志路径受限；M4 合计 175 passed（+10 subtests）；原证据见 §12.22 | A | verifier 非 OS 沙箱；项目测试副作用与秘密输出边界 |
 | M4-04 Commit/Diff 证据与 local-only 接受 | 验收通过 | §12.22：独立 tester PASS；定向 86 + 6 subtests；全量 905（补丁前） | A | 905 全量早于最终 scope-guard 补丁，补丁后仅 25/25 与 2/2 定向；GitHub Actions 未运行 |
 | M4-05 GitHub PR Adapter | 验收通过 | §12.23：83 定向、988/988、独立 tester PASS 建议 | A、B | 真实 GitHub 未运行；仅本地 Git + bare origin + Fake GitHub；受保护分支不 push |
 | M4-06 集成冲突与安全清理 | 验收通过 | §12.32：21 定向、318 相邻、1466 全量（+1 skip）；独立 tester PASS | A、B | 真实 Herdr/GitHub Actions 未运行；无 HTTP API 面 |
@@ -63,7 +63,7 @@
 | M5-02 确定性 Router | 验收通过 | §12.51：router 17 PASS；§12.57：接入主 dispatch（17 + teamctl 34、全量 1764）与本机 E2E | A、C | 仅 `--kind opencode`；provider 名须与快照精确一致；快照 TTL 竞态；无云端候选 |
 | M5-03 有界失败升级、CEO Wake 与预算 | 实现完成 | §12.52：25/29；§12.53：32/30、全量 1647；§12.54：runner 级 `submitted` | A、C | 云端正向派发 PENDING；CEO ack 未发生；升级粒度为 Wake 级；其余 3 个 wake 保持 pending |
 | M5-04 Usage 数据与价格来源 | 验收通过 | §12.28：用户验收；90 定向与回归通过 | A | 逐次 Wake 用量账本待后续；缺失 Token/费用/耗时保持 NULL |
-| M5-05 用量/成本 UI | 实现完成 | §12.50：20 定向、全量 1627；独立复核 PASS（该节明确不构成验收 PASS） | A | 无真实 Herdr；图表精度与大量明细查询边界未实测 |
+| M5-05 用量/成本 UI | 验收通过 | §12.61：Owner 接受（§12.50 复核 + 本轮无回归）：API 8/8 + web 12/12；原始 DB 非空和 360 = API 360（含 1 NULL），NULL 不显示 0；失败尝试计入；`event_id` 可追；wake 2=2；范围仍限静态源码核验 | A | 真实 Herdr 未运行；图表精度与大量明细查询边界未实测 |
 | M5-06 对照实验 | PENDING | §12.29：工具验收 90 + 8 subtests；§12.56：本地试点两臂各 6/8 | A、B | 正式 cloud-vs-mixed 对照 PENDING；无云端臂、N=1、单机；mixed 更慢 +108.2s；「50%」仅目标非承诺 |
 
 ### 2.5 M6 — UX Polish / Optional
@@ -71,12 +71,23 @@
 | 项 | 结论 | 证据 | 等级 | 残余/边界 |
 |---|---|---|---|---|
 | M6-01 只读 DAG 可视化 | 验收通过 | §12.30：26 DAG 定向 + 20 相邻；真实 Chromium 验证 | A、D | 未引入 React Flow（原生 SVG）；大图性能未实测 |
-| M6-02 Diff/验证/时间线页面 | 实现完成 | §12.50：17 定向、全量 1627；独立复核 PASS（该节明确不构成验收 PASS） | A | 静态源码核验；无真实 Herdr |
-| M6-03 脱敏诊断包 | 实现完成（未独立验收） | §12.31：本地 Python 接口，脱敏/边界测试 | A | §12.31 为本地 Python 接口记录，无独立验收登记；CLI/HTTP 入口未接入 |
+| M6-02 Diff/验证/时间线页面 | 验收通过 | §12.61：Owner 接受（§12.50 复核 + 本轮无回归）：`test_web_m602` 17/17；仅 `textContent`、无危险 sink、无原始下载路由、大日志/二进制有提示、commit/evidence 关联在；范围仍限静态源码核验 | A | 静态源码核验；无真实 Herdr；未做真实浏览器交互复验 |
+| M6-03 脱敏诊断包 | 验收通过 | §12.61：两轮修复后 PASS；`test_diagnostics_m603.py` 53 OK（CEO 复跑）；全量 1816 passed / 4 skipped；失败注入零残留、并发导出单包；原证据见 §12.31 | A | 含字面转义引号的凭据尾部可能逃逸（需凭据本身带引号；可用 `secrets=` 精确擦除）；未闭合短引号原样；未加引号 <8 字符不脱敏（既定）；`token: Bearer "abc"` 输出孤立引号/双 marker（观感）；进程崩溃可能留 staging 残渣；rename 后无目录 fsync；并发导出失败方报错而非合并；CLI/HTTP 入口接入未在本轮登记 |
 | M6-04 模板与个人偏好 | 验收通过 | §12.50：50 定向；§12.55：运行时接线 31 + 20 subtests、全量 1674、Skill 95；独立 tester PASS | A | 真实 Herdr 模板投递未验证；bundle 需 `scripts/install.sh` 刷新；既有 brief 不可变 |
 | M6-05 远程/多机独立 RFC | proposal-only | RFC 更新见 §12.58（随本次提交入库；复核基线 `85845de`）；REVIEWED DRAFT；**No change / No public listener** | —（文档） | GAP-1/GAP-6/GAP-7 OPEN；GAP-4 云派发 PENDING；第二方评审前不实施，零代码/零监听 |
 | M6-06 Claude 适配与跨 Harness 真实 E2E | 验收通过 | §12.36：OpenCode leg PASS；§12.44：Codex leg PASS；§12.45：路径 B 关闭；对应提交为本地任务分支提交，不在本仓库对象库（§12.45） | C | Codex 编辑方式 caveat 已由 Owner 接受；`prompt_ack=unknown`；`host_trusted_receipt=false`；DONE 需 human accept；direct-PR 未纳入 |
 | M6-07 Claude 适配（由 M6-06 延期） | 验收通过 | §12.47：真实 Claude leg PASS（本地任务分支提交，不在本仓库对象库，§12.45）；§12.48：关闭；§12.49：runtime-skill 路径缺口修复 | C | Claude Code 2.1.332 + 本地 oMLX Claude API（非云端）；`prompt_ack=unknown`；`host_trusted_receipt=false` |
+
+### 2.6 状态统计（2026-11-29）
+
+| 状态 | 数量 | 项 |
+|---|---|---|
+| 验收通过 | **27/34** | M2-02、M2-03、M2-04、M2-05、M2-06；M3-01、M3-02、M3-03、M3-04、M3-05、M3-06；M4-01、M4-02、M4-03、M4-04、M4-05、M4-06；M5-01、M5-02、M5-04、M5-05；M6-01、M6-02、M6-03、M6-04、M6-06、M6-07 |
+| 实现完成 / 未独立验收 | 5 | M2-01、M2-07、M2-08、M2-09、M5-03 |
+| PENDING | 1 | M5-06 |
+| proposal-only | 1 | M6-05 |
+
+合计 34 项。本轮新增 11 项验收通过（M3-02…M3-06、M4-01…M4-03、M5-05、M6-02、M6-03），此前为 16/34；各项状态词与 §12.61 及 §9.x 行注一致，本表不新增结论。
 
 ## 3. 全局 PENDING / 未声称清单
 
@@ -115,7 +126,7 @@
 
 **数字口径说明**：
 
-- 全量测试数以 §12.59 正文登记的 **1784 passed / 4 skipped** 为准；本次独立复跑亦为 1784。
+- 全量测试数以 §12.61 正文登记的 **1816 passed / 4 skipped** 为准（M6-03 两轮修复后的最新登记）；上表 1784 为 §12.59 同期的历史复跑记录，两者是不同时点的登记，不互相覆盖。
 - 复跑数字与 §12.x 不同时，只能写「本次复跑 X（见上表）」并说明差异，不覆盖 §12.x。
 - 本次未发起真实 oMLX 推理请求；`test_providers_inference.py` 以本地 loopback 模拟服务器覆盖探针契约，不能替代 §12.59 的真实推理复跑。
 

@@ -32,6 +32,8 @@ Pinned contracts (M0 review 9.1 M6-03 row: "默认不含凭证和原始敏感日
 
 from __future__ import annotations
 
+import dataclasses
+import errno
 import hashlib
 import json
 import os
@@ -39,9 +41,10 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from teamcraft import diagnostics, domain, events, storage
-from teamcraft.errors import SchemaOutOfDateError, ValidationError
+from teamcraft.errors import SchemaOutOfDateError, StorageError, ValidationError
 
 # --- canaries ---------------------------------------------------------------
 
@@ -532,6 +535,628 @@ class DiagnosticsExportTests(unittest.TestCase):
         self.addCleanup(conn.close)
         with self.assertRaises(SchemaOutOfDateError):
             diagnostics.build_preview(conn)
+
+
+class DiagnosticsAtomicExportTests(unittest.TestCase):
+    """M6-03 blocker fix A: export is staged and published atomically.
+
+    Every failure mode is injected and then the *whole* parent directory is
+    inspected: not only must ``output_dir`` be absent (or the pre-existing
+    empty directory untouched), the private staging directory must be gone
+    too — no half bundle, no ``sections/``, no manifest, no staging debris.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="tc-m603-atomic-")
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.db = self.root / "teamcraft.db"
+        storage.migrate_to_head(self.db)
+        self.conn = storage.connect(self.db)
+        self.addCleanup(self.conn.close)
+        clock = FixedClock(datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc))
+        events.append_event(self.conn, "task.failed", clock=clock)
+        self.preview = diagnostics.build_preview(
+            self.conn,
+            sections=diagnostics.SECTION_ALLOWLIST,
+            health={"database": "up"},
+            failures=[{"kind": "verifier.test", "status": "fail",
+                       "evidence_digest": EVIDENCE}],
+            generated_at="2026-11-21T00:00:00+00:00",
+        )
+
+    def _case_dir(self, name: str) -> tuple[Path, Path]:
+        base = self.root / name
+        base.mkdir()
+        return base, base / "out"
+
+    def assertNoResidue(self, base: Path, out: Path) -> None:
+        self.assertFalse(out.exists(), "output_dir must not exist after a failure")
+        self.assertFalse(out.is_symlink())
+        self.assertFalse((out / "sections").exists())
+        self.assertFalse((out / "manifest.json").exists())
+        self.assertEqual(
+            sorted(p.name for p in base.iterdir()), [],
+            "staging directory and other debris must be cleaned up",
+        )
+
+    # -- injected failures -----------------------------------------------------
+
+    def test_mid_write_failure_leaves_no_partial_bundle(self) -> None:
+        base, out = self._case_dir("midwrite")
+        real_write = os.write
+        calls = {"n": 0}
+
+        def flaky_write(fd: int, data: bytes) -> int:
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise OSError(errno.ENOSPC, "injected disk full")
+            return real_write(fd, data)
+
+        with mock.patch("os.write", side_effect=flaky_write), \
+                self.assertRaises((StorageError, OSError)):
+            diagnostics.export_bundle(self.preview, out)
+
+        self.assertGreaterEqual(calls["n"], 2)
+        self.assertNoResidue(base, out)
+
+    def test_readback_digest_failure_leaves_no_partial_bundle(self) -> None:
+        base, out = self._case_dir("readback")
+        real_write = os.write
+
+        def corrupting_write(fd: int, data: bytes) -> int:
+            return real_write(fd, b"\x00" * len(data))
+
+        with mock.patch("os.write", side_effect=corrupting_write), \
+                self.assertRaises(StorageError):
+            diagnostics.export_bundle(self.preview, out)
+
+        self.assertNoResidue(base, out)
+
+    def test_publish_rename_failure_leaves_no_partial_bundle(self) -> None:
+        base, out = self._case_dir("rename")
+
+        def failing_rename(src: str, dst: str) -> None:
+            raise OSError(errno.EACCES, "injected rename failure")
+
+        with mock.patch("os.rename", side_effect=failing_rename), \
+                self.assertRaises(StorageError):
+            diagnostics.export_bundle(self.preview, out)
+
+        self.assertNoResidue(base, out)
+
+    def test_staging_created_next_to_target_and_cleaned(self) -> None:
+        # The stage must live in the target's parent (same filesystem) and be
+        # gone afterwards; it is never inside output_dir.
+        base, out = self._case_dir("stage-location")
+        seen: list[str] = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def recording_mkdtemp(*args, **kwargs):
+            path = real_mkdtemp(*args, **kwargs)
+            seen.append(path)
+            self.assertEqual(Path(path).parent, base)
+            return path
+
+        with mock.patch(
+            "teamcraft.diagnostics.tempfile.mkdtemp",
+            side_effect=recording_mkdtemp,
+        ):
+            result = diagnostics.export_bundle(self.preview, out)
+
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(Path(seen[0]).exists())
+        self.assertTrue(out.is_dir())
+        self.assertEqual(result.manifest_digest, self.preview.manifest_digest)
+
+    # -- pre-existing targets --------------------------------------------------
+
+    def test_existing_empty_output_dir_is_filled_atomically(self) -> None:
+        out = self.root / "empty-out"
+        out.mkdir()
+        result = diagnostics.export_bundle(self.preview, out)
+
+        on_disk = read_export(out)
+        self.assertEqual(
+            set(on_disk),
+            {"manifest.json"} | {f"sections/{n}.json" for n in self.preview.selected},
+        )
+        manifest = json.loads(on_disk["manifest.json"].decode())
+        for entry in manifest["files"]:
+            data = on_disk[entry["path"]]
+            self.assertEqual(entry["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(entry["bytes"], len(data))
+        self.assertEqual(result.manifest_digest, self.preview.manifest_digest)
+        # Private directories, private files.
+        self.assertEqual(out.stat().st_mode & 0o077, 0)
+        self.assertEqual((out / "sections").stat().st_mode & 0o077, 0)
+
+    def test_existing_nonempty_dir_refused_with_zero_writes(self) -> None:
+        out = self.root / "busy"
+        out.mkdir()
+        (out / "keep.txt").write_text("keep me")
+        with self.assertRaises(ValidationError):
+            diagnostics.export_bundle(self.preview, out)
+        self.assertEqual(
+            sorted(p.name for p in out.iterdir()), ["keep.txt"]
+        )
+        self.assertEqual((out / "keep.txt").read_text(), "keep me")
+        self.assertFalse((out / "sections").exists())
+        self.assertFalse((out / "manifest.json").exists())
+
+    def test_existing_same_name_file_refused_without_touching_it(self) -> None:
+        out = self.root / "same-name"
+        out.mkdir()
+        (out / "manifest.json").write_text("mine")
+        with self.assertRaises(ValidationError):
+            diagnostics.export_bundle(self.preview, out)
+        self.assertEqual((out / "manifest.json").read_text(), "mine")
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["manifest.json"])
+        self.assertFalse((out / "sections").exists())
+
+    def test_existing_plain_file_target_refused(self) -> None:
+        out = self.root / "a-file"
+        out.write_text("not a directory")
+        with self.assertRaises(ValidationError):
+            diagnostics.export_bundle(self.preview, out)
+        self.assertEqual(out.read_text(), "not a directory")
+
+    def test_existing_symlink_target_refused(self) -> None:
+        real_dir = self.root / "real-empty"
+        real_dir.mkdir()
+        out = self.root / "link"
+        out.symlink_to(real_dir, target_is_directory=True)
+        with self.assertRaises(ValidationError):
+            diagnostics.export_bundle(self.preview, out)
+        self.assertTrue(out.is_symlink())
+        self.assertEqual(list(real_dir.iterdir()), [])
+        # The injected symlink itself is still there and untouched.
+        self.assertFalse((self.root / "manifest.json").exists())
+
+    # -- manifest consistency --------------------------------------------------
+
+    def test_manifest_digest_mismatch_refused_and_rolled_back(self) -> None:
+        manifest = self.preview.manifest
+        manifest["files"][0]["sha256"] = "0" * 64
+        tampered = dataclasses.replace(
+            self.preview,
+            manifest_text=json.dumps(
+                manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ),
+        )
+        base, out = self._case_dir("tampered")
+        with self.assertRaises(StorageError):
+            diagnostics.export_bundle(tampered, out)
+        self.assertNoResidue(base, out)
+
+    def test_manifest_missing_entry_refused_and_rolled_back(self) -> None:
+        manifest = self.preview.manifest
+        manifest["files"] = manifest["files"][:-1]
+        # Recompute the envelope digest so only the file list is inconsistent.
+        body = dict(manifest)
+        body.pop("manifest_digest", None)
+        manifest["manifest_digest"] = hashlib.sha256(
+            json.dumps(body, sort_keys=True, separators=(",", ":"),
+                       ensure_ascii=True).encode("utf-8")
+        ).hexdigest()
+        tampered = dataclasses.replace(
+            self.preview,
+            manifest_text=json.dumps(
+                manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            ),
+        )
+        base, out = self._case_dir("short-manifest")
+        # The missing entry means the manifest does not describe the bundle.
+        with self.assertRaises(StorageError):
+            diagnostics.export_bundle(tampered, out)
+        self.assertNoResidue(base, out)
+
+
+class DiagnosticsCredentialScrubTests(unittest.TestCase):
+    """M6-03 blocker fix B: Authorization/Bearer/Basic credentials scrubbed."""
+
+    #: Synthetic values only — never a real token.
+    BEARER_TOKEN = "abcdef12345"
+    BASIC_TOKEN = "dXNlcjpwYXNz"
+    JWT_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="tc-m603-auth-")
+        self.addCleanup(self._tmp.cleanup)
+        self.db = Path(self._tmp.name) / "teamcraft.db"
+        storage.migrate_to_head(self.db)
+        self.conn = storage.connect(self.db)
+        self.addCleanup(self.conn.close)
+
+    def _failures_detail(
+        self, detail: str, *, secrets: tuple[str, ...] | None = None
+    ) -> tuple[diagnostics.DiagnosticsPreview, str]:
+        preview = diagnostics.build_preview(
+            self.conn,
+            sections=("failures",),
+            failures=[
+                {
+                    "kind": "verifier.test",
+                    "status": "fail",
+                    "evidence_digest": EVIDENCE,
+                    "detail": detail,
+                }
+            ],
+            secrets=secrets,
+        )
+        self.assertIsNone(preview.scan())
+        return preview, preview.section_payloads()["failures"]["failures"][0]["detail"]
+
+    def test_authorization_bearer_header_is_redacted(self) -> None:
+        preview, detail = self._failures_detail(
+            f"request failed: Authorization: Bearer {self.BEARER_TOKEN}"
+        )
+        self.assertEqual(
+            detail, "request failed: Authorization: Bearer [REDACTED]"
+        )
+        self.assertNotIn(self.BEARER_TOKEN.encode(), all_bytes_of(preview))
+
+    def test_authorization_basic_header_is_redacted(self) -> None:
+        preview, detail = self._failures_detail(
+            f"Authorization: Basic {self.BASIC_TOKEN}"
+        )
+        self.assertEqual(detail, "Authorization: Basic [REDACTED]")
+        self.assertNotIn(self.BASIC_TOKEN.encode(), all_bytes_of(preview))
+
+    def test_bare_bearer_and_basic_tokens_are_redacted(self) -> None:
+        for scheme, token in (
+            ("Bearer", self.BEARER_TOKEN),
+            ("Basic", self.BASIC_TOKEN),
+        ):
+            with self.subTest(scheme=scheme):
+                preview, detail = self._failures_detail(
+                    f"upstream said {scheme} {token} and retried"
+                )
+                self.assertEqual(
+                    detail, f"upstream said {scheme} [REDACTED] and retried"
+                )
+                self.assertNotIn(token.encode(), all_bytes_of(preview))
+
+    def test_jwt_shaped_bearer_token_removed_whole(self) -> None:
+        preview, detail = self._failures_detail(
+            f"Authorization: Bearer {self.JWT_TOKEN}"
+        )
+        self.assertNotIn(self.JWT_TOKEN.encode(), all_bytes_of(preview))
+        self.assertNotIn(b"eyJhbGciOiJIUzI1NiJ9", all_bytes_of(preview))
+        self.assertEqual(detail, "Authorization: Bearer [REDACTED]")
+
+    def test_short_token_after_explicit_header_still_redacted(self) -> None:
+        # The scheme context is unambiguous, so length does not matter.
+        preview, detail = self._failures_detail("Authorization: Bearer abc")
+        self.assertEqual(detail, "Authorization: Bearer [REDACTED]")
+        self.assertNotIn(b"Bearer abc", all_bytes_of(preview))
+
+    def test_password_and_api_key_scrub_still_applies(self) -> None:
+        preview, detail = self._failures_detail(
+            "password=hunter2xyz api_key=AKIAABCDEFGHIJKLMN12"
+        )
+        self.assertEqual(
+            detail, "password=[REDACTED] api_key=[REDACTED]"
+        )
+        blob = all_bytes_of(preview)
+        self.assertNotIn(b"hunter2xyz", blob)
+        self.assertNotIn(b"AKIAABCDEFGHIJKLMN12", blob)
+        self.assertIn(b"password=", blob)
+        self.assertIn(b"api_key=", blob)
+
+    def test_plain_word_bearer_is_not_misfired(self) -> None:
+        for text in (
+            "the Bearer of this claim is unknown",
+            "Bearer",
+            "Authorization header missing",
+            "This is basic usage of the tool",
+        ):
+            with self.subTest(text=text):
+                _, detail = self._failures_detail(text)
+                self.assertEqual(detail, text)
+                self.assertNotIn(diagnostics.SECRET_MARKER, detail)
+
+    def test_residual_scan_still_detects_surviving_credentials(self) -> None:
+        self.assertEqual(
+            diagnostics._residual_category(
+                f"Authorization: Bearer {self.BEARER_TOKEN}", ()
+            ),
+            "secret",
+        )
+        self.assertEqual(
+            diagnostics._residual_category(f"Bearer {self.BEARER_TOKEN}", ()),
+            "secret",
+        )
+        self.assertEqual(
+            diagnostics._residual_category(f"Basic {self.BASIC_TOKEN}", ()),
+            "secret",
+        )
+        # Scrub artifacts are not leaks.
+        self.assertIsNone(
+            diagnostics._residual_category("Authorization: Bearer [REDACTED]", ())
+        )
+        self.assertIsNone(diagnostics._residual_category("Bearer [REDACTED]", ()))
+        self.assertIsNone(diagnostics._residual_category("Bearer", ()))
+
+    def test_sanitization_refusal_path_still_fails_closed(self) -> None:
+        # A registered secret that the redaction marker itself contains is
+        # still "present after sanitization": refuse rather than emit.
+        with self.assertRaises(diagnostics.SanitizationRefusal) as caught:
+            diagnostics.build_preview(
+                self.conn,
+                sections=("failures",),
+                failures=[
+                    {
+                        "kind": "verifier.test",
+                        "status": "fail",
+                        "evidence_digest": EVIDENCE,
+                        "detail": "auth failed password=hunter2xyz",
+                    }
+                ],
+                secrets=("REDACTED",),
+            )
+        self.assertEqual(caught.exception.category, "secret")
+        self.assertIsInstance(caught.exception, ValidationError)
+        # The refusal never quotes the offending value back.
+        self.assertNotIn("hunter2xyz", str(caught.exception))
+
+    def test_shared_scrub_covers_any_free_text_field(self) -> None:
+        cleaned, clipped = diagnostics._clean_text(
+            f"x Authorization: Basic {self.BASIC_TOKEN} y",
+            where="any.free_text",
+            secrets=(),
+        )
+        self.assertEqual(cleaned, "x Authorization: Basic [REDACTED] y")
+        self.assertFalse(clipped)
+
+    def test_exported_bundle_has_no_bearer_credentials(self) -> None:
+        preview = diagnostics.build_preview(
+            self.conn,
+            sections=("failures",),
+            failures=[
+                {
+                    "kind": "verifier.test",
+                    "status": "fail",
+                    "evidence_digest": EVIDENCE,
+                    "detail": (
+                        f"Authorization: Bearer {self.BEARER_TOKEN}; "
+                        f"legacy Bearer {self.JWT_TOKEN}; "
+                        f"Authorization: Basic {self.BASIC_TOKEN}"
+                    ),
+                }
+            ],
+        )
+        out = Path(self._tmp.name) / "auth-out"
+        result = diagnostics.export_bundle(preview, out)
+        blob = b"".join(read_export(Path(result.output_dir)).values())
+        for token in (self.BEARER_TOKEN, self.JWT_TOKEN, self.BASIC_TOKEN):
+            self.assertNotIn(token.encode(), blob)
+        self.assertIn(b"Bearer [REDACTED]", blob)
+        self.assertIn(b"Basic [REDACTED]", blob)
+        self.assertIsNone(preview.scan())
+
+    # -- quoted credentials (M6-03 re-review blocker) -------------------------
+
+    def test_quoted_authorization_credentials_are_redacted(self) -> None:
+        cases = (
+            (
+                f'Authorization: Bearer "{self.BEARER_TOKEN}"',
+                'Authorization: Bearer "[REDACTED]"',
+            ),
+            (
+                f"Authorization: Basic '{self.BASIC_TOKEN}'",
+                "Authorization: Basic '[REDACTED]'",
+            ),
+            (
+                f'authorization: bearer "{self.BEARER_TOKEN}"',
+                'authorization: bearer "[REDACTED]"',
+            ),
+            (
+                f"AUTHORIZATION: BASIC '{self.BASIC_TOKEN}'",
+                "AUTHORIZATION: BASIC '[REDACTED]'",
+            ),
+            (
+                f'Authorization: Basic "{self.BASIC_TOKEN}"',
+                'Authorization: Basic "[REDACTED]"',
+            ),
+            (
+                f"Authorization: Bearer '{self.BEARER_TOKEN}'",
+                "Authorization: Bearer '[REDACTED]'",
+            ),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                preview, detail = self._failures_detail(raw)
+                self.assertEqual(detail, expected)
+                blob = all_bytes_of(preview)
+                self.assertNotIn(self.BEARER_TOKEN.encode(), blob)
+                self.assertNotIn(self.BASIC_TOKEN.encode(), blob)
+
+    def test_quoted_bare_credentials_are_redacted(self) -> None:
+        for raw, expected in (
+            (
+                f'upstream said Bearer "{self.BEARER_TOKEN}" then retried',
+                'upstream said Bearer "[REDACTED]" then retried',
+            ),
+            (
+                f"upstream said Bearer '{self.BEARER_TOKEN}' then retried",
+                "upstream said Bearer '[REDACTED]' then retried",
+            ),
+            (
+                f'upstream said Basic "{self.BASIC_TOKEN}" then retried',
+                'upstream said Basic "[REDACTED]" then retried',
+            ),
+            (
+                f"upstream said Basic '{self.BASIC_TOKEN}' then retried",
+                "upstream said Basic '[REDACTED]' then retried",
+            ),
+            (
+                f"upstream said bearer '{self.JWT_TOKEN}' then retried",
+                "upstream said bearer '[REDACTED]' then retried",
+            ),
+        ):
+            with self.subTest(raw=raw):
+                preview, detail = self._failures_detail(raw)
+                self.assertEqual(detail, expected)
+                blob = all_bytes_of(preview)
+                for token in (self.BEARER_TOKEN, self.BASIC_TOKEN,
+                              self.JWT_TOKEN):
+                    self.assertNotIn(token.encode(), blob)
+
+    def test_quoted_tokens_of_one_to_seven_chars_are_redacted(self) -> None:
+        # A quoted credential is a credential at ANY length: no 8-char floor.
+        for length in range(1, 8):
+            token = "Q" * length
+            with self.subTest(length=length):
+                preview, detail = self._failures_detail(f'Bearer "{token}"')
+                self.assertEqual(detail, 'Bearer "[REDACTED]"')
+                self.assertNotIn(f'"{token}"'.encode(), all_bytes_of(preview))
+                preview, detail = self._failures_detail(f"Bearer '{token}'")
+                self.assertEqual(detail, "Bearer '[REDACTED]'")
+                self.assertNotIn(f"'{token}'".encode(), all_bytes_of(preview))
+                preview, detail = self._failures_detail(
+                    f'Authorization: Basic "{token}"'
+                )
+                self.assertEqual(detail, 'Authorization: Basic "[REDACTED]"')
+                self.assertNotIn(token.encode(), all_bytes_of(preview))
+
+    def test_unquoted_short_bare_word_keeps_length_floor(self) -> None:
+        # Bare unquoted credentials keep the 8-char floor (prose safety); an
+        # explicit Authorization header still redacts at any length.
+        preview, detail = self._failures_detail("Bearer abc")
+        self.assertEqual(detail, "Bearer abc")
+        self.assertNotIn(diagnostics.SECRET_MARKER, detail)
+        self.assertIsNone(preview.scan())
+        preview, detail = self._failures_detail("Authorization: Bearer abc")
+        self.assertEqual(detail, "Authorization: Bearer [REDACTED]")
+        self.assertNotIn(b"Bearer abc", all_bytes_of(preview))
+
+    def test_quoted_prose_without_scheme_is_untouched(self) -> None:
+        for text in (
+            'he said "hello" and left',
+            "he said 'hello' and left",
+            'the words "Basic" and "Bearer" are in a quoted sentence',
+            'accepts "application/json"; rejects "text/plain"',
+            "the Bearer of this claim said 'hi'",
+        ):
+            with self.subTest(text=text):
+                preview, detail = self._failures_detail(text)
+                self.assertEqual(detail, text)
+                self.assertNotIn(diagnostics.SECRET_MARKER, detail)
+                self.assertIsNone(preview.scan())
+
+    def test_residual_scan_detects_quoted_credentials(self) -> None:
+        for leaked in (
+            f'Authorization: Bearer "{self.BEARER_TOKEN}"',
+            f"Authorization: Basic '{self.BASIC_TOKEN}'",
+            'authorization: bearer "x"',
+            f'Bearer "{self.BEARER_TOKEN}"',
+            f"Bearer '{self.BEARER_TOKEN}'",
+            'Basic "x"',
+            "bearer 'dXNlcjpwYXNz'",
+        ):
+            with self.subTest(leaked=leaked):
+                self.assertEqual(
+                    diagnostics._residual_category(leaked, ()), "secret"
+                )
+        # Quoted scrub artifacts are not leaks, and re-scrubbing is a no-op.
+        for artifact in (
+            'Authorization: Bearer "[REDACTED]"',
+            "Authorization: Basic '[REDACTED]'",
+            'bearer "[REDACTED]"',
+            "Bearer '[REDACTED]'",
+        ):
+            with self.subTest(artifact=artifact):
+                self.assertIsNone(
+                    diagnostics._residual_category(artifact, ())
+                )
+                self.assertEqual(diagnostics._shape_scrub(artifact), artifact)
+
+    def test_shared_scrub_covers_quoted_credentials_in_any_field(self) -> None:
+        cleaned, clipped = diagnostics._clean_text(
+            f'x Authorization: Basic \'{self.BASIC_TOKEN}\' y',
+            where="any.free_text",
+            secrets=(),
+        )
+        self.assertEqual(cleaned, "x Authorization: Basic '[REDACTED]' y")
+        self.assertFalse(clipped)
+
+    def test_scheme_after_kv_key_still_scrubs_quoted_credential(self) -> None:
+        # The generic key=value rule must not swallow the scheme word and
+        # leave the quoted credential behind.
+        for raw, token in (
+            ('token: Bearer "abc"', "abc"),
+            (f"password=Basic '{self.BASIC_TOKEN}'", self.BASIC_TOKEN),
+            ('secret=Bearer "abcdef12345"', self.BEARER_TOKEN),
+        ):
+            with self.subTest(raw=raw):
+                cleaned, _ = diagnostics._clean_text(raw, where="any.field")
+                self.assertNotIn(token, cleaned)
+                self.assertIn(diagnostics.SECRET_MARKER, cleaned)
+
+    def test_quoted_credential_clip_boundary_leaves_no_partial_marker(
+        self,
+    ) -> None:
+        # Clipping may land inside (or just around) a quoted marker; the
+        # result must stay bounded, credential-free, and should not turn a
+        # scrubbed value into a false refusal.
+        for pad in range(171, 201):
+            detail = "x" * pad + f' Bearer "{self.BEARER_TOKEN}"' + " y" * 5
+            with self.subTest(pad=pad):
+                preview = diagnostics.build_preview(
+                    self.conn,
+                    sections=("failures",),
+                    failures=[
+                        {
+                            "kind": "verifier.test",
+                            "status": "fail",
+                            "evidence_digest": EVIDENCE,
+                            "detail": detail,
+                        }
+                    ],
+                )
+                entry = preview.section_payloads()["failures"]["failures"][0]
+                self.assertTrue(entry["detail_clipped"])
+                self.assertNotIn(self.BEARER_TOKEN, entry["detail"])
+                self.assertNotIn(self.BEARER_TOKEN.encode(),
+                                 all_bytes_of(preview))
+                self.assertFalse(
+                    entry["detail"].endswith(
+                        ("[REDA", '"[REDA', "'[REDA")
+                    )
+                )
+                self.assertIsNone(preview.scan())
+
+    def test_exported_bundle_has_no_quoted_credentials(self) -> None:
+        preview = diagnostics.build_preview(
+            self.conn,
+            sections=("failures",),
+            failures=[
+                {
+                    "kind": "verifier.test",
+                    "status": "fail",
+                    "evidence_digest": EVIDENCE,
+                    "detail": (
+                        f'Authorization: Bearer "{self.BEARER_TOKEN}"; '
+                        f"legacy Bearer '{self.JWT_TOKEN}'; "
+                        f'Authorization: Basic "{self.BASIC_TOKEN}"'
+                    ),
+                }
+            ],
+        )
+        out = Path(self._tmp.name) / "quoted-auth-out"
+        result = diagnostics.export_bundle(preview, out)
+        exported = read_export(Path(result.output_dir))
+        blob = b"".join(exported.values())
+        for token in (self.BEARER_TOKEN, self.JWT_TOKEN, self.BASIC_TOKEN):
+            self.assertNotIn(token.encode(), blob)
+        detail = json.loads(
+            exported["sections/failures.json"].decode("utf-8")
+        )["failures"][0]["detail"]
+        self.assertIn('Bearer "[REDACTED]"', detail)
+        self.assertIn("Bearer '[REDACTED]'", detail)
+        self.assertIn('Basic "[REDACTED]"', detail)
+        self.assertIsNone(preview.scan())
 
 
 if __name__ == "__main__":
