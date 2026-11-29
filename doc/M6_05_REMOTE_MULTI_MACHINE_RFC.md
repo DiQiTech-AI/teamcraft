@@ -1,10 +1,11 @@
-# M6-05 — Remote / Multi-Machine RFC (DRAFT)
+# M6-05 — Remote / Multi-Machine RFC (REVIEWED DRAFT)
 
 | Field | Value |
 |---|---|
-| Status | **DRAFT — proposal only. Not approved, not implemented.** |
+| Status | **REVIEWED DRAFT — proposal only; decision: no change (see §12); requires second-party security review before any implementation.** |
 | Roadmap item | M0 review §9.6 M6-05 远程/多机独立 RFC (依赖 M4-06、M5-06 退出验收与实际运行数据) |
-| Drafted from | `main` @ `fca82c8` (2026-11-22) |
+| Drafted from | `main` @ `85845de` (2026-11-29) |
+| Review log | 2026-11-29 review against §12.45–§12.57 (cites §12.45/§12.47/§12.48/§12.51–§12.57; was labelled "§12.53–§12.57") — original draft 2026-11-22 @ `fca82c8`; `85845de` authored 2026-11-28, reviewed at 2026-11-29 |
 | Deliverable type | RFC per roadmap: "基于实际瓶颈评估 SSH/VPN、授权、TLS、Worker 身份、文件/DB 一致性；不直接实现" — threat model, protocol options, failure scenarios, migration, and an explicit "no change" option. |
 | Hard non-goals of this document | No implementation, no network actions, no public listener (not even behind a flag), no changes to any existing module, no dependency additions. This document changes nothing except adding itself. |
 
@@ -36,18 +37,31 @@ TeamCraft 2.0 is currently, by design, single-machine:
   — there is **no concept of "remote worker host"** in any existing decision.
 
 The roadmap conditions M6-05 on "实际运行数据" (real running data) and M4-06/M5-06
-exit acceptance. **Section 3 records that this evidence is currently missing.** The
-honest default conclusion (Section 9) is therefore: **choose "no change" for now**,
-and use this RFC as the frozen design space so a later decision is a review, not
-reresearch.
+exit acceptance. **was (2026-11-22): Section 3 records that this evidence is
+currently missing.** **now (2026-11-29, `85845de`):** some of it exists — the M5-06
+single-host pilot (§3.3, §12.56), real Herdr delivery (§12.53/§12.54), and the
+M5-01/M5-02/M6-04/M6-06/M6-07 upstream acceptances. What is still missing is the
+*decision-relevant* part: no queue/utilization/concurrency telemetry (GAP-1) and no
+proven benefit. The honest default conclusion (Section 9) is therefore unchanged:
+**choose "no change" for now**, and use this RFC as the frozen design space so a
+later decision is a review, not reresearch.
 
 ## 2. What problem remote execution is supposed to solve
 
 Candidate motivations, ranked by how likely the repository evidence says they are:
 
 1. **CPU/GPU capacity for local inference** — a second machine hosting oMLX or a
-   lab machine with more VRAM. Plausible, but unmeasured: no utilization or queueing
-   data exists in the repo (GAP-1).
+   lab machine with more VRAM. **was (2026-11-22): unmeasured** — "no utilization
+   or queueing data exists in the repo (GAP-1)". **now (2026-11-29):** single-host
+   inference cost is measured, but a *cross-host need* is still not. The M5-06 local
+   pilot (§12.56, `10323d8`) ran 8 tasks × 2 arms on one host and recorded:
+   single arm wall 422.754 s / generation 416.590 s; mixed arm wall 530.958 s /
+   generation 471.780 s; 112.430 s of model loading in total (≈51.4 s of it model
+   switching inside the mixed arm); 2/8 tasks truncated at `finish_reason=length`
+   with an 8192 cap in **each** arm (`parse_csv_line`, `top_k_frequent`). There is
+   still **no** queue-depth, utilization or concurrency telemetry (GAP-1 stays OPEN),
+   so these numbers describe a measured **single-machine** constraint — they do
+   **not** constitute evidence of a cross-host requirement.
 2. **Parallel isolation** — run multiple risky write-tasks on separate physical
    hosts. Already largely served locally by M4-02 per-task git worktrees; marginal
    benefit unknown.
@@ -58,8 +72,14 @@ Candidate motivations, ranked by how likely the repository evidence says they ar
    not cloud *worker hosts*). Do not conflate "run a model remotely" (exists,
    budgeted, approved) with "run a worker host remotely" (this RFC).
 
-**Decision-relevant fact:** none of these motivations is currently backed by a
-measured bottleneck. The roadmap requires "基于实际瓶颈" — we have no bottleneck log.
+**Decision-relevant fact (reviewed 2026-11-29):** was: "none of these motivations
+is currently backed by a measured bottleneck" and "we have no bottleneck log."
+now: exactly one input is measured — single-host inference latency/throughput and
+model-load cost (§12.56) — and it reads as a **cost**, not a bottleneck attribution.
+The pilot's mixed arm was *slower* than the single arm (+108.2 s wall) with the same
+6/8 success, and no queue, utilization or concurrency telemetry exists (GAP-1 OPEN).
+A measured local cost is therefore not a measured need to distribute work across
+hosts; the roadmap's "基于实际瓶颈" condition remains unmet.
 
 ## 3. Evidence base and explicit gaps
 
@@ -76,20 +96,73 @@ measured bottleneck. The roadmap requires "基于实际瓶颈" — we have no bo
 | Sanitized export with manifest digests, path/secret scrubbing | `diagnostics.py` (M6-03) | A proven pattern for **crossing a boundary with artifacts safely** |
 | Immutable briefs bound by digest | `briefs.py` (M2-03) | Task intent can be shipped to another machine as verified inert text |
 
-### 3.2 Evidence that is UNAVAILABLE at draft time (marked gaps)
+### 3.2 Evidence that was UNAVAILABLE at draft time (gaps + status as of 2026-11-29)
 
-| Gap | Status quote / source | Consequence for this RFC |
-|---|---|---|
-| **GAP-1 — real multi-machine bottleneck data** | No utilization, queue-depth or wall-clock dataset exists in the repo | Option selection (§4) cannot be justified by "actual bottleneck"; only by architecture reasoning |
-| **GAP-2 — M5-06 real cloud-vs-mixed comparison** | M0 review 12.29: "当前条件不足，纯云端与混合模式的真实对照实验延期，未记录实际收益" — tool accepted (`470d5c3`, 90 tests), real experiment deferred; `experiment.py` labels synthetic runs `synthetic_rehearsal` which "can NEVER make a claim" | No quantified benefit statement about remote capacity may be made here |
-| GAP-3 — M5-01 independent acceptance | 12.25: "待独立 tester 验收" | Provider/harness fact layer is not independently confirmed; remote identity schemes sit on top of it |
-| GAP-4 — M5-03 deferred validations | 12.27: "两项验证延期" | Budget/escalation semantics unverified in real cloud spend |
-| GAP-5 — Claude / M6-06 cross-harness E2E | §9.6 M6-06 still open; local Claude not installed | Worker-harness matrix is incomplete before even considering remote hosts |
-| GAP-6 — no operational hours with M4-06 cleanup + real parallel load | M4-06 exit gate text exists; long-run data absent | Failure-mode probabilities for remote are guesses, flagged as such |
-| GAP-7 — no threat-model review by a second party | none exists | This RFC's threat model (§6) is first-pass only and requires review |
+Quotes in the *Status quote / source* column reproduce the **draft-time (2026-11-22)**
+wording; the last column records status as of 2026-11-29. Where a later measurement
+partially supersedes a quote, it is named explicitly beside the quote rather than
+edited into it.
+
+| Gap | Status quote / source | Consequence for this RFC | Review status (2026-11-29) |
+|---|---|---|---|
+| **GAP-1 — real multi-machine bottleneck data** | **draft-time (2026-11-22) original:** "No utilization, queue-depth or wall-clock dataset exists in the repo" — the 2026-11-29 single-host wall/generation/load figures (§12.56) are additive, not a queue/utilization dataset | Option selection (§4) cannot be justified by "actual bottleneck"; only by architecture reasoning | **OPEN** — the M5-06 pilot adds single-host wall-clock/generation/load figures (§12.56) but still no queue, utilization or concurrency data |
+| **GAP-2 — M5-06 real cloud-vs-mixed comparison** | M0 review 12.29: "当前条件不足，纯云端与混合模式的真实对照实验延期，未记录实际收益" — tool accepted (`470d5c3`, 90 tests), real experiment deferred; `experiment.py` labels synthetic runs `synthetic_rehearsal` which "can NEVER make a claim" | No quantified benefit statement about remote capacity may be made here | **RESOLVED (measurement ran)** — benefit unproven; formal cloud-vs-mixed comparison PENDING. Local pilot ran (§12.56, `10323d8`); both arms 6/8, mixed slower |
+| GAP-3 — M5-01 independent acceptance | 12.25: "待独立 tester 验收" | Provider/harness fact layer is not independently confirmed; remote identity schemes sit on top of it | **RESOLVED** — independent acceptance PASS after D1–D7 fixes (§12.51, `eab13f4`); router later wired into dispatch (§12.57, `85845de`) |
+| GAP-4 — M5-03 deferred validations | 12.27: "两项验证延期" | Budget/escalation semantics unverified in real cloud spend | **PARTIAL** — upstream acceptance is RESOLVED (escalation chain §12.53, real Herdr delivery §12.54), but real cloud forward dispatch is still PENDING (§12.52, re-affirmed §12.56) |
+| GAP-5 — Claude / M6-06 cross-harness E2E | §9.6 M6-06 still open; local Claude not installed | Worker-harness matrix is incomplete before even considering remote hosts | **RESOLVED** — M6-06 closed path B (§12.45); M6-07 Claude real local leg PASS (§12.47) and M6-07 closed (§12.48). Both are single-machine |
+| GAP-6 — no operational hours with M4-06 cleanup + real parallel load | M4-06 exit gate text exists; long-run data absent | Failure-mode probabilities for remote are guesses, flagged as such | **OPEN** — no long-run operational dataset was added across the reviewed sections (§12.45–§12.57 scope) |
+| GAP-7 — no threat-model review by a second party | none exists | This RFC's threat model (§6) is first-pass only and requires review | **OPEN** — still no second-party security review of §6 |
 
 **Rule adopted:** every decision in §10 names the gaps it is blocked on. No gap may
 be closed by assumption; each needs the listed artifact.
+
+### 3.3 Evidence added since the draft (2026-11-28/29)
+
+The draft above was frozen at `fca82c8` (2026-11-22). The following repository facts
+were added afterwards and are the basis for the recomputed §9/§10. Each is cited by
+review section and commit so it can be checked in `doc/TEAMCRAFT_2_0_M0_REVIEW.md`.
+The reviewed range is **§12.45–§12.57**; the evidence below is actually drawn from
+§12.45/§12.47/§12.48/§12.51–§12.57 (was labelled "§12.53–§12.57").
+
+1. **M5-06 local pilot — §12.56, commit `10323d8` (2026-11-28).** 8 tasks × 2 arms,
+   loopback-only oMLX, N=1, temperature=0, max_tokens=8192. Both arms scored 6/8.
+   single: wall 422.754 s / generation 416.590 s, reasoning 21584, 2 truncations.
+   mixed: wall 530.958 s / generation 471.780 s, reasoning 24479, same 2 truncations.
+   Model loading 112.430 s in total, ≈51.4 s of switching in the mixed arm. Router
+   chose 6 normal → 4bit and 2 high-risk → oQ4e with 0 refusals. **Conclusion:** the
+   single-host inference cost is now measured, but (a) there is no queue/utilization
+   telemetry, (b) mixed was slower, and (c) there is no cloud arm, so **no cross-host
+   benefit is demonstrated**. N=1, single host, same-family quantized models; the
+   verifier is a correctness guard, not a security boundary.
+2. **Real Herdr Wake — §12.53 (`ff5393e`) and §12.54 (`08e4308`).** §12.53 proved
+   real prompt delivery at session-store level (prompt sha256 matched) while the
+   runner conservatively stayed `unknown`. §12.54 reached runner-level
+   `submitted`/`delivered` with `ceo_acknowledged=false`; the 289-byte core prompt
+   matched the session store (plus one transport-appended trailing space), and replay
+   with a stale session id was rejected at the gate with zero side effects. **CEO ack
+   still did not occur.** This strengthens the local wake contract; it says nothing
+   about remote hosts.
+3. **M6-06 / M6-07 — §12.45, §12.47, §12.48.** OpenCode and Codex real local-only
+   legs (§12.45; the local task-branch commits recorded there are not on `main`), and
+   Claude real local leg on local oMLX (§12.47, same caveat), with M6-07 closed
+   (§12.48). All three are **single-machine**; the cross-harness matrix gap is closed
+   without any remote execution.
+4. **Router wired into dispatch — §12.57, commit `85845de`.** Local-only catalog
+   candidates, provider-name matching, Attempt capability binding, immutable route
+   decisions, and fail-closed startup. The router vocabulary is still
+   `{local, cloud}` for **model calls**, and there is still **no "remote worker host"
+   concept**; no cloud candidate is configured on this host.
+5. **Upstream acceptances already landed — §12.51 (`eab13f4`) and §12.55
+   (`d19c10a`).** M5-01/M5-02 independent acceptance PASS (D1–D7 fixed), and M6-04
+   template data layer wired into runtime brief creation with independent acceptance.
+   These close the *upstream* conditions the draft listed; they do not add a remote
+   requirement.
+
+**Net effect:** the measurement gap for M5-06 is closed, most upstream acceptance
+gaps are closed, and the remaining blockers are narrower but harder: GAP-1 (no
+bottleneck telemetry), GAP-4's real cloud-spend leg, GAP-6 (no long-run ops data),
+and GAP-7 (no second-party threat review). None of the new evidence shows a need to
+run work on a second host, so the verdict is recomputed — and unchanged — in §9.
 
 ## 4. Architecture-level option comparison
 
@@ -101,7 +174,9 @@ Common invariant across ALL options (non-negotiable, drawn from §3.1):
 
 ### Option A — Single machine, no change (baseline / "不做" option)
 
-Everything stays as at `fca82c8`.
+**was (2026-11-22):** "Everything stays as at `fca82c8`." **now (2026-11-29):** the
+reviewed baseline is `85845de`; Option A still means no new authority, identity or
+listener surface — it does not mean the codebase is frozen.
 
 * **Authority:** trivially single-writer; lease/fencing semantics unchanged.
 * **Identity surface:** unchanged — none added.
@@ -178,6 +253,11 @@ artifacts over mTLS or short-lived bearer tokens.
 **Architecture preference if ever approved: B before C.** C is only considered if
 B demonstrably pays its way and operational data (GAP-1) shows a real need for
 push/streaming semantics.
+
+*Recomputed 2026-11-29:* the "evidence to choose" row above is stale in one respect —
+GAP-2's measurement gap and GAP-3/GAP-5 are closed (§3.3). The gating gaps for both
+options remain **GAP-1** and **GAP-7**, plus the TLS/token review for C. Closing an
+upstream gap does not make a remote option cheaper or more necessary; see §9.
 
 ## 5. Worker identity and trust boundaries
 
@@ -272,8 +352,8 @@ B's demonstrated need.
 
 ## 9. Conditions for choosing "no change" (recommended today)
 
-Select Option A (no change) while ANY of the following holds — which, as of
-`fca82c8`, is ALL of them:
+**was (2026-11-22, `fca82c8`):** select Option A (no change) while ANY of the
+following holds — which, as of `fca82c8`, is ALL of them:
 
 1. GAP-1: no measured single-machine bottleneck (utilization/queue data absent).
 2. GAP-2: M5-06 real comparison deferred; "未记录实际收益" — no proven benefit.
@@ -286,20 +366,56 @@ Select Option A (no change) while ANY of the following holds — which, as of
    budgeting) already covers the two real near-term needs: parallel write
    isolation and model capacity.
 
+**now (2026-11-29, `85845de`) — recomputed against §12.45–§12.57 (cites §12.45/§12.47/§12.48/§12.51–§12.57):**
+
+| # | Condition (was) | Recomputed | Basis |
+|---|---|---|---|
+| 1 | GAP-1 no bottleneck telemetry | **still holds (OPEN)** | §12.56 measures single-host wall/generation/load but records no queue depth, utilization or concurrency |
+| 2 | GAP-2 no proven benefit | **still holds (re-based)** | the pilot ran (§12.56): both arms 6/8, mixed slower (+108.2 s wall, 24479 vs 21584 reasoning tokens); no cloud arm; benefit still unproven |
+| 3 | GAP-3/4/5 upstream acceptances open | **no longer holds as written** | GAP-3 and GAP-5 RESOLVED (§12.51, §12.45/§12.47/§12.48); GAP-4 PARTIAL — escalation closed (§12.53/§12.54), real cloud dispatch still PENDING |
+| 4 | GAP-7 no second-party threat review | **still holds (OPEN)** | no such review exists in the repo |
+| 5 | No approved credential story | **still holds** | no custody/rotation design, review or revocation drill is recorded |
+| 6 | Existing machinery covers near-term needs | **still holds** | worktrees + budgeted cloud-model escalation are unchanged; the pilot adds a measured local cost, not a new capability need |
+
+So exactly **one** of the six conditions materially changed, and it changed in the
+direction of "the upstream layers are now independently accepted" — **not** in the
+direction of "remote execution is now justified". The four reasons for the verdict
+are unchanged and, if anything, sharper:
+
+1. **No GAP-1 evidence.** There is a measured single-host cost (§12.56) but no
+   queue, utilization or concurrency dataset, so no bottleneck can be attributed to
+   host capacity. A slow local run is not a demand for a second host.
+2. **No credential design.** Options B and C both require a custody/rotation story
+   that has not been designed or reviewed (D2).
+3. **GAP-7 unresolved.** The §6 threat model is still first-pass; no second party
+   has reviewed it.
+4. **Benefit unproven.** The only controlled local comparison tied (6/8 vs 6/8) and
+   the mixed arm was slower; the formal cloud-vs-mixed experiment remains PENDING
+   (§12.29, §12.56).
+
 "No change" is itself a roadmap-sanctioned outcome ("RFC … 和'不做'选项"), and it
 is the honest recommendation until evidence, not enthusiasm, moves the numbers.
 
+**Why not "provisional B"?** A provisional SSH-broker would still add a credential
+surface, a remote identity row and new failure modes before GAP-1 or GAP-7 are
+answered. That trades a measured local cost for an unmeasured remote risk — the
+opposite of the conservative default this project uses everywhere else.
+
 ## 10. Decisions requiring later evidence (each names its gate)
 
-| ID | Decision | Required evidence before it can be taken |
-|---|---|---|
-| D1 | Approve remote at all (A vs B) | GAP-1 measured bottleneck + GAP-2 class experiment on remote capacity + second-party review (GAP-7) |
-| D2 | SSH key custody & rotation model | credential-store design review; revocation drill recorded (GAP-7) |
-| D3 | Add `remote` host-locality to the router model, or keep locality = model-call-only and host-routing separate | router change requires M5-02 independent acceptance (GAP-3) first; must prove routing enforcement can't be weakened by host preferences |
-| D4 | May verification ever execute ON the remote host and still count for M4 gates | reproducible-environment evidence: pinned image + capability snapshot + re-verification sample comparison (new evidence class; default NO) |
-| D5 | Clock-sensitive leases/tokens across hosts | measured cross-host drift data; default remains "no cross-host epoch" per `leader.py` |
-| D6 | Progress streaming (C-lite) worth the auth burden | B ran ≥ the canary period with ops metrics favorable; GAP-1 shows streaming necessity |
-| D7 | Approve Option C at all | D1–D6 green + TLS/token PKI review + firewall/overlay configuration audit; public listener remains forbidden regardless (roadmap gate) |
+| ID | Decision | Required evidence before it can be taken | Measurable trigger (added 2026-11-29) |
+|---|---|---|---|
+| D1 | Approve remote at all (A vs B) | GAP-1 measured bottleneck + GAP-2 class experiment on remote capacity + second-party review (GAP-7) | A dated operational artifact showing **sustained** single-host contention — e.g. p95 dispatch→first-token wait ≥ 120 s over ≥ 20 attempts across ≥ 7 consecutive days, **or** measured CPU/GPU utilization ≥ 90% for ≥ 30% of a 14-day window — **and** a written comparison showing the remote arm ≥ the single-host baseline. Alternative admissible **funding** enabler (not a gate waiver): a written, approved cloud-worker budget (named owner, cap, expiry) may fund a bounded comparison, but it does **not** substitute for the GAP-7 second-party threat review or for any item on the four-item reopening checklist (§12) |
+| D2 | SSH key custody & rotation model | credential-store design review; revocation drill recorded (GAP-7) | A second-party-reviewed custody design accepted **and** one recorded revocation drill: fence → in-flight attempts go UNKNOWN/quarantine, zero orphaned credentials, history append-only |
+| D3 | Add `remote` host-locality to the router model, or keep locality = model-call-only and host-routing separate | router change requires M5-02 independent acceptance (GAP-3) first; must prove routing enforcement can't be weakened by host preferences | *was: blocked on M5-02 acceptance.* **now:** that acceptance is met (§12.51, §12.57); trigger becomes a written host-routing design review showing route enforcement cannot be weakened by host preference, plus an explicit decision that `locality` stays model-call-only |
+| D4 | May verification ever execute ON the remote host and still count for M4 gates | reproducible-environment evidence: pinned image + capability snapshot + re-verification sample comparison (new evidence class; default NO) | A pinned-image trial whose sample (≥ 20 tasks) is re-verified locally with **100%** verdict agreement and **0** unexplained drift; any single disagreement keeps the default NO |
+| D5 | Clock-sensitive leases/tokens across hosts | measured cross-host drift data; default remains "no cross-host epoch" per `leader.py` | A dated cross-host drift measurement over a stated window; any lease/token TTL margin must exceed measured drift by a reviewed factor. Absent that measurement, no cross-host epoch |
+| D6 | Progress streaming (C-lite) worth the auth burden | B ran ≥ the canary period with ops metrics favorable; GAP-1 shows streaming necessity | B canary of ≥ 30 days or ≥ 20 tasks with success ≥ single-host baseline and human interventions ≤ baseline, **and** GAP-1 telemetry showing streaming (not polling) is the limiting factor |
+| D7 | Approve Option C at all | D1–D6 green + TLS/token PKI review + firewall/overlay configuration audit; public listener remains forbidden regardless (roadmap gate) | All D1–D6 triggers met **and** an independent TLS/token PKI review plus a firewall/overlay audit recorded as accepted. Public listener stays forbidden even then |
+
+All thresholds above are **proposal-level review triggers**, not commitments: they
+exist so a future "is it time?" question has a numeric answer instead of a debate.
+None of them relaxes §11.
 
 ## 11. Explicit "do not do" list (permanent for M6)
 
@@ -313,12 +429,38 @@ is the honest recommendation until evidence, not enthusiasm, moves the numbers.
 
 ## 12. Verdict
 
+**No change. No public listener.**
+
 **Recommendation: Option A — no change — until the gap gates in §9/§10 are met.**
 This RFC provides the required threat model, protocol options, failure scenarios,
 migration staging, rollback paths, and the explicit "no change" option. If a future
 objective proves a measured bottleneck (GAP-1), the first candidate is the boring
 one: SSH-brokered, artifact-only, authority-local Option B — with everything else
 this document refuses still refused.
+
+**Mapping to §9 (added 2026-11-29):** the four items below are the *gate set* that
+§9's six conditions consolidate into — **GAP-1 + GAP-7 + credential design + budget**
+(items 1–4; item 1 also carries §10 D1's "remote arm ≥ single-host baseline"
+comparison, i.e. the GAP-2 benefit test). §9 conditions 3 and 6 do not become
+separate gates: condition 3's upstream acceptances are already resolved (§3.3), and
+condition 6 is a standing property. GAP-4's real cloud forward dispatch and GAP-6's
+long-run operational data are **pre-implementation / pilot-period evidence**: they
+are collected inside a bounded pilot, not demanded before reopening the decision.
+
+**Reopening checklist (all four required; reviewed 2026-11-29):**
+
+1. **GAP-1 evidence** — a dated operational artifact showing sustained single-host
+   contention under the numeric triggers in §10 D1 (or an equivalent, reviewed
+   telemetry set). Single-run wall-clock numbers do not qualify.
+2. **Second-party threat review** — an independent review of §6 recorded, with
+   findings dispositioned (currently GAP-7 OPEN).
+3. **Credential design** — a reviewed custody/rotation design plus one recorded
+   revocation drill (D2).
+4. **Budget approval** — a written, approved budget for the bounded pilot (cloud
+   worker or equivalent), with named owner, cap and expiry.
+
+Absent all four, the answer stays **No change. No public listener.** No part of this
+document authorizes a listener, a credential, a dependency, or a code change.
 
 ---
 *Drafted 2026-11-22 from `main` @ `fca82c8`. Evidence pins: M0 review §9.6 (M6-05
@@ -327,3 +469,9 @@ row), §9.6 exit gate, §12.25/12.27/12.29 status notes, and the module docstrin
 `router.py`, `briefs.py`, `diagnostics.py`, `experiment.py`. All statements about
 unavailable evidence are marked GAP-*; nothing in this file claims unmeasured
 benefit.*
+
+*Reviewed 2026-11-29 from `main` @ `85845de` against §12.45–§12.57 (cites
+§12.45/§12.47/§12.48/§12.51–§12.57; was labelled "§12.51–§12.57"). Added §3.3,
+recomputed the §3.2 gap table, §9 conditions and §10 triggers; verdict unchanged —
+**No change. No public listener.** No code, tests, configuration or other documents
+were changed by this review.*

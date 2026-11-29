@@ -403,7 +403,7 @@ M2-07 的 GitHub 失租窗口只使用可控 Fake 外部调用验证 Leader/Reco
 | **M6-02 Diff/验证/时间线页面（实现完成，2026-11-28；证据见 §12.50）**；依赖 M4-04、M3-05 | 安全渲染 Diff、Verification、Attempt/Session/Event 时间线；截断和下载受控 | 内容转义；大日志/二进制有明确提示；Commit 与证据关联清楚 | XSS；超大工件；敏感内容 |
 | **M6-03 脱敏诊断包（本地 Python 接口；见 12.31）**；依赖 M2-07、M3-02 | 选择性导出版本、Schema、事件摘要、健康和日志；密钥/env/路径策略脱敏；生成 manifest | 默认不含凭证和原始敏感日志；用户预览导出清单；包可用于复现已覆盖故障 | 脱敏遗漏；包仍暴露源码/路径 |
 | **M6-04 模板与个人偏好（实现完成，2026-11-28；证据见 §12.50；运行时接线与独立验收 PASS 见 §12.55）**；依赖 M3-05、M5-02 | Task Brief 模板、Verifier/路由显示偏好、项目覆盖；配置版本和导入校验 | 模板不能绕过 Ownership、命令白名单或审批；配置错误可回退 | 模板成为隐蔽命令注入载体 |
-| **M6-05 远程/多机独立 RFC**；依赖 M4-06、M5-06 退出验收与实际运行数据 | 基于实际瓶颈评估 SSH/VPN、授权、TLS、Worker 身份、文件/DB 一致性；不直接实现 | RFC 有威胁模型、协议、失败场景、迁移和“不做”选项；未批准不开放公网监听 | 范围失控；多机一致性和凭证面显著扩大 |
+| **M6-05 远程/多机独立 RFC（复核完成 2026-11-29：No change / No public listener，见 §12.58）**；依赖 M4-06、M5-06 退出验收与实际运行数据 | 基于实际瓶颈评估 SSH/VPN、授权、TLS、Worker 身份、文件/DB 一致性；不直接实现 | RFC 有威胁模型、协议、失败场景、迁移和“不做”选项；未批准不开放公网监听 | 范围失控；多机一致性和凭证面显著扩大 |
 | **M6-06 Claude 适配与跨 Harness 真实 E2E**（**路径 B 关闭，2026-11-27**；OpenCode + Codex 真实 local-only leg 通过，Codex 编辑方式 caveat 已接受；Claude 延期 M6-07（已关闭，2026-11-28）；**M6-07 已登记**，见 §12.46）；依赖 M1-08、M2-09、M3-06、M4-04、M5-03；direct-PR 场景另依赖 M4-05 | 按目标 Claude Code 版本验证 `.claude/skills/` 与规则发现，决定受管副本或验证 symlink；生成精简 `CLAUDE.md` 且不覆盖用户文件；用同一 protocol version/hash 分别跑 Codex、OpenCode、Claude 的初始化→派工→Wake→验证→交付场景；记录版本/能力矩阵和降级 | Codex/OpenCode 基础契约已在 M1/M2，不等到 M6 才实现；三 Harness 的真实测试与 Mock 分栏；Claude 不可用时保持 pending，不能宣称通过；协议无复制漂移；report/local-only E2E 绑定证据，direct-PR 若纳入则满足 M4-05 | Claude 版本/许可/安装不可得；规则冲突；跨平台 symlink；真实调用成本 |
 
 **M6 退出门禁**：P2 项逐项独立发布；跨 Harness E2E 按实际版本和真实运行证据验收，未安装 Claude 时明确未验证；任何远程或多机能力先有单独 RFC；新增界面只展示真实 Core 数据，不引入第二状态真源或第二份 CEO 协议。
@@ -1645,3 +1645,41 @@ Owner 决定：本机 `claude` 不可得（PG-1），Claude 适配与真实 leg 
 - 决策一经提交对 Attempt **不可变**，改选需新 Attempt。
 
 **限制声明**：登记时代码未提交，上述数字的可复跑基准是**含未提交改动的工作树**，持久性以 CEO 提交为准；E2E 事实以该次本机运行的 Attempt 事件与 pane 环境为准，页脚显示不计入证据；不声称云端候选、GitHub Actions 或真实推理可用性已验证。历史 §12.25/§12.26/§12.51 记录保留不删，仅在 §12.51 末尾追加后续更新标记。
+
+### 12.58 M6-05 远程/多机 RFC 复核（2026-11-29）
+
+**登记口径**：本节登记 `doc/M6_05_REMOTE_MULTI_MACHINE_RFC.md` 的复核结果。该 RFC 是 **proposal-only**：无实现、无网络动作、无公网监听（即使带 flag 也没有）、对现有模块零改动、零新增依赖——RFC 除添加自身外不改变任何东西。本次登记仅改动本文档，未 commit/push；§9.6 表 M6-05 行同步更新为"复核完成 2026-11-29：No change / No public listener，见 §12.58"。本节由本地 oMLX `Qwen3.8-Flash-Next-oQ4e-mtp` 撰写。
+
+**文档状态与结论**：RFC 从 2026-11-22 草稿（`fca82c8`）复核更新为 **REVIEWED DRAFT @ `85845de`（2026-11-29）**，状态为 proposal only，**结论：No change. No public listener.**（推荐 Option A），且任何实现之前均需对 §6 威胁模型完成第二方安全评审（GAP-7 当前 OPEN）。复核范围为 §12.45–§12.57（实际引用 §12.45/§12.47/§12.48/§12.51–§12.57，文内已对草稿期范围标注作更正说明）。
+
+**§3.3 草稿后新增证据**：
+
+| 证据 | 来源 | 证明了什么 / 没证明什么 |
+|---|---|---|
+| M5-06 本地试点 | §12.56，`10323d8` | 8 任务 × 2 臂、loopback-only oMLX、N=1、temperature=0、max_tokens=8192；两臂各 6/8；single wall 422.754s / generation 416.590s，reasoning 21584，2 次截断（`finish_reason=length`）；mixed wall 530.958s / generation 471.780s，reasoning 24479，同两任务截断；模型加载合计 112.430s（mixed 臂内切换约 51.4s）；Router 6 normal → 4bit、2 high → oQ4e、0 拒绝。**证明**单机推理成本已测得；**不证明**跨主机收益（无队列/利用率/并发遥测、mixed 更慢 +108.2s、无云端臂） |
+| 真实 Herdr Wake | §12.53 `ff5393e` / §12.54 `08e4308` | §12.53 证明 session-store 级真实投递（prompt sha256 一致）而 runner 保守停留 `unknown`；§12.54 达到 runner 级 `submitted`/`delivered`、`ceo_acknowledged=false`，289 字节 core prompt 与 session store 一致，stale session id 重放在 gate 被拒且零副作用；**CEO ack 仍未发生**。仅强化本地 wake 契约，与远程宿主无关 |
+| M6-06 / M6-07 | §12.45 / §12.47 / §12.48 | OpenCode、Codex、Claude 真实 local-only 腿与 M6-07 关闭；跨 Harness 矩阵缺口在**无任何远程执行**下闭合，三者均单机 |
+| Router 接入 dispatch | §12.57，`85845de` | 仅本地候选、provider 名称匹配、Attempt 能力快照绑定、路由决策不可变、fail-closed 启动；locality 词汇仍是 `{local, cloud}`（模型调用属性），**仍无 "remote worker host" 概念**，本机未配置云端候选 |
+| 上游验收已落地 | §12.51 `eab13f4` / §12.55 `d19c10a` | M5-01/M5-02 独立验收 PASS（D1–D7 修复）；M6-04 模板数据层接入运行时 brief 创建并独立验收。关闭的是草稿列出的**上游**条件，不新增远程需求 |
+
+**GAP 状态复核（对应 RFC §3.2）**：
+
+| GAP | 状态（2026-11-29） |
+|---|---|
+| GAP-1 真实多机瓶颈数据 | **OPEN** — §12.56 补充了单机 wall/generation/load，但仍无队列深度、利用率或并发遥测 |
+| GAP-2 M5-06 云端 vs 混合对照 | **RESOLVED（测量已做）** — 收益未证实（两臂 6/8、mixed 更慢）；正式 cloud-vs-mixed 对照仍 PENDING |
+| GAP-3 M5-01 独立验收 | **RESOLVED** — 独立验收 PASS（§12.51，`eab13f4`）；Router 后接入 dispatch（§12.57） |
+| GAP-4 M5-03 延期验证 | **PARTIAL** — 升级链闭环（§12.53）与真实 Herdr 投递（§12.54）已验收；真实云 forward dispatch 仍 PENDING（§12.52，§12.56 重申） |
+| GAP-5 Claude / 跨 Harness E2E | **RESOLVED** — M6-06 路径 B 关闭（§12.45）、M6-07 Claude 真实本地腿 PASS（§12.47）并关闭（§12.48），均单机 |
+| GAP-6 长时运维数据 | **OPEN** — 复核范围（§12.45–§12.57）内无长时运维数据集 |
+| GAP-7 第二方威胁模型评审 | **OPEN** — RFC §6 威胁模型仍是 first-pass，无第二方评审 |
+
+**§9 重算要点**：草稿六条 no-change 条件中**仅条件 3（GAP-3/4/5 上游验收）发生实质变化**，且方向是"上游层已获独立验收"——**不是**"远程执行已被证成"；条件 1、2、4、5、6 仍成立（条件 2 定位由"未测量"重定为"已测量且未见收益"）。结论的四条理由不变且更尖锐：① **无 GAP-1 证据**——测得的是单机成本，不是跨主机需求，慢的本地运行不等于要第二台宿主；② **无凭据设计**——Option B/C 均需尚未设计、未评审的 custody/rotation 方案（D2）；③ **GAP-7 未评审**——§6 仍是 first-pass；④ **收益未证实**——唯一受控本地对照打平（6/8 vs 6/8）且 mixed 更慢，正式云端对照 PENDING（§12.29、§12.56）。"Provisional B"亦被拒绝：它会在 GAP-1/GAP-7 未答前先增加凭据面与新型失败模式。
+
+**§10 可度量触发器（本次复核新增，D1–D7）**：D1（是否允许远程）需**持续**单机争用的带日期运行证据——p95 dispatch→首 token 等待 ≥ 120s 跨 ≥ 20 次 Attempt、连续 ≥ 7 天，**或** 14 天窗口内 CPU/GPU 利用率 ≥ 90% 的时间占比 ≥ 30%——**并**附"远程臂 ≥ 单机基线"的书面对比；书面的已批准云 worker 预算（named owner、cap、expiry）仅是**有界对照的资金启用项**，**不能**替代 GAP-7 第二方评审，也不能替代 §12 四条件清单。D2 需第二方评审通过的 custody 设计 + 一次留痕撤销演练（fence → 在途 Attempt 转 UNKNOWN/quarantine、零遗留凭据、历史 append-only）。D3 的上游验收已满足，触发器变为书面 host-routing 设计评审（证明宿主偏好不能削弱路由 enforcement）+ 明确 `locality` 保持 model-call-only。D4（远程验证计入 M4 门禁）默认 NO：需 pinned image 试验 ≥ 20 任务本地复验 **100%** 判定一致、**0** 未解释漂移。D5 默认维持"`leader.py` 无跨主机 epoch"，除非有带日期的跨主机时钟漂移测量且 TTL 裕度超评审系数。D6（C-lite 流式）需 B canary ≥ 30 天或 ≥ 20 任务且成功率不低于基线、人工干预不高于基线，并由 GAP-1 遥测证明流式是限制因素。D7（Option C）需 D1–D6 全绿 + 独立 TLS/token PKI 评审 + firewall/overlay 审计，**即便满足，公网监听仍被禁止**。以上阈值均为 proposal 级评审触发器，非承诺。
+
+**§12 结论与四条件重开清单**：**No change. No public listener.** 重开决策需**全部四条**：① **GAP-1 证据**——满足 D1 数值触发器的、带日期的持续单机争用运行证据工件（单次 wall-clock 数字不合格）；② **第二方威胁模型评审**——对 §6 的独立评审留痕并处置发现（当前 GAP-7 OPEN）；③ **凭据设计**——经评审的 custody/rotation 设计 + 一次留痕撤销演练（D2）；④ **预算批准**——有界试点（云 worker 或等价物）的书面已批准预算，含 named owner、cap、expiry。GAP-4 的真实云派发与 GAP-6 的长时运维数据被定位为**试点期内收集的 pre-implementation/pilot 证据**，不是重开决策的前置条件。
+
+**独立验收**：独立 tester **PASS**——数字/commit 对账（本节后述全部数字与 §12.56/§12.53/§12.54/§12.57 及 RFC §3.3 一致）、GAP 状态一致性、合规边界（proposal-only）、结构与范围均通过；另记录 **5 项非阻断措辞观察**，已由 RFC 的后续修补处理。
+
+**边界与未声称**：GAP-1/GAP-6/GAP-7 仍 **OPEN**；GAP-4 真实云派发 **PENDING**；正式 cloud-vs-mixed 对照 **PENDING**；GitHub Actions 未运行；无实现代码、依赖、Schema 迁移、配置键或监听新增；本节不声称"已批准实施"——RFC 状态仍是待第二方安全评审的 REVIEWED DRAFT。RFC 的复核更新与本报告数字的核对基准是当前工作树（HEAD `85845de`），RFC 改动的持久性以 CEO 提交为准；历史 §12.x 记录保留不删。
