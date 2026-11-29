@@ -2,8 +2,9 @@ import unittest
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
-from teamcraft.herdr_adapter import HerdrAdapter, HerdrError
+from teamcraft.herdr_adapter import HerdrAdapter, HerdrError, subprocess_runner
 
 
 class FakeHerdr:
@@ -144,6 +145,70 @@ class HerdrAdapterTests(unittest.TestCase):
         )
         with self.assertRaises(tc.TeamctlError):
             adapter.start_agent("worker", "codex", "pane-1", 30_000)
+
+
+class CommandFailureNormalizationTests(unittest.TestCase):
+    """``command_failed`` stays diagnosable without leaking raw output."""
+
+    def _fail(self, stderr=b"", *, returncode=7, stdout=b"",
+              argv=("herdr", "agent", "get", "worker")):
+        completed = SimpleNamespace(stdout=stdout, stderr=stderr, returncode=returncode)
+        with mock.patch("teamcraft.herdr_adapter.subprocess.run", return_value=completed):
+            with self.assertRaises(HerdrError) as caught:
+                subprocess_runner(list(argv), 5, (0,))
+        return caught.exception
+
+    def test_huge_stderr_is_bounded_with_exit_code(self):
+        error = self._fail(b"x" * (1024 * 1024), returncode=9)
+        message = str(error)
+        self.assertEqual(error.code, "command_failed")
+        self.assertEqual(error.returncode, 9)
+        self.assertIn("exit 9", message)
+        self.assertIn("stderr:", message)
+        excerpt = message.split("stderr: ", 1)[1]
+        self.assertLessEqual(len(excerpt.encode("utf-8")), 200)
+        self.assertLessEqual(len(message.encode("utf-8")), 260)
+
+    def test_common_secret_shapes_are_redacted(self):
+        stderr = (
+            b"failed api_key=sk-live-TOPSECRET password:hunter2 "
+            b"Authorization: Bearer tok-bearer-123 "
+            b"fetch https://alice:urlpass@example.test/path"
+        )
+        message = str(self._fail(stderr, returncode=3))
+        for secret in ("sk-live-TOPSECRET", "hunter2", "tok-bearer-123", "urlpass", "alice"):
+            self.assertNotIn(secret, message)
+        self.assertIn("[REDACTED]", message)
+        self.assertIn("exit 3", message)
+        self.assertIn("stderr:", message)
+
+    def test_invalid_utf8_stderr_stays_readable(self):
+        error = self._fail(b"boom \xff\xfe tail", returncode=5)
+        message = str(error)
+        self.assertEqual(error.code, "command_failed")
+        self.assertEqual(error.returncode, 5)
+        self.assertIn("\ufffd", message)
+        self.assertIn("exit 5", message)
+
+    def test_argv_credentials_are_not_echoed(self):
+        message = str(self._fail(
+            b"denied", returncode=1, argv=("herdr", "login", "--token", "ARGV-SECRET")
+        ))
+        self.assertNotIn("ARGV-SECRET", message)
+        self.assertNotIn("--token", message)
+
+    def test_stdout_fallback_is_bounded(self):
+        message = str(self._fail(b"", stdout=b"y" * 100_000, returncode=2))
+        self.assertIn("exit 2", message)
+        self.assertIn("stdout:", message)
+        self.assertLessEqual(len(message.encode("utf-8")), 260)
+
+    def test_non_utf8_success_still_reports_invalid_utf8(self):
+        completed = SimpleNamespace(stdout=b"", stderr=b"\xff", returncode=0)
+        with mock.patch("teamcraft.herdr_adapter.subprocess.run", return_value=completed):
+            with self.assertRaises(HerdrError) as caught:
+                subprocess_runner(["herdr", "agent", "list"], 5, (0,))
+        self.assertEqual(caught.exception.code, "invalid_utf8")
 
 
 if __name__ == "__main__":

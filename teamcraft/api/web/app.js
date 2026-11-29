@@ -46,6 +46,13 @@ const state = {
   streamAbort: null,
   streamTimer: null,
   streamNote: "",
+  /* Live seq chrome for the Events view.  These hold NODES (not captured
+     strings) so the heading badge and the in-list stream line can follow
+     state.lastSeq as the stream advances; refs are nulled when the view
+     unmounts or the stream stops, and every refresh is guarded by
+     isConnected, so nothing ever writes into unmounted DOM. */
+  seqBadge: null,
+  streamSpinner: null,
   pageOffset: 0,
   taskFilter: { status: "", kind: "" },
   wakeFilter: "",
@@ -476,7 +483,10 @@ function boot() {
  * ------------------------------------------------------------------ */
 
 function setView(view) {
-  if (view !== "events") stopStream();
+  if (view !== "events") {
+    stopStream();
+    state.seqBadge = null; /* the events heading is unmounted with the view */
+  }
   state.view = view;
   state.pageOffset = 0;
   state.dagOffset = 0;
@@ -1793,6 +1803,51 @@ function stopStream() {
     state.streamAbort.abort();
     state.streamAbort = null;
   }
+  /* A stopped stream must not leave a "connecting" line behind that
+     freezes at whatever seq it captured — drop the node and its ref. */
+  detachStreamSpinner();
+}
+
+/* ------------------------------------------------------------------ *
+ * Live seq chrome (M3-05 review fix).  The heading badge and the
+ * in-list stream line used to capture state.lastSeq once at build time
+ * and then go stale — "last seq 0" next to a stream that had already
+ * delivered events.  Both are now single nodes whose TEXT follows the
+ * cursor through these helpers; refreshes no-op when the node is gone
+ * (view switched, stream detached), and refs are cleaned on disconnect.
+ * ------------------------------------------------------------------ */
+
+function streamSpinnerText(mode) {
+  if (mode === "streaming") return "Streaming — seq " + state.lastSeq;
+  if (mode === "reconnecting") {
+    return "Stream reconnecting… seq " + state.lastSeq;
+  }
+  return "Stream connecting… seq " + state.lastSeq;
+}
+
+function refreshSeqBadge() {
+  const node = state.seqBadge;
+  if (!node || !node.isConnected) return;
+  node.textContent = "last seq " + state.lastSeq;
+}
+
+function refreshStreamSpinner(mode) {
+  const node = state.streamSpinner;
+  if (!node || !node.isConnected) return;
+  node.textContent = streamSpinnerText(mode);
+}
+
+function attachStreamSpinner(list, mode) {
+  if (!list) return;
+  detachStreamSpinner();
+  state.streamSpinner = spinner(streamSpinnerText(mode));
+  list.appendChild(state.streamSpinner);
+}
+
+function detachStreamSpinner() {
+  const node = state.streamSpinner;
+  state.streamSpinner = null;
+  if (node && node.parentNode) node.parentNode.removeChild(node);
 }
 
 function parseSse(buffer) {
@@ -1828,8 +1883,12 @@ function parseSse(buffer) {
 async function viewEvents(m) {
   if (!needProject(clear(m))) return;
   const pid = state.projectId;
+  /* The badge is a live node kept on state (see streamSpinnerText): its
+     text tracks state.lastSeq instead of freezing at the entry value. */
+  const seqBadge = badge("last seq " + state.lastSeq, "muted");
+  state.seqBadge = seqBadge;
   m.appendChild(heading("Event stream", [
-    badge("last seq " + state.lastSeq, "muted"),
+    seqBadge,
     badge("durable SQLite seq is the order authority", "muted"),
   ]));
   const controls = el("div", { class: "formrow" });
@@ -1855,6 +1914,7 @@ async function viewEvents(m) {
         }
         renderEventCard(e);
       }
+      refreshSeqBadge(); /* REST-delivered events move the cursor too */
       banner("muted", "Backfilled " + items.length +
         " events via REST (has_more=" + fmt(page.page.has_more) + ").");
     } catch (e) {
@@ -1897,6 +1957,13 @@ async function viewEvents(m) {
       connectBtn.disabled = false;
       disconnectBtn.disabled = true;
     });
+  } else {
+    /* The view was rebuilt while the stream keeps running (e.g. a write
+       triggered renderView): the old spinner node left with the unmounted
+       DOM, so re-attach the live line — at the CURRENT cursor, never a
+       re-frozen 0. */
+    attachStreamSpinner(list,
+      state.lastSeq > 0 ? "streaming" : "connecting");
   }
 }
 
@@ -1929,8 +1996,8 @@ async function openStream(pid, list, onClosed) {
   const controller = new AbortController();
   state.streamAbort = controller;
   if (list) {
-    clear(list).appendChild(spinner("Stream connecting… seq " +
-      state.lastSeq));
+    clear(list);
+    attachStreamSpinner(list, "connecting");
   }
   let res;
   try {
@@ -1962,10 +2029,12 @@ async function openStream(pid, list, onClosed) {
       banner("warn", "Cursor ahead of the durable store (server restarted " +
         "or seq reset) — resyncing from a snapshot.");
       await resyncSnapshot(pid);
+      refreshSeqBadge(); /* the snapshot may have pulled the cursor back */
       scheduleReconnect(pid, list, onClosed);
       return;
     }
     banner("bad", describeFailure(err));
+    detachStreamSpinner(); /* terminal for this attempt: no stale line */
     if (onClosed) onClosed();
     return;
   }
@@ -1988,6 +2057,7 @@ async function openStream(pid, list, onClosed) {
             "): refetching snapshot and resuming at seq " +
             fmt(info.resume_after) + ".");
           await resyncSnapshot(pid);
+          refreshSeqBadge();
           throw { stopAndReconnect: true };
         }
         if (!frame.data) continue;
@@ -1997,6 +2067,12 @@ async function openStream(pid, list, onClosed) {
         if (dto.seq <= state.lastSeq) continue; /* client-side dedupe */
         state.lastSeq = dto.seq;
         renderEventCard(dto);
+        /* The cursor moved: the heading badge shows the real seq and the
+           connecting line becomes "Streaming — seq N" (the M3-05 review
+           finding — these nodes used to capture seq at build time and
+           never refresh). */
+        refreshSeqBadge();
+        refreshStreamSpinner("streaming");
       }
     }
     /* server closed cleanly (max_duration expiry): reconnect resuming
@@ -2018,7 +2094,14 @@ async function openStream(pid, list, onClosed) {
 }
 
 function scheduleReconnect(pid, list, onClosed) {
-  if (!state.streamActive) { if (onClosed) onClosed(); return; }
+  if (!state.streamActive) {
+    detachStreamSpinner();
+    if (onClosed) onClosed();
+    return;
+  }
+  /* Honest in-between text: the line reads "reconnecting" at the real
+     resume cursor instead of a stale "connecting… seq 0". */
+  refreshStreamSpinner("reconnecting");
   if (state.streamTimer) clearTimeout(state.streamTimer);
   state.streamTimer = setTimeout(function () {
     state.streamTimer = null;
@@ -2033,6 +2116,7 @@ async function resyncSnapshot(pid) {
     if (typeof snap.event_seq === "number") {
       state.lastSeq = Math.min(state.lastSeq, snap.event_seq);
     }
+    refreshSeqBadge(); /* the visible badge mirrors the resynced cursor */
   } catch (_e) {
     /* snapshot unavailable — keep cursor; the next stream attempt will
      * re-prove it or demand another snapshot instead of guessing. */

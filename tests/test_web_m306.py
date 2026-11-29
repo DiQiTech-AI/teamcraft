@@ -323,6 +323,23 @@ window.__e2e = {
         .map(t => Number(t.slice(4)))
         .sort((a, b) => a - b));
   },
+  /* M3-05 badge-fix probe: one ATOMIC evaluation of the heading "last
+     seq N" badge, the in-list stream line (#event-list p.loading) and
+     state.lastSeq, so assertions never race two separate round-trips
+     while the live stream keeps advancing the cursor. */
+  chrome() {
+    let badgeText = "";
+    for (const b of document.querySelectorAll("#main .badge")) {
+      const t = b.textContent.trim();
+      if (/^last seq \d+$/.test(t)) { badgeText = t; break; }
+    }
+    const sp = document.querySelector("#event-list p.loading");
+    return JSON.stringify({
+      badge: badgeText,
+      spinner: sp ? sp.textContent.trim() : "",
+      lastSeq: Number(state.lastSeq),
+    });
+  },
   /* jsonBlock() renders previews inside COLLAPSED <details>; innerText
      excludes collapsed content, so previews must be opened before text
      assertions can see them. */
@@ -2074,6 +2091,120 @@ class M306EventStreamTests(_E2EBase):
         self.assertEqual(final, expected_dom,
                        "each event after the cursor rendered exactly once "
                        "across three concurrent deliveries")
+        self.assert_no_page_errors()
+
+    def test_seq_badge_and_stream_spinner_track_the_live_cursor(self) -> None:
+        # M3-05 review finding: the heading badge ("last seq N") and the
+        # connecting spinner captured state.lastSeq at build time and then
+        # froze — "last seq 0" sat next to a stream that had already
+        # delivered events.  This test pins the live behaviour in the real
+        # browser: badge and stream line track the cursor through SSE
+        # delivery, disconnect, REST backfill, reconnect and view switch,
+        # and never leave a stale "seq 0" behind.
+        assert self.project_id
+        self.open_console()
+        self.login()
+        self.select_project()
+        self.goto_view("Events")
+
+        def chrome() -> dict[str, Any]:
+            return json.loads(str(self.page.rpc("chrome")))
+
+        # Invariant from the first instant: badge text mirrors the cursor.
+        snap = chrome()
+        self.assertEqual(snap["badge"], "last seq " + str(snap["lastSeq"]))
+
+        # First SSE deliveries: badge must move to the REAL seq.
+        self._make_events(2, "badge-live")
+        self.page.wait(
+            "(function(){var c=JSON.parse(__e2e.chrome());"
+            "return /^last seq [1-9][0-9]*$/.test(c.badge)"
+            " ? JSON.stringify(true) : '';})()",
+            timeout=25, what="heading badge advanced past seq 0")
+        snap = chrome()
+        self.assertGreaterEqual(snap["lastSeq"], 1)
+        self.assertEqual(snap["badge"], "last seq " + str(snap["lastSeq"]))
+        # The connecting line became a streaming line carrying the same seq.
+        self.page.wait(
+            "JSON.parse(__e2e.chrome()).spinner.indexOf('Streaming') === 0"
+            " ? JSON.stringify(true) : ''",
+            timeout=15, what="connecting spinner replaced by streaming line")
+        snap = chrome()
+        self.assertEqual(snap["spinner"],
+                        "Streaming — seq " + str(snap["lastSeq"]))
+
+        # Disconnect: the live line is removed entirely (no frozen
+        # "connecting… seq N" tail), the badge keeps the true cursor.
+        self.page.click_button("Disconnect")
+        self.assertIn("Disconnected from the stream", self.page.rpc("banner"))
+        snap = chrome()
+        self.assertEqual(snap["spinner"], "",
+                       "a stopped stream must not leave a stream line behind")
+        self.assertGreaterEqual(snap["lastSeq"], 1)
+        self.assertEqual(snap["badge"], "last seq " + str(snap["lastSeq"]))
+        cursor = snap["lastSeq"]
+
+        # While disconnected the visible chrome must not drift.
+        self._make_events(1, "badge-missed")
+        snap = chrome()
+        self.assertEqual(snap["lastSeq"], cursor,
+                       "a stopped stream must not move the cursor")
+        self.assertEqual(snap["badge"], "last seq " + str(cursor))
+        self.assertEqual(snap["spinner"], "")
+
+        # REST backfill moves the cursor too — the badge follows without a
+        # live stream, and backfilling adds no stream line.
+        self.page.click_button("REST backfill (events after last seq)")
+        self.page.wait("__e2e.banner().indexOf('Backfilled') !== -1"
+                      " ? __e2e.banner() : ''",
+                      timeout=15, what="backfill banner")
+        snap = chrome()
+        self.assertGreater(snap["lastSeq"], cursor,
+                          "backfilled events must advance the cursor")
+        self.assertEqual(snap["badge"], "last seq " + str(snap["lastSeq"]))
+        self.assertEqual(snap["spinner"], "")
+        cursor = snap["lastSeq"]
+
+        # Reconnect: resumes at the true cursor (connecting text carries
+        # seq >= cursor > 0, never a re-frozen 0) and new events flip it
+        # back to "Streaming — seq N" with the badge tracking along.
+        self.page.click_button("Connect")
+        self._make_events(1, "badge-resume")
+        self.page.wait(
+            "(function(){var c=JSON.parse(__e2e.chrome());"
+            f"return c.spinner.indexOf('Streaming') === 0"
+            f" && c.lastSeq > {cursor}"
+            " ? JSON.stringify(true) : '';})()",
+            timeout=25, what="reconnect streams missed events")
+        snap = chrome()
+        self.assertGreater(snap["lastSeq"], cursor)
+        self.assertEqual(snap["badge"], "last seq " + str(snap["lastSeq"]))
+        self.assertEqual(snap["spinner"],
+                        "Streaming — seq " + str(snap["lastSeq"]))
+        self.assertFalse(snap["badge"].endswith("seq 0"),
+                       "no stale seq-0 residue after reconnect")
+
+        # View switch cleans the node refs: leaving Events detaches the
+        # stream line, returning rebuilds the chrome at the CURRENT cursor
+        # (never seq 0), and no refresh ever touches unmounted DOM.
+        self.goto_view("Overview")
+        self.assertEqual(chrome()["spinner"], "",
+                        "spinner node must not survive the view switch")
+        self.goto_view("Events")
+        snap = chrome()
+        self.assertEqual(snap["badge"], "last seq " + str(snap["lastSeq"]))
+        self.assertNotEqual(snap["badge"], "last seq 0")
+        prev = snap["lastSeq"]
+        self._make_events(1, "badge-reentry")
+        self.page.wait(
+            "(function(){var c=JSON.parse(__e2e.chrome());"
+            f"return c.spinner.indexOf('Streaming') === 0 && c.lastSeq > {prev}"
+            " ? JSON.stringify(true) : '';})()",
+            timeout=25, what="fresh view streams new events with live chrome")
+        snap = chrome()
+        self.assertEqual(snap["badge"], "last seq " + str(snap["lastSeq"]))
+        self.assertEqual(snap["spinner"],
+                        "Streaming — seq " + str(snap["lastSeq"]))
         self.assert_no_page_errors()
 
     def test_snapshot_required_resync_when_cursor_is_ahead(self) -> None:

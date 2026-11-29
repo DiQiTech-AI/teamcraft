@@ -2,13 +2,23 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from teamcraft import domain, events, leader, scheduler, storage, wake
+from teamcraft import (
+    ceo_initialization as init,
+    domain,
+    events,
+    leader,
+    runtime_adapter,
+    scheduler,
+    storage,
+    wake,
+)
 
 
 class Clock:
@@ -211,6 +221,168 @@ class WakeM209Tests(unittest.TestCase):
         cursor = wake.get_cursor(self.conn, self.project_id)
         self.assertEqual(cursor.scanned_seq, source.seq)
         self.assertEqual(wake.list_wakes(self.conn, self.project_id)[0].last_seq, source.seq)
+
+
+class WakeInterruptedSubmissionM209Tests(unittest.TestCase):
+    """A Leader lost during transport leaves UNKNOWN and never resends.
+
+    This is the offline fault matrix's ``sending -> unknown`` boundary: the
+    previous executor cannot prove that Herdr did not deliver the Prompt, the
+    takeover Leader only records ambiguity, and the dispatcher may not create
+    a second Command for the same Wake.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="teamcraft-m209-unknown-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "repo"
+        self.root.mkdir()
+        source = Path(__file__).resolve().parents[1] / ".agents" / "skills"
+        for tree in (".agents", ".claude"):
+            shutil.copytree(source / "teamcraft-ceo",
+                            self.root / tree / "skills/teamcraft-ceo")
+            skill = self.root / tree / "skills/teamcraft"
+            skill.mkdir(parents=True)
+            shutil.copy2(source / "teamcraft/SKILL.md", skill / "SKILL.md")
+        self.conn, _ = runtime_adapter.open_runtime(self.root)
+        self.addCleanup(self.conn.close)
+        self.clock = Clock()
+        state = {
+            "version": runtime_adapter.STATE_VERSION,
+            "team_id": "team-m209-unknown",
+            "project_root": str(self.root),
+            "herdr_session": {"server_id": "srv-m209-unknown",
+                             "socket_path": "/tmp/herdr-m209-unknown.sock"},
+            "created_at": 1,
+            "members": {"ceo": {
+                "name": "ceo", "role": "ceo", "responsibility": "lead",
+                "kind": "codex", "task": "initialize project",
+                "ownership": [], "read_only": True, "cwd": str(self.root),
+                "from_pane_id": "w1:p1", "pane_id": "w1:p1",
+                "terminal_id": "terminal-m209-unknown",
+                "agent_session": {"kind": "native", "value": "native-m209"},
+                "agent_args": [], "opencode_config_content": None,
+                "direction": None, "start_timeout_ms": 30_000,
+                "phase": "prompt_submitted",
+                "prompt_may_have_been_delivered": True,
+                "live_state": "working", "error": None, "task_id": None,
+                "attempt_id": None, "session_id": None,
+                "created_at": 1, "updated_at": 1,
+            }},
+        }
+        runtime_adapter.sync_state(self.conn, state, clock=self.clock)
+        self.project_id = runtime_adapter.project_id_for_root(
+            self.conn, str(self.root))
+        self.lease = leader.acquire_or_renew(
+            self.conn, leader.project_scope(self.project_id), "m209-test",
+            ttl_seconds=60, clock=self.clock)
+        _, nonce = init.discover_and_issue(
+            self.conn, self.project_id, "ceo", nonce_ttl_seconds=300,
+            clock=self.clock)
+        init.mark_bootstrap_unknown(
+            self.conn, self.project_id, nonce, lease=self.lease,
+            clock=self.clock)
+        init.record_bootstrap_submitted_assumed(
+            self.conn, self.project_id, nonce,
+            native_session_id="native-m209", session_state="idle",
+            lease=self.lease, clock=self.clock)
+
+    def count(self, sql, *params):
+        return int(self.conn.execute(sql, params).fetchone()[0])
+
+    def sending_wake(self):
+        events.append_event(
+            self.conn, "task.updated", project_id=self.project_id,
+            payload_json=json.dumps({"dedupe_key": "task:interrupted"}),
+            clock=self.clock,
+        )
+        item = wake.ingest_events(
+            self.conn, self.project_id, self.lease, clock=self.clock).wakes[0]
+        admitted = wake.admit_pending_wake(
+            self.conn, self.project_id, item.id, self.lease, clock=self.clock)
+        self.assertEqual(
+            (admitted.wake.state, admitted.command.state), ("sending", "running"))
+        return item, admitted
+
+    def test_interrupted_sending_becomes_unknown_and_is_never_auto_resent(self):
+        item, admitted = self.sending_wake()
+        command_id = admitted.command.id
+        self.assertEqual(self.count("SELECT COUNT(*) FROM commands"), 1)
+
+        # A takeover Leader proves the old executor is fenced, but the old
+        # Herdr call may already have happened: recovery records ambiguity.
+        old_lease = self.lease
+        self.clock.advance(61)
+        self.lease = leader.acquire_or_renew(
+            self.conn, leader.project_scope(self.project_id),
+            "recovery-leader", ttl_seconds=60, clock=self.clock)
+        self.assertGreater(self.lease.epoch, old_lease.epoch)
+
+        recovered = wake.recover_interrupted_submissions(
+            self.conn, self.project_id, self.lease, clock=self.clock)
+        self.assertEqual([row.id for row in recovered], [item.id])
+        unknown = recovered[0]
+        self.assertEqual(unknown.state, "unknown")
+        self.assertEqual(unknown.command_id, command_id)
+        self.assertIn("inspect Herdr", unknown.detail or "")
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT state FROM commands WHERE id=?", (command_id,)
+            ).fetchone()[0],
+            "unknown",
+        )
+        cursor = wake.get_cursor(self.conn, self.project_id)
+        self.assertEqual((cursor.acknowledged_seq, cursor.processed_seq), (0, 0))
+        self.assertEqual(self.count("SELECT COUNT(*) FROM commands"), 1)
+        self.assertEqual(
+            self.count("SELECT COUNT(*) FROM events WHERE kind='wake.unknown'"), 1)
+
+        # No automatic retry: the row is no longer pending, so admission is
+        # refused before any second Command or Prompt reservation can exist.
+        with self.assertRaisesRegex(Exception, "only pending Wakes"):
+            wake.admit_pending_wake(
+                self.conn, self.project_id, item.id, self.lease, clock=self.clock)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM commands"), 1)
+        self.assertEqual(
+            self.count("SELECT COUNT(*) FROM events WHERE kind='wake.sending'"), 1)
+
+        # CAS/idempotency: a repeated recovery cannot write a second UNKNOWN
+        # record or emit another recovery event for an already-settled row.
+        self.assertEqual(
+            wake.recover_interrupted_submissions(
+                self.conn, self.project_id, self.lease, clock=self.clock),
+            (),
+        )
+        self.assertEqual(
+            self.count("SELECT COUNT(*) FROM events WHERE kind='wake.unknown'"), 1)
+        self.assertEqual(self.count("SELECT COUNT(*) FROM commands"), 1)
+
+        # The transport result slot is closed; only explicit reconciliation
+        # may settle UNKNOWN, and it never creates a replacement Command.
+        with self.assertRaisesRegex(Exception, "only a sending Wake"):
+            wake.record_submission_result(
+                self.conn, self.project_id, item.id, self.lease,
+                outcome="submitted", receipt_json='{"accepted":true}',
+                clock=self.clock)
+        settled = wake.reconcile_wake_delivery(
+            self.conn, self.project_id, item.id, self.lease, delivered=True,
+            actor="operator", note="Herdr pane history shows the prompt",
+            evidence_json='{"observed_prompt":true}', clock=self.clock)
+        self.assertEqual(settled.state, "submitted")
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT state FROM commands WHERE id=?", (command_id,)
+            ).fetchone()[0],
+            "confirmed",
+        )
+        self.assertEqual(self.count("SELECT COUNT(*) FROM commands"), 1)
+        self.assertEqual(
+            self.count("SELECT COUNT(*) FROM events WHERE kind='wake.sending'"), 1)
+        with self.assertRaisesRegex(Exception, "only an UNKNOWN Wake"):
+            wake.reconcile_wake_delivery(
+                self.conn, self.project_id, item.id, self.lease, delivered=False,
+                actor="operator", note="second inspection",
+                evidence_json='{"observed_prompt":false}', clock=self.clock)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,51 @@ class HerdrError(RuntimeError):
 
 Runner = Callable[[Sequence[str], float, tuple[int, ...]], tuple[str, str, int]]
 
+# A failed command is still diagnosable without replaying its raw output. The
+# excerpt is redacted first and only then hard-clipped, so truncation can never
+# slice a credential down to a shorter prefix that escapes redaction.
+_FAILURE_EXCERPT_BYTES = 200
+_REDACTED = "[REDACTED]"
+
+# Authorization schemes are handled before generic key/value scrubbing so that
+# ``Authorization: Bearer <token>`` never leaves the token behind uncovered.
+_BEARER_RE = re.compile(r"(?i)\b(bearer)(\s+)([^\s,;\"']+)")
+_URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@")
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|"
+    r"access[_-]?key|client[_-]?secret|authorization|auth)"
+    r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
+
+
+def _redact_secrets(text: str) -> str:
+    """Remove common credential shapes from free-form command output."""
+    text = _BEARER_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{_REDACTED}", text)
+    text = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}@", text)
+    return _SECRET_ASSIGNMENT_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{_REDACTED}", text
+    )
+
+
+def _bounded_excerpt(text: str, limit: int = _FAILURE_EXCERPT_BYTES) -> str:
+    """Return a single-line, UTF-8-safe excerpt of at most ``limit`` bytes."""
+    text = " ".join(text.split())
+    if len(text.encode("utf-8")) <= limit:
+        return text
+    raw = text.encode("utf-8")[: max(limit - 3, 0)]
+    return raw.decode("utf-8", "ignore").rstrip() + "..."
+
+
+def _command_failure_message(returncode: int, stderr: str, stdout: str) -> str:
+    """Build ``exit <code>; <stream>: <bounded redacted excerpt>``."""
+    if stderr.strip():
+        stream, text = "stderr", stderr
+    elif stdout.strip():
+        stream, text = "stdout", stdout
+    else:
+        return f"exit {returncode}; no output"
+    return f"exit {returncode}; {stream}: {_bounded_excerpt(_redact_secrets(text))}"
+
 
 def subprocess_runner(argv: Sequence[str], timeout: float, accepted: tuple[int, ...]) -> tuple[str, str, int]:
     try:
@@ -31,13 +76,23 @@ def subprocess_runner(argv: Sequence[str], timeout: float, accepted: tuple[int, 
         raise HerdrError("executable_missing", f"executable was not found: {argv[0]}", argv=argv) from exc
     except subprocess.TimeoutExpired as exc:
         raise HerdrError("timeout", f"command timed out after {timeout:g}s: {' '.join(argv[:3])}", argv=argv) from exc
+    if result.returncode not in accepted:
+        # A failing command must not raise a secondary Unicode error: decode
+        # leniently so the caller still gets a stable ``command_failed`` code
+        # whose bounded, redacted summary remains human-readable.
+        err = (result.stderr or b"").decode("utf-8", "replace")
+        out = (result.stdout or b"").decode("utf-8", "replace")
+        raise HerdrError(
+            "command_failed",
+            _command_failure_message(result.returncode, err, out),
+            argv=argv,
+            returncode=result.returncode,
+        )
     try:
         out = (result.stdout or b"").decode("utf-8")
         err = (result.stderr or b"").decode("utf-8")
     except UnicodeDecodeError as exc:
         raise HerdrError("invalid_utf8", f"Herdr output was not valid UTF-8: {exc}", argv=argv) from exc
-    if result.returncode not in accepted:
-        raise HerdrError("command_failed", err.strip() or out.strip() or f"exit status {result.returncode}", argv=argv, returncode=result.returncode)
     return out, err, result.returncode
 
 
