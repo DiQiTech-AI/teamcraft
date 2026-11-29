@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -232,6 +233,11 @@ def _record(
     reason_code="selected_local_first",
     effective_risk="normal",
     error=None,
+    locality="local",
+    provenance="local_endpoint",
+    snapshot_source="m506_pilot",
+    cloud_cost_usd=None,
+    generation_seconds=None,
 ):
     return {
         "arm": arm,
@@ -241,12 +247,17 @@ def _record(
         "executed": executed,
         "success": success,
         "model": model,
+        "provenance": provenance,
+        "locality": locality,
+        "snapshot_source": snapshot_source,
         "model_seconds": model_seconds,
+        "generation_seconds": generation_seconds,
         "verifier_seconds": verifier_seconds,
         "total_seconds": None,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "reasoning_tokens": reasoning_tokens,
+        "cloud_cost_usd": cloud_cost_usd,
         "finish_reason": finish_reason,
         "usage_timings": usage_timings,
         "reason_code": reason_code,
@@ -1428,6 +1439,585 @@ class CliTests(unittest.TestCase):
             first["prompts_sha256"], second["prompts_sha256"]
         )
         self.assertEqual(first["tasks_sha256"], second["tasks_sha256"])
+
+
+def _cloud_candidate(now=NOW, *, assurance=MOD.CLOUD_ASSURANCE, model=MOD.CLOUD_MODEL):
+    harness, provider = MOD.build_cloud_snapshots(model, now)
+    return MOD.router.RouteCandidate(
+        harness, provider, model, "cloud", assurance, MOD.CLOUD_COST_RANK
+    )
+
+
+def _risk_task(task_id, risk, tags=()):
+    return MOD.Task(
+        id=task_id,
+        title=task_id,
+        prompt="Solve " + task_id,
+        verifier_python="print('ok')",
+        risk=risk,
+        tags=tuple(tags),
+    )
+
+
+def _jsonl(*events):
+    return "\n".join(json.dumps(event) for event in events) + "\n"
+
+
+def _text_event(text):
+    return {"type": "text", "part": {"type": "text", "text": text}}
+
+
+def _finish_event(*, cost=0.0, prompt=1, completion=1, reasoning=0, reason="stop"):
+    return {
+        "type": "step_finish",
+        "part": {
+            "type": "step-finish",
+            "reason": reason,
+            "cost": cost,
+            "tokens": {
+                "input": prompt,
+                "output": completion,
+                "reasoning": reasoning,
+            },
+        },
+    }
+
+
+class CloudJsonlParsingTests(unittest.TestCase):
+    def _completed(self, stdout="", *, returncode=0, stderr=""):
+        return subprocess.CompletedProcess(
+            ["opencode"], returncode, stdout, stderr
+        )
+
+    def test_multiple_text_parts_are_concatenated_with_last_step_finish(self):
+        stdout = _jsonl(
+            _text_event("Hello "),
+            _finish_event(cost=0.1, prompt=5, completion=2, reasoning=1),
+            _text_event("world"),
+            _finish_event(cost=0.25, prompt=9, completion=4, reasoning=3),
+        )
+        transcript = MOD.parse_cloud_jsonl(stdout)
+        self.assertEqual(transcript.text, "Hello world")
+        self.assertEqual(transcript.prompt_tokens, 9)
+        self.assertEqual(transcript.completion_tokens, 4)
+        self.assertEqual(transcript.reasoning_tokens, 3)
+        self.assertEqual(transcript.cost_usd, 0.25)
+        self.assertEqual(transcript.finish_reason, "stop")
+        self.assertEqual(transcript.step_finish_count, 2)
+
+    def test_non_jsonl_output_is_rejected(self):
+        with self.assertRaises(MOD.ModelResponseError) as caught:
+            MOD.parse_cloud_jsonl("this is not json\n")
+        self.assertIn("cloud_output_not_jsonl", str(caught.exception))
+
+    def test_run_cloud_command_has_no_auto_and_runs_in_empty_cwd(self):
+        task = _probe_task("print('solve me')")
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = list(argv)
+            seen["cwd"] = kwargs["cwd"]
+            seen["timeout"] = kwargs["timeout"]
+            self.assertTrue(Path(kwargs["cwd"]).is_dir())
+            self.assertEqual(list(Path(kwargs["cwd"]).iterdir()), [])
+            return self._completed(
+                _jsonl(
+                    _text_event("```python\nX = 1\n```"),
+                    _finish_event(cost=0.0007, prompt=4791, completion=2),
+                )
+            )
+
+        with mock.patch.object(MOD.subprocess, "run", side_effect=fake_run):
+            outcome = MOD.run_cloud(
+                task,
+                model="deepseek/deepseek-flash",
+                timeout=12.5,
+                binary="/usr/local/bin/opencode",
+            )
+
+        self.assertTrue(outcome.succeeded, outcome.error)
+        self.assertEqual(outcome.text, "```python\nX = 1\n```")
+        self.assertEqual(outcome.prompt_tokens, 4791)
+        self.assertEqual(outcome.completion_tokens, 2)
+        self.assertEqual(outcome.cost_usd, 0.0007)
+        self.assertEqual(seen["argv"][0], "/usr/local/bin/opencode")
+        self.assertEqual(seen["argv"][1:6], [
+            "run", "--model", "deepseek/deepseek-flash", "--format", "json"
+        ])
+        self.assertEqual(seen["argv"][-1], task.prompt)
+        self.assertNotIn("--auto", seen["argv"])
+        self.assertEqual(seen["timeout"], 12.5)
+        self.assertFalse(Path(seen["cwd"]).exists())
+
+    def test_run_cloud_empty_text_is_cloud_empty_output(self):
+        task = _probe_task("p")
+        stdout = _jsonl(_finish_event(cost=0.001, prompt=2, completion=0))
+        with mock.patch.object(
+            MOD.subprocess,
+            "run",
+            return_value=self._completed(stdout),
+        ):
+            outcome = MOD.run_cloud(task, model=MOD.CLOUD_MODEL, binary="opencode")
+        self.assertEqual(outcome.error, "cloud_empty_output")
+        self.assertFalse(outcome.succeeded)
+        self.assertEqual(outcome.cost_usd, 0.001)
+
+    def test_run_cloud_missing_step_finish_is_explicit(self):
+        task = _probe_task("p")
+        stdout = _jsonl(_text_event("answer"))
+        with mock.patch.object(
+            MOD.subprocess,
+            "run",
+            return_value=self._completed(stdout),
+        ):
+            outcome = MOD.run_cloud(task, model=MOD.CLOUD_MODEL, binary="opencode")
+        self.assertEqual(outcome.error, "cloud_no_step_finish")
+        self.assertEqual(outcome.text, "answer")
+
+    def test_run_cloud_nonzero_exit_is_explicit(self):
+        task = _probe_task("p")
+        with mock.patch.object(
+            MOD.subprocess,
+            "run",
+            return_value=self._completed("", returncode=2, stderr="boom"),
+        ):
+            outcome = MOD.run_cloud(task, model=MOD.CLOUD_MODEL, binary="opencode")
+        self.assertEqual(outcome.returncode, 2)
+        self.assertTrue(outcome.error.startswith("cloud_exit_2"))
+        self.assertIn("boom", outcome.error)
+
+    def test_run_cloud_timeout_is_explicit(self):
+        task = _probe_task("p")
+        with mock.patch.object(
+            MOD.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(["opencode"], 3),
+        ):
+            outcome = MOD.run_cloud(
+                task, model=MOD.CLOUD_MODEL, timeout=3, binary="opencode"
+            )
+        self.assertTrue(outcome.error.startswith("cloud_timeout"))
+        self.assertFalse(outcome.succeeded)
+
+    def test_resolve_opencode_bin_prefers_env_then_path(self):
+        with mock.patch.dict(os.environ, {MOD.OPENCODE_BIN_ENV: "/x/opencode"}):
+            self.assertEqual(MOD.resolve_opencode_bin(), "/x/opencode")
+            self.assertEqual(
+                MOD.resolve_opencode_bin("/explicit/opencode"),
+                "/explicit/opencode",
+            )
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(MOD.OPENCODE_BIN_ENV, None)
+            with mock.patch.object(
+                MOD.shutil, "which", return_value="/usr/bin/opencode"
+            ):
+                self.assertEqual(MOD.resolve_opencode_bin(), "/usr/bin/opencode")
+            with mock.patch.object(MOD.shutil, "which", return_value=None):
+                with self.assertRaises(MOD.InfrastructureError):
+                    MOD.resolve_opencode_bin()
+
+
+class CloudArmSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.candidates = MOD.build_candidates(NOW)
+
+    def test_cloud_arm_sends_every_risk_to_the_cloud_model(self):
+        for risk, tags in (
+            ("normal", ("algorithms",)),
+            ("high", ("credential", "key")),
+        ):
+            with self.subTest(risk=risk):
+                selection = MOD.route_arm(
+                    "cloud",
+                    _risk_task("cloud", risk, tags),
+                    candidates=self.candidates,
+                    now=NOW,
+                    cloud_model="vendor/model-x",
+                    cloud_candidates=(
+                        _cloud_candidate(model="vendor/model-x"),
+                    ),
+                )
+                self.assertFalse(selection.refused)
+                self.assertEqual(selection.model, "vendor/model-x")
+                self.assertEqual(selection.locality, "cloud")
+                self.assertEqual(selection.provenance, "opencode_provider")
+                self.assertEqual(selection.snapshot_source, "pilot_catalog")
+
+    def test_hybrid_normal_uses_local_4bit(self):
+        selection = MOD.route_arm(
+            "hybrid",
+            _risk_task("normal", "normal", ("algorithms",)),
+            candidates=self.candidates,
+            now=NOW,
+        )
+        self.assertFalse(selection.refused)
+        self.assertEqual(selection.model, MOD.CHEAP_MODEL)
+        self.assertEqual(selection.locality, "local")
+        self.assertEqual(selection.provenance, "local_endpoint")
+        self.assertEqual(selection.reason_code, "selected_local_first")
+
+    def test_hybrid_high_uses_cloud(self):
+        selection = MOD.route_arm(
+            "hybrid",
+            _risk_task("high", "high", ("credential", "key")),
+            candidates=self.candidates,
+            now=NOW,
+        )
+        self.assertFalse(selection.refused)
+        self.assertEqual(selection.model, MOD.CLOUD_MODEL)
+        self.assertEqual(selection.locality, "cloud")
+        self.assertEqual(selection.provenance, "opencode_provider")
+        self.assertEqual(selection.snapshot_source, "pilot_catalog")
+        self.assertEqual(selection.reason_code, "selected_high_risk_assurance")
+
+    def test_hybrid_router_refusal_is_recorded_without_fallback(self):
+        weak_local = MOD.build_candidates(NOW, weak_assurance=0, strong_assurance=1)
+        weak_cloud = _cloud_candidate(assurance=0)
+        task = _risk_task("high", "high", ("credential",))
+        selection = MOD.route_arm(
+            "hybrid",
+            task,
+            candidates=weak_local,
+            now=NOW,
+            cloud_candidates=(weak_cloud,),
+        )
+        self.assertTrue(selection.refused)
+        self.assertIsNone(selection.model)
+        self.assertEqual(
+            selection.reason_code, "high_risk_assurance_unsatisfied"
+        )
+        record = MOD.selection_result("hybrid", task, selection)
+        self.assertFalse(record["executed"])
+        self.assertEqual(record["error"], "router_refused")
+
+    def test_hybrid_high_never_falls_back_to_a_local_model(self):
+        strong_local = MOD.build_candidates(
+            NOW, weak_assurance=3, strong_assurance=3
+        )
+        weak_cloud = _cloud_candidate(assurance=0)
+        selection = MOD.route_arm(
+            "hybrid",
+            _risk_task("high", "high", ("credential",)),
+            candidates=strong_local,
+            now=NOW,
+            cloud_candidates=(weak_cloud,),
+        )
+        self.assertTrue(selection.refused)
+        self.assertIsNone(selection.model)
+        self.assertEqual(selection.reason_code, "high_risk_requires_cloud")
+
+
+class CloudRunPilotTests(unittest.TestCase):
+    def _local_chat(self, model, messages, *, max_tokens, timeout_seconds,
+                    base_url=MOD.ENDPOINT):
+        if messages[0]["content"] == "Reply with OK.":
+            return {
+                "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+            }, 0.1
+        return {
+            "choices": [
+                {
+                    "message": {"content": _fenced("X = 1")},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 11,
+                "completion_tokens": 7,
+                "completion_tokens_details": {"reasoning_tokens": 2},
+                "generation_duration": 0.5,
+            },
+        }, 0.6
+
+    def _cloud_ok(self):
+        return MOD.CloudRun(
+            text=_fenced("X = 1"),
+            seconds=1.25,
+            prompt_tokens=120,
+            completion_tokens=30,
+            reasoning_tokens=7,
+            cost_usd=0.00042,
+            finish_reason="stop",
+            returncode=0,
+            step_finish_count=1,
+        )
+
+    def test_cloud_arm_uses_cloud_runner_and_records_cost(self):
+        task = _probe_task("print('ok')")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            MOD, "call_chat", side_effect=AssertionError("local call in cloud arm")
+        ), mock.patch.object(
+            MOD, "run_cloud", return_value=self._cloud_ok()
+        ) as run_cloud, mock.patch.object(
+            MOD,
+            "run_verifier",
+            return_value=MOD.VerifierOutcome(True, None, 0.01, 0, True),
+        ):
+            document = MOD.run_pilot(
+                [task],
+                output_dir=tmp,
+                arms=("cloud",),
+                cloud_model=MOD.CLOUD_MODEL,
+            )
+            content_exists = (
+                Path(tmp) / "contents" / "cloud" / (task.id + ".txt")
+            ).is_file()
+
+        self.assertEqual(document["warmups"], [])
+        self.assertEqual(run_cloud.call_count, 1)
+        self.assertEqual(run_cloud.call_args.kwargs["model"], MOD.CLOUD_MODEL)
+        row = document["results"][0]
+        self.assertTrue(row["success"])
+        self.assertEqual(row["model"], MOD.CLOUD_MODEL)
+        self.assertEqual(row["provenance"], "opencode_provider")
+        self.assertEqual(row["locality"], "cloud")
+        self.assertEqual(row["snapshot_source"], "pilot_catalog")
+        self.assertEqual(row["prompt_tokens"], 120)
+        self.assertEqual(row["completion_tokens"], 30)
+        self.assertEqual(row["reasoning_tokens"], 7)
+        self.assertEqual(row["cloud_cost_usd"], 0.00042)
+        self.assertIsNone(row["generation_seconds"])
+        self.assertEqual(row["model_seconds"], 1.25)
+        self.assertEqual(row["wall_seconds"], 1.25)
+        self.assertFalse(row["content_empty"])
+        self.assertTrue(content_exists)
+
+        summary = document["summary"]["cloud"]
+        self.assertEqual(summary["local_calls"], 0)
+        self.assertEqual(summary["cloud_calls"], 1)
+        self.assertEqual(summary["cloud_cost_usd"], 0.00042)
+        self.assertEqual(document["totals"]["cloud_calls"], 1)
+        self.assertEqual(document["totals"]["cloud_cost_usd"], 0.00042)
+        self.assertFalse(document["cloud"]["teamcraft_cloud_transport"])
+        self.assertEqual(
+            document["cloud"]["snapshot_source"], "pilot_catalog"
+        )
+        self.assertFalse(document["cloud"]["budget_enforced_by_teamcraft"])
+        self.assertFalse(document["cloud"]["temperature_enforced"])
+        self.assertFalse(document["cloud"]["model_version_pinned"])
+
+        joined = "\n".join(document["limits"])
+        self.assertNotIn("No cloud arm", joined)
+        self.assertIn("NOT the TeamCraft cloud transport", joined)
+        self.assertIn("does not enforce the cloud budget", joined)
+        self.assertIn("version is not pinned", joined)
+        self.assertIn("temperature is not enforced", joined)
+        self.assertIn("NOT directly comparable to the §12.56", joined)
+        rendered = MOD.render_summary(document)
+        self.assertIn("Cloud provider (not TeamCraft transport)", rendered)
+        self.assertIn("cloud_cost_usd=0.000420", rendered)
+
+    def test_hybrid_mixes_local_4bit_and_cloud_per_task(self):
+        normal = _risk_task("normal_task", "normal", ("algorithms",))
+        high = _risk_task("high_task", "high", ("credential", "key"))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            MOD, "call_chat", side_effect=self._local_chat
+        ) as local, mock.patch.object(
+            MOD, "run_cloud", return_value=self._cloud_ok()
+        ) as cloud, mock.patch.object(
+            MOD,
+            "run_verifier",
+            return_value=MOD.VerifierOutcome(True, None, 0.01, 0, True),
+        ):
+            document = MOD.run_pilot(
+                [normal, high], output_dir=tmp, arms=("hybrid",)
+            )
+
+        self.assertEqual(len(document["warmups"]), 1)
+        self.assertEqual(document["warmups"][0]["model"], MOD.CHEAP_MODEL)
+        by_task = {row["task_id"]: row for row in document["results"]}
+        self.assertEqual(by_task["normal_task"]["model"], MOD.CHEAP_MODEL)
+        self.assertEqual(by_task["normal_task"]["provenance"], "local_endpoint")
+        self.assertIsNone(by_task["normal_task"]["cloud_cost_usd"])
+        self.assertEqual(by_task["high_task"]["model"], MOD.CLOUD_MODEL)
+        self.assertEqual(by_task["high_task"]["provenance"], "opencode_provider")
+        self.assertEqual(by_task["high_task"]["cloud_cost_usd"], 0.00042)
+        self.assertEqual(cloud.call_count, 1)
+        self.assertEqual(cloud.call_args.kwargs["model"], MOD.CLOUD_MODEL)
+        # One warmup + one normal task call; the high task never hits local.
+        self.assertEqual(local.call_count, 2)
+
+        summary = document["summary"]["hybrid"]
+        self.assertEqual(summary["local_calls"], 1)
+        self.assertEqual(summary["cloud_calls"], 1)
+        self.assertEqual(summary["cloud_cost_usd"], 0.00042)
+
+    def test_cloud_error_is_recorded_as_a_failed_run(self):
+        task = _probe_task("print('ok')")
+        failed = MOD.CloudRun(
+            text="", seconds=0.4, returncode=2, error="cloud_exit_2: boom"
+        )
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            MOD, "run_cloud", return_value=failed
+        ), mock.patch.object(
+            MOD, "call_chat", side_effect=AssertionError("no local call")
+        ):
+            document = MOD.run_pilot([task], output_dir=tmp, arms=("cloud",))
+
+        row = document["results"][0]
+        self.assertTrue(row["executed"])
+        self.assertFalse(row["success"])
+        self.assertEqual(row["error"], "cloud_exit_2: boom")
+        self.assertEqual(document["summary"]["cloud"]["failed"], 1)
+        self.assertEqual(document["summary"]["cloud"]["cloud_calls"], 1)
+
+
+class CloudAggregationTests(unittest.TestCase):
+    def test_local_and_cloud_call_counts_and_cost_are_aggregated(self):
+        results = [
+            _record(
+                "hybrid",
+                "a",
+                model=MOD.CHEAP_MODEL,
+                locality="local",
+                provenance="local_endpoint",
+            ),
+            _record(
+                "hybrid",
+                "b",
+                model=MOD.CLOUD_MODEL,
+                locality="cloud",
+                provenance="opencode_provider",
+                snapshot_source="pilot_catalog",
+                cloud_cost_usd=0.001,
+            ),
+            _record(
+                "hybrid",
+                "c",
+                model=MOD.CLOUD_MODEL,
+                locality="cloud",
+                provenance="opencode_provider",
+                snapshot_source="pilot_catalog",
+                cloud_cost_usd=0.0025,
+            ),
+        ]
+        summary = MOD.aggregate(results, arms=("hybrid",))["hybrid"]
+        self.assertEqual(summary["local_calls"], 1)
+        self.assertEqual(summary["cloud_calls"], 2)
+        self.assertEqual(summary["cloud_cost_usd"], 0.0035)
+        self.assertEqual(summary["cloud_cost_known"], 2)
+        self.assertEqual(summary["cloud_cost_missing"], 0)
+
+        totals = MOD.aggregate_totals(results)
+        self.assertEqual(totals["local_calls"], 1)
+        self.assertEqual(totals["cloud_calls"], 2)
+        self.assertEqual(totals["cloud_cost_usd"], 0.0035)
+
+    def test_missing_cloud_cost_is_not_reported_as_zero(self):
+        results = [
+            _record(
+                "cloud",
+                "a",
+                model=MOD.CLOUD_MODEL,
+                locality="cloud",
+                provenance="opencode_provider",
+                cloud_cost_usd=None,
+            )
+        ]
+        summary = MOD.aggregate(results, arms=("cloud",))["cloud"]
+        self.assertEqual(summary["cloud_calls"], 1)
+        self.assertIsNone(summary["cloud_cost_usd"])
+        self.assertEqual(summary["cloud_cost_missing"], 1)
+        totals = MOD.aggregate_totals(results)
+        self.assertIsNone(totals["cloud_cost_usd"])
+        self.assertEqual(totals["cloud_cost_missing"], 1)
+
+
+class CloudDryRunAndCliTests(unittest.TestCase):
+    def test_dry_run_with_cloud_and_hybrid_is_deterministic(self):
+        with mock.patch.object(
+            MOD, "call_chat", side_effect=AssertionError("network call in dry-run")
+        ), mock.patch.object(
+            MOD, "run_cloud", side_effect=AssertionError("cloud call in dry-run")
+        ):
+            code1, out1, err1 = _capture_main(
+                [
+                    "--dry-run",
+                    "--arms",
+                    "cloud,hybrid",
+                    "--cloud-model",
+                    "deepseek/deepseek-flash",
+                ]
+            )
+            code2, out2, err2 = _capture_main(
+                [
+                    "--dry-run",
+                    "--arms",
+                    "cloud,hybrid",
+                    "--cloud-model",
+                    "deepseek/deepseek-flash",
+                ]
+            )
+        self.assertEqual((code1, code2), (0, 0))
+        self.assertEqual(out1, out2)
+        self.assertEqual((err1, err2), ("", ""))
+
+        payload = json.loads(out1)
+        self.assertEqual(payload["arm_order"], ["cloud", "hybrid"])
+        self.assertEqual(set(payload["matrix"]), {"cloud", "hybrid"})
+        self.assertTrue(payload["cloud"]["enabled"])
+        self.assertEqual(
+            payload["cloud"]["snapshot_source"], "pilot_catalog"
+        )
+        self.assertFalse(payload["cloud"]["snapshot_is_probe"])
+        self.assertFalse(payload["cloud"]["teamcraft_cloud_transport"])
+        self.assertFalse(payload["cloud"]["budget_enforced_by_teamcraft"])
+        self.assertFalse(payload["cloud"]["temperature_enforced"])
+        self.assertFalse(payload["cloud"]["model_version_pinned"])
+
+        for entry in payload["matrix"]["cloud"]:
+            self.assertEqual(entry["model"], "deepseek/deepseek-flash")
+            self.assertEqual(entry["locality"], "cloud")
+            self.assertEqual(entry["provenance"], "opencode_provider")
+
+        hybrid = {entry["task_id"]: entry for entry in payload["matrix"]["hybrid"]}
+        for entry in hybrid.values():
+            if entry["effective_risk"] == "high":
+                self.assertEqual(entry["model"], "deepseek/deepseek-flash")
+                self.assertEqual(entry["locality"], "cloud")
+            else:
+                self.assertEqual(entry["model"], MOD.CHEAP_MODEL)
+                self.assertEqual(entry["locality"], "local")
+
+    def test_cli_run_passes_arms_and_cloud_model_through(self):
+        document = {
+            "summary": {
+                arm: {
+                    "succeeded": 1,
+                    "executed": 1,
+                    "wall_model_seconds": 1.0,
+                    "generation_seconds": None,
+                    "cloud_calls": 1 if arm == "cloud" else 0,
+                    "cloud_cost_usd": 0.001 if arm == "cloud" else None,
+                    "truncated": 0,
+                }
+                for arm in ("cloud", "hybrid")
+            },
+            "results": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            MOD, "run_pilot", return_value=document
+        ) as run:
+            code, _, err = _capture_main(
+                [
+                    "--run",
+                    "--output",
+                    tmp,
+                    "--arms",
+                    "cloud,hybrid",
+                    "--cloud-model",
+                    "vendor/model-z",
+                ]
+            )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(run.call_args.kwargs["arms"], ("cloud", "hybrid"))
+        self.assertEqual(run.call_args.kwargs["cloud_model"], "vendor/model-z")
+
+    def test_unknown_arm_is_a_cli_error(self):
+        with self.assertRaises(SystemExit) as caught:
+            _capture_main(["--dry-run", "--arms", "single,bogus"])
+        self.assertNotEqual(caught.exception.code, 0)
 
 
 if __name__ == "__main__":

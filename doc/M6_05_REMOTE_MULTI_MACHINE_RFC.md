@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | **REVIEWED DRAFT — proposal only; decision: no change (see §12); requires second-party security review before any implementation.** |
+| Status | **REVIEWED DRAFT — proposal only; decision: no change (see §12); requires second-party security review before any implementation.** A 2026-11-29 model-assisted adversarial review is recorded in §6A; it is not a second-party review and GAP-7 stays OPEN. |
 | Roadmap item | M0 review §9.6 M6-05 远程/多机独立 RFC (依赖 M4-06、M5-06 退出验收与实际运行数据) |
 | Drafted from | `main` @ `85845de` (2026-11-29) |
-| Review log | 2026-11-29 review against §12.45–§12.57 (cites §12.45/§12.47/§12.48/§12.51–§12.57; was labelled "§12.53–§12.57") — original draft 2026-11-22 @ `fca82c8`; `85845de` authored 2026-11-28, reviewed at 2026-11-29 |
+| Review log | 2026-11-29 review against §12.45–§12.57 (cites §12.45/§12.47/§12.48/§12.51–§12.57; was labelled "§12.53–§12.57") — original draft 2026-11-22 @ `fca82c8`; `85845de` authored 2026-11-28, reviewed at 2026-11-29; 2026-11-29 model-assisted adversarial review (§6A) — GAP-7 remains OPEN |
 | Deliverable type | RFC per roadmap: "基于实际瓶颈评估 SSH/VPN、授权、TLS、Worker 身份、文件/DB 一致性；不直接实现" — threat model, protocol options, failure scenarios, migration, and an explicit "no change" option. |
 | Hard non-goals of this document | No implementation, no network actions, no public listener (not even behind a flag), no changes to any existing module, no dependency additions. This document changes nothing except adding itself. |
 
@@ -111,7 +111,7 @@ edited into it.
 | GAP-4 — M5-03 deferred validations | 12.27: "两项验证延期" | Budget/escalation semantics unverified in real cloud spend | **PARTIAL** — upstream acceptance is RESOLVED (escalation chain §12.53, real Herdr delivery §12.54), but real cloud forward dispatch is still PENDING (§12.52, re-affirmed §12.56) |
 | GAP-5 — Claude / M6-06 cross-harness E2E | §9.6 M6-06 still open; local Claude not installed | Worker-harness matrix is incomplete before even considering remote hosts | **RESOLVED** — M6-06 closed path B (§12.45); M6-07 Claude real local leg PASS (§12.47) and M6-07 closed (§12.48). Both are single-machine |
 | GAP-6 — no operational hours with M4-06 cleanup + real parallel load | M4-06 exit gate text exists; long-run data absent | Failure-mode probabilities for remote are guesses, flagged as such | **OPEN** — no long-run operational dataset was added across the reviewed sections (§12.45–§12.57 scope) |
-| GAP-7 — no threat-model review by a second party | none exists | This RFC's threat model (§6) is first-pass only and requires review | **OPEN** — still no second-party security review of §6 |
+| GAP-7 — no threat-model review by a second party | none exists | This RFC's threat model (§6) is first-pass only and requires review | **OPEN** — still no second-party security review of §6. The 2026-11-29 model-assisted adversarial pass (§6A) adds 17 findings but is explicitly *not* a second-party review and does not change this status |
 
 **Rule adopted:** every decision in §10 names the gaps it is blocked on. No gap may
 be closed by assumption; each needs the listed artifact.
@@ -293,6 +293,9 @@ upstream gap does not make a remote option cheaper or more necessary; see §9.
 
 ## 6. Threat model (first-pass — requires second-party review, GAP-7)
 
+> §6A below records a 2026-11-29 **model-assisted** adversarial pass over §4–§8. It is
+> not a second-party review, does not close GAP-7, and does not replace this table.
+
 | # | Threat | Surface | Mitigation (design-level) | Status |
 |---|---|---|---|---|
 | T1 | Compromised worker host fabricates "done" | report channel | Done is never self-reported: verifier commands re-run on CEO host against returned commit; Diff Gate unchanged | pattern exists (M2-06/M4-03) |
@@ -304,6 +307,101 @@ upstream gap does not make a remote option cheaper or more necessary; see §9.
 | T7 | Toolchain drift on remote host changes verification meaning | environment | Capability snapshots with probe timestamps at dispatch (M5-01); verification executes inside the same enrolled image or re-runs locally | needs evidence, D4 |
 | T8 | Scope creep (mesh ambitions) | governance | This RFC splits B/C; C additionally gated on B's operational data | governance |
 | T9 | DNS/routing spoofing (C) | overlay | Overlay-native identity (cert/key), not DNS trust | design only |
+
+T1–T9 above are the drafting model's first pass and are **not replaced** by §6A;
+§6A extends them without deleting any row.
+
+### 6A Independent model-assisted adversarial review (2026-11-29)
+
+**Reviewer and standing.** Reviewer = `deepseek-flash` (DeepSeek; a **different vendor**
+from the model that drafted and revised this RFC), run through **OpenCode** in a
+separate session with only this document as input. This is a **model-assisted adversarial
+review — NOT a human second-party security review**. It is recorded to reduce first-pass
+blind spots, not to discharge any gate: **`GAP-7 remains OPEN`**, and reopening item 2
+(§12) is still unmet.
+
+**Method.** Chapter-by-chapter red team of §4 (options), §5 (identity and trust
+boundaries), §6 (threat model), §7 (data authority) and §8 (failure, recovery,
+migration), with §9–§10 read only to check that the conditions and triggers actually
+cover what the earlier chapters claim. Per chapter: enumerate attacker capabilities and
+preconditions, locate the claimed mitigation, then test whether the text names an
+**enforcement point** or only an intention. *Sufficient* = an enforcement point is named;
+*Partial* = the mechanism is named but not the point where it is applied; *Missing* = the
+text is silent.
+
+**Limits.** Document-only: no code inspection, no running system, no network action, no
+exploitation attempt, no access to artifacts beyond this file. Severities are
+**conditional on Option B or C being built as written**; under the chosen Option A they
+are latent. Findings deliberately overlap: one root cause (the RFC states remote trust
+constraints as policy while the remote side is, by definition, the party that must obey
+them) produces several distinct failure modes.
+
+**Findings (17).**
+
+| ID | Category | Attacker capability & precondition | RFC sections | Existing mitigation | Recommended disposition | Severity |
+|---|---|---|---|---|---|---|
+| F01 | Identity / credential | Same-user malware, a backup, a diagnostics bundle or a stolen laptop gives read access to the CEO host's private key file or live `ssh-agent` socket. No worker-host compromise needed. | §4 Option B, §5 Secrets/Revocation, §6 T3, §10 D2 | **Partial** — keys are kept out of the DB and out of bundles (M5-01 principle), but there is no per-host key isolation, no forced-command restriction and no ban on agent forwarding. | **Text revision** (adopted): §11 bans agent forwarding, shared broker keys and any dispatch key that can write protected bases or tags; D2 requires a per-host forced-command key. Refuse B until D2 evidence exists. | High |
+| F02 | Authorization / ref scope | A compromised worker host holding repo push credentials pushes to a base branch, a tag or an unrelated branch. | §4 B, §7 rule 2, §11 | **Partial** — "push only the task's own branch" is stated as policy; nothing on the remote makes it true, and a key that can push one branch usually can push others. | **Gate** (adopted): branch-scoped deploy key plus server-side protected refs recorded as D2 evidence. §11 forbids dispatch credentials that can write protected bases or tags. | High |
+| F03 | Evidence forgery / verification integrity | The worker host controls the returned commit, including the tests, fixtures, harness config and lockfiles the CEO-side verifier reads. | §5, §6 T1, §7 rule 3, §8 | **Partial** — T1 re-runs verification locally, but a commit that edits verification inputs makes the local re-run execute attacker-chosen checks. §3.3 itself warns the verifier is a correctness guard, not a security boundary. | **Text revision** (adopted): §11 requires verification inputs (tests, verifier code, config, lockfiles) to come from the pinned CEO base, never the returned branch; any diff touching them is high-risk and needs human review. D4 evidence extended. | High |
+| F04 | Evidence forgery / telemetry | The worker host fabricates logs, wall-clock numbers and usage rows that look plausible. | §6 T1, §7 rule 3 | **Partial** — "done" is not self-reported, but logs and usage are, and the RFC never separates untrusted annotation from evidence. | **Text revision** (adopted): remote logs and usage numbers are untrusted annotations; only locally re-executed verdicts and fetched repo refs count as evidence. | Medium |
+| F05 | Data consistency / git ingest | A malicious or compromised remote pushes a commit carrying `.gitmodules` with an attacker URL, raw gitlinks, hooks, or oversized objects/refs. | §4 B, §7 rules 1–2, §8 | **Missing** — "git is the only shared mutable medium" is treated as inherently safe; nothing forbids recursive submodule fetch, hook execution or object-size abuse on ingest. | **Text revision** (adopted): §11 forbids recursive submodule fetch, hook execution and unbounded object/ref size on ingested refs; recorded as a D8 drill. | High |
+| F06 | Clock / ordering | The remote host reports a manipulated completion time, or an operator replays an old completion envelope. | §4 B failure modes, §6 T2, §8 clock row, §10 D5 | **Partial** — B correctly needs no cross-host epoch for the *lease*, but attempt ordering and ingest timestamps still read wall clock and the RFC does not say so. | **Text revision** (adopted): ingest ordering uses a CEO-local monotonic sequence; remote timestamps are annotations only. D5 unchanged — still no cross-host TTL. | Medium |
+| F07 | Availability / DoS | A reachable-but-hostile `sshd`, or simply a hung host, plus N hosts x unbounded dispatch, pins the single broker process. | §4 B, §8 | **Missing** — UNKNOWN covers correctness after a drop, but there is no dispatch concurrency cap, connect/command timeout or circuit breaker; one process on one host is the whole broker. | **Gate** (adopted): bounded per-host concurrency, SSH timeouts and a breaker registered as a D8 pilot requirement. No code now. | Medium |
+| F08 | Authorization / approval confused deputy | The worker host supplies the prose, logs or diff summary a human reads at approval time, or induces an approval prompt with attacker-chosen framing. | §5 approvals bullet, §6, §9 condition 5, §12 | **Partial** — approvals stay human-local and bound to the fenced Leader, but the provenance of the *content being approved* is unspecified. | **Text revision** (adopted): §11 — approval surfaces show only locally computed commit/diff digests; remote-supplied prose can never be approval content. | High |
+| F09 | Replay / Wake | Anyone replaying a captured dispatch envelope or stale session id, or whose old brief is re-accepted at ingest. | §4 B and C, §6 T6, §8, §3.3 item 2 | **Partial** — §12.54 proved local Wake replay rejection, but the RFC applies seq/dedupe discipline explicitly only to Option C and never says a *remote dispatch* carries a locally minted nonce. | **Text revision** (adopted): §11 forbids remotely triggered Wake; every dispatch carries attempt id + task version + brief digest + leader epoch and ingest is idempotent on that tuple (D8). | High |
+| F10 | Routing / enforcement | An operator, a config preference or a convenience override routes a task the router would refuse onto a remote host. | §4, §5 router bullet, §10 D3 | **Missing** — router locality is `{local, cloud}` and has no host dimension, so there is literally no enforcement point at which "this task may not leave the CEO host" can be expressed. | **Text revision** (adopted): §11 — no host preference may override a router decision, and no high-risk-tagged task is dispatched remotely until D3 host-locality enforcement is reviewed. Router vocabulary stays unchanged. | High |
+| F11 | Audit / diagnostic leakage | Anyone who obtains a diagnostics bundle or a returned log; or a remote host echoing its environment and paths back into the bundle. | §5 Secrets, §6 T4, §7 rule 3 | **Partial** — M6-03 scrubbing exists, but §5 already admits it must be re-verified for new token shapes, and hostnames, tailnet names, key filenames and remote paths are not token-shaped. | **Gate** (adopted): scrubber test obligation extended to host identifiers and remote path shapes (D8); never include remote environment dumps in bundles. | Medium |
+| F12 | Supply chain | Whoever controls what is installed on the enrolled worker host, or the bootstrap transport used to install it. | §4 B scripted sequence, §6 T7, §10 D4 | **Missing** — "same local worker CLI" presumes an install; there is no image pinning, lockfile verification, signature or bootstrap-authenticity requirement, and T7's capability snapshot records versions only after the fact. | **Text revision** (adopted): §11 forbids pipe-to-shell bootstrap and unpinned installs; D4 evidence extended to pinned image digest + hash-locked dependencies + authenticated bootstrap. | High |
+| F13 | Identity spoofing (C only) | Holder of a cloned VM image or a leaked enrolment token joins the overlay as a new daemon. | §4 C, §6 T5/T9, §10 D7 | **Missing (design only)** — the enrolment ceremony and per-daemon identity are named, but nothing binds them to hardware or to a single-use ceremony. | **Gate** (adopted): D7 evidence extended to single-use enrolment and a cloned-identity test. Option C stays refused. | Medium |
+| F14 | Governance / scope creep | Internal pressure rather than an external actor: "we built B, so C is next". | §4 C, §6 T8, §10 D6/D7 | **Partial** — B-before-C is stated, but D6/D7 carry no numeric cost ceiling for the plane. | **No text change** beyond the existing rejection; C remains refused. | Low |
+| F15 | Confidentiality of briefs | An enrolled host reads everything it is sent; the boundary carries whole brief content. | §5 trust root, §7 rule 3 | **Partial** — briefs are digest-bound (integrity) but never stated to be confidential or secret-free. | **Text revision** (adopted): a brief digest proves integrity, not confidentiality; briefs must stay secret-free (noted in §7 rule 3). | Medium |
+| F16 | Revocation race | A host that keeps running after being fenced still completes and pushes; the fence is not a kill switch. | §5 Revocation, §6 T2, §8 | **Partial** — T2 calls the ingest-time host-id check "future work", i.e. the fence guarantee is aspirational exactly when it matters. | **Gate** (adopted): fence-to-ingest rejection must be a shipped, tested precondition of any dispatch (D8), not future work. | High |
+| F17 | Denial of wallet | A host that returns near-miss results repeatedly, forcing local re-verification and human triage. | §4, §10 D1 budget | **Missing** — no per-host attempt or cost accounting at ingest; UNKNOWN-only retry bounds cost per attempt, not per host. | **Gate** (adopted): per-host attempt/cost ledger in D8. | Low |
+
+**Severity distribution:** 9 High, 6 Medium, 2 Low. The High findings cluster on four
+root causes: (i) the CEO-side credential is the only real control and it is described as
+custody policy rather than as a restricted, per-host, forced-command credential
+(F01/F02); (ii) "the remote returns a proposal" presumes the proposal cannot edit the
+rules by which it is judged (F03/F05); (iii) the authority boundary has no host dimension
+in routing and no enforcement at ingest time (F10/F16); and (iv) the human approval step
+is the last control but its input provenance is unspecified (F08), while its sequencing
+assumptions are only proven locally (F09).
+
+**Disposition — text revisions adopted in this pass:**
+
+1. **§11** gains seven explicit "do not do" items from F01/F02/F03/F05/F08/F09/F10/F12
+   (per-host forced-command keys and no agent forwarding; no verification input from the
+   returned branch; no recursive submodule fetch or hook execution; no host-preference
+   override and no remote high-risk dispatch before D3; no remote prose as approval
+   content; no remote-triggered Wake; no unpinned install or pipe-to-shell bootstrap).
+2. **§10 D2** now requires the key to be per-host, forced-command and unable to write
+   protected bases or tags, with agent forwarding disabled (F01/F02).
+3. **§10 D4** now requires the installed toolchain to be proven from a pinned image
+   digest with hash-locked dependencies and an authenticated bootstrap (F12), in addition
+   to the pinned-image re-verification sample.
+4. **§10** gains **D8**, a single ingest-integrity gate collecting the drills that do not
+   fit D2/D4: replayed dispatch rejected, post-fence ingest rejected, verification-input
+   pinning demonstrated, scrubber coverage over host identifiers, per-host cost ledger
+   (F05/F07/F09/F11/F16/F17).
+5. **§7 rules 3–4** note that a brief digest proves integrity, not confidentiality
+   (F15), and that ingest ordering is CEO-local monotonic so remote timestamps never
+   order events (F06).
+6. **§12** records this review, states that it does **not** satisfy reopening item 2, and
+   keeps the verdict unchanged.
+
+**Disposition — registered as gates, not narrative:** F07, F11 and F17 become D8 drills
+rather than new prose (a drill either runs or it does not); F13 is written into D7;
+F14 gets no new text at all — adding a cost ceiling for an option already refused would
+imply it is closer to approval than it is. Every other finding above has an adopted text
+change in the list.
+
+**Effect on the verdict.** No finding makes Option A worse, and several make B/C more
+expensive than §4's "low-to-medium complexity" and "largest credential surface"
+claims imply: F01–F03 and F16 in particular describe controls that must be built and
+tested *before* a first dispatch, not runbook sentences. That strengthens, and does not
+change, the recommendation. **GAP-7 remains OPEN** — a model is not a second-party
+human reviewer, and nothing here may be cited as "second-party security review
+completed". The review also does not change **No change / No public listener**.
 
 ## 7. Data & DB authority rules (all options)
 
@@ -317,11 +415,14 @@ upstream gap does not make a remote option cheaper or more necessary; see §9.
 3. What may cross the boundary: digest-bound brief content, repo objects,
    bounded/sanitized logs and artifacts, capability snapshots, usage numbers
    (NULL-safe per M5-04). What never crosses: the DB, approvals, lease state,
-   router policy, secrets.
+   router policy, secrets. A brief digest proves **integrity, not
+   confidentiality** (§6A F15): brief content must stay secret-free, and remote
+   logs/usage are untrusted annotations, not evidence (§6A F04).
 4. Ingest of returned artifacts is an *event producer* on the CEO host only:
    remote bytes become events/verifications after local validation, with the same
    idempotency keys so network retry cannot double-record (M1-05/M2-04
-   discipline).
+   discipline). Ingest ordering uses a **CEO-local monotonic sequence**; remote
+   timestamps are annotations and never order events (§6A F06).
 
 ## 8. Failure, recovery, migration, rollback
 
@@ -406,12 +507,13 @@ opposite of the conservative default this project uses everywhere else.
 | ID | Decision | Required evidence before it can be taken | Measurable trigger (added 2026-11-29) |
 |---|---|---|---|
 | D1 | Approve remote at all (A vs B) | GAP-1 measured bottleneck + GAP-2 class experiment on remote capacity + second-party review (GAP-7) | A dated operational artifact showing **sustained** single-host contention — e.g. p95 dispatch→first-token wait ≥ 120 s over ≥ 20 attempts across ≥ 7 consecutive days, **or** measured CPU/GPU utilization ≥ 90% for ≥ 30% of a 14-day window — **and** a written comparison showing the remote arm ≥ the single-host baseline. Alternative admissible **funding** enabler (not a gate waiver): a written, approved cloud-worker budget (named owner, cap, expiry) may fund a bounded comparison, but it does **not** substitute for the GAP-7 second-party threat review or for any item on the four-item reopening checklist (§12) |
-| D2 | SSH key custody & rotation model | credential-store design review; revocation drill recorded (GAP-7) | A second-party-reviewed custody design accepted **and** one recorded revocation drill: fence → in-flight attempts go UNKNOWN/quarantine, zero orphaned credentials, history append-only |
+| D2 | SSH key custody & rotation model | credential-store design review; revocation drill recorded (GAP-7); the key is per-host, forced-command, cannot write protected bases or tags, and agent forwarding is disabled (§6A F01/F02) | A second-party-reviewed custody design accepted **and** one recorded revocation drill: fence → in-flight attempts go UNKNOWN/quarantine, zero orphaned credentials, history append-only |
 | D3 | Add `remote` host-locality to the router model, or keep locality = model-call-only and host-routing separate | router change requires M5-02 independent acceptance (GAP-3) first; must prove routing enforcement can't be weakened by host preferences | *was: blocked on M5-02 acceptance.* **now:** that acceptance is met (§12.51, §12.57); trigger becomes a written host-routing design review showing route enforcement cannot be weakened by host preference, plus an explicit decision that `locality` stays model-call-only |
-| D4 | May verification ever execute ON the remote host and still count for M4 gates | reproducible-environment evidence: pinned image + capability snapshot + re-verification sample comparison (new evidence class; default NO) | A pinned-image trial whose sample (≥ 20 tasks) is re-verified locally with **100%** verdict agreement and **0** unexplained drift; any single disagreement keeps the default NO |
+| D4 | May verification ever execute ON the remote host and still count for M4 gates | reproducible-environment evidence: pinned image + capability snapshot + re-verification sample comparison (new evidence class; default NO); the installed toolchain must also be proven from a pinned image digest with hash-locked dependencies and an authenticated bootstrap (§6A F12) | A pinned-image trial whose sample (≥ 20 tasks) is re-verified locally with **100%** verdict agreement and **0** unexplained drift; any single disagreement keeps the default NO |
 | D5 | Clock-sensitive leases/tokens across hosts | measured cross-host drift data; default remains "no cross-host epoch" per `leader.py` | A dated cross-host drift measurement over a stated window; any lease/token TTL margin must exceed measured drift by a reviewed factor. Absent that measurement, no cross-host epoch |
 | D6 | Progress streaming (C-lite) worth the auth burden | B ran ≥ the canary period with ops metrics favorable; GAP-1 shows streaming necessity | B canary of ≥ 30 days or ≥ 20 tasks with success ≥ single-host baseline and human interventions ≤ baseline, **and** GAP-1 telemetry showing streaming (not polling) is the limiting factor |
-| D7 | Approve Option C at all | D1–D6 green + TLS/token PKI review + firewall/overlay configuration audit; public listener remains forbidden regardless (roadmap gate) | All D1–D6 triggers met **and** an independent TLS/token PKI review plus a firewall/overlay audit recorded as accepted. Public listener stays forbidden even then |
+| D7 | Approve Option C at all | D1–D6 green + TLS/token PKI review + firewall/overlay configuration audit + single-use enrolment with a cloned-identity test (§6A F13); public listener remains forbidden regardless (roadmap gate) | All D1–D6 triggers met **and** an independent TLS/token PKI review plus a firewall/overlay audit recorded as accepted, **and** a cloned node/image is refused enrolment. Public listener stays forbidden even then |
+| D8 | Remote **ingest** integrity (added 2026-11-29, §6A): replay/nonce, fence-at-ingest, verification-input pinning, scrubber coverage, per-host cost bounds | one recorded drill per item: a replayed dispatch is rejected; a post-fence ingest is rejected; a returned branch that edits tests/verifier/lockfiles is refused by input pinning; the scrubber test covers host identifiers and remote paths; a per-host attempt/cost ledger exists; dispatch concurrency and SSH timeouts are bounded | All six drills recorded and independently reviewed, **and** no drill found a silent pass. Any silent pass keeps Option B refused regardless of D1/D2 status |
 
 All thresholds above are **proposal-level review triggers**, not commitments: they
 exist so a future "is it time?" question has a numeric answer instead of a debate.
@@ -426,6 +528,26 @@ None of them relaxes §11.
 * No k8s/container orchestration substitution — out of scope by roadmap.
 * No implementation code, dependencies, schema migrations, or config keys as part
   of this RFC.
+
+Added 2026-11-29 from the §6A adversarial review (each item names its finding):
+
+* No SSH agent forwarding, no shared broker key, and no dispatch credential that
+  can write a protected base or a tag; each enrolled host gets its own
+  forced-command key (F01/F02).
+* No verification input may come from the returned branch: tests, verifier code,
+  harness config and lockfiles are read from the pinned CEO base, and any diff
+  touching them is high-risk and needs human review (F03).
+* No recursive submodule fetch, no hook execution, and no unbounded object/ref
+  size on ingested refs (F05).
+* No host preference, routing override or operator convenience may override a
+  router decision; no high-risk-tagged task is dispatched remotely until D3's
+  host-locality enforcement is reviewed (F10).
+* No remote-supplied prose or image may be rendered as approval content;
+  approval surfaces show only locally computed commit/diff digests (F08).
+* No remotely triggered Wake, and no dispatch without a locally minted
+  idempotency tuple (attempt id + task version + brief digest + leader epoch) (F09).
+* No unpinned remote install and no pipe-to-shell bootstrap; the enrolled
+  toolchain is proven by image digest and hash-locked dependencies (F12).
 
 ## 12. Verdict
 
@@ -452,8 +574,10 @@ are collected inside a bounded pilot, not demanded before reopening the decision
 1. **GAP-1 evidence** — a dated operational artifact showing sustained single-host
    contention under the numeric triggers in §10 D1 (or an equivalent, reviewed
    telemetry set). Single-run wall-clock numbers do not qualify.
-2. **Second-party threat review** — an independent review of §6 recorded, with
-   findings dispositioned (currently GAP-7 OPEN).
+2. **Second-party threat review** — an independent **human / organisational** review
+   of §6 recorded, with findings dispositioned (currently GAP-7 OPEN). The
+   2026-11-29 model-assisted adversarial pass in §6A does **not** satisfy this
+   item.
 3. **Credential design** — a reviewed custody/rotation design plus one recorded
    revocation drill (D2).
 4. **Budget approval** — a written, approved budget for the bounded pilot (cloud
@@ -461,6 +585,15 @@ are collected inside a bounded pilot, not demanded before reopening the decision
 
 Absent all four, the answer stays **No change. No public listener.** No part of this
 document authorizes a listener, a credential, a dependency, or a code change.
+
+**Model-assisted review (2026-11-29, §6A).** An independent, different-vendor model
+(`deepseek-flash`, via OpenCode) red-teamed §4–§8 and produced **17 findings — 9 High,
+6 Medium, 2 Low** — against Options B and C. None of them makes Option A worse, and
+several make B/C more expensive than §4 implies, so **模型辅助评审未改变 no-change**:
+the verdict remains **No change. No public listener.** This is explicitly *not* a
+second-party security review; `GAP-7 remains OPEN` and reopening item 2 above is
+still unmet. Text revisions adopted from the review are confined to §6A, §7 rules 3–4,
+§10 (D2/D4 extended, D7/D8 amended/added), §11 and this section.
 
 ---
 *Drafted 2026-11-22 from `main` @ `fca82c8`. Evidence pins: M0 review §9.6 (M6-05
@@ -475,3 +608,10 @@ benefit.*
 recomputed the §3.2 gap table, §9 conditions and §10 triggers; verdict unchanged —
 **No change. No public listener.** No code, tests, configuration or other documents
 were changed by this review.*
+
+*Adversarial review appended 2026-11-29:* §6A records an independent **model-assisted**
+red-team pass (reviewer `deepseek-flash`, a different vendor, via OpenCode) over
+§4–§8. It is **not** a human second-party security review; **GAP-7 remains OPEN**.
+Revisions adopted from it touch only §6A, §7 rules 3–4, §10 (D2/D4/D7 amended, D8 added),
+§11 and §12; the verdict is unchanged and nothing in this document authorizes a
+listener, a credential, a dependency, or a code change.*

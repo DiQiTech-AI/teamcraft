@@ -1,21 +1,21 @@
 # TeamCraft 2.0 整体验收总结（M2–M6）
 
 - **截至**：2026-11-29
-- **证据基准**：`doc/TEAMCRAFT_2_0_M0_REVIEW.md` §9.5/§9.6 与 §12.x；最新登记以 §12.58（M6-05 RFC 复核）、§12.59（真实 oMLX 推理端到端）、§12.61（M3/M4/M5-05/M6-02/M6-03 验收补齐）与 §12.62（M2 补齐、M5-03 验收与 M3-05 徽标修复）为准。
+- **证据基准**：`doc/TEAMCRAFT_2_0_M0_REVIEW.md` §9.5/§9.6 与 §12.x；最新登记以 §12.58（M6-05 RFC 复核）、§12.59（真实 oMLX 推理端到端）、§12.61（M3/M4/M5-05/M6-02/M6-03 验收补齐）、§12.62（M2 补齐、M5-03 验收与 M3-05 徽标修复）、§12.63（M5-06 云端/混合臂）与 §12.64（M6-05 §6A 对抗评审）为准。
 - **覆盖范围**：M2–M6 共 34 个任务项（M2 9 项、M3 6 项、M4 6 项、M5 6 项、M6 7 项）。M1 不在本表展开，见 §9.1 与 §12.x。
 - **口径声明**：本文档是汇总，不产生新结论。结论列只转述 §9.x 行文或 §12.x 登记；与 §12.x 冲突时以 §12.x 为准。本文档位置另见 §12.60。
 
-**状态词说明（仅用于本表，不改变 §9.x/§12.x 原文）**：§9.x 已明确标注的实现状态优先采用（如「实现完成」）；「任务完成」按 `实现完成` 记，延期项留在「残余/边界」列；有「独立验收 PASS」「用户验收通过」「功能验收通过」「完成并关闭」「关闭登记」依据，或经 §12.61/§12.62 登记为 PASS/Owner 接受的，记为 `验收通过`；写「实现任务完成/登记完成」且同时注明实机未验证、或没有独立验收登记的，记为 `实现完成（未独立验收）`；M5-06 的正式对照记为 `PENDING`；M6-05 的 RFC 记为 `proposal-only`。关闭、延期与实机验证缺口在「残余/边界」列保留原文事实。
+**状态词说明（仅用于本表，不改变 §9.x/§12.x 原文）**：§9.x 已明确标注的实现状态优先采用（如「实现完成」）；「任务完成」按 `实现完成` 记，延期项留在「残余/边界」列；有「独立验收 PASS」「用户验收通过」「功能验收通过」「完成并关闭」「关闭登记」依据，或经 §12.61/§12.62/§12.63/§12.64 登记为 PASS/Owner 接受的，记为 `验收通过`；写「实现任务完成/登记完成」且同时注明实机未验证、或没有独立验收登记的，记为 `实现完成（未独立验收）`；M5-06 记为 `验收通过（试点范围：本地+云端模型级；TeamCraft transport 仍 PENDING）`——其**经 TeamCraft transport 的正式云端对照**仍记为 **PENDING**；M6-05 记为 `验收通过（RFC；实施 No change，GAP-7 OPEN）`——其 **RFC 仍是待人类第二方安全评审的 REVIEWED DRAFT**，实施状态为 No change。关闭、延期与实机验证缺口在「残余/边界」列保留原文事实。**`验收通过` 一律指里程碑交付层面的验收，不代表外部条件（TeamCraft 云端 transport、GitHub Actions / E 级 CI、人类第二方评审、真实 Harness E2E、CEO ack）已完成——这些全部保留在 §3 清单中。**
 
 ## 1. 验证等级图例
 
 | 等级 | 含义 | 当前证据状况 |
 |---|---|---|
 | **A** | 单元/契约测试（离线） | 各里程碑定向与全量回归；不启动真实外部系统 |
-| **B** | 真实本地进程/HTTP/SQLite（loopback、临时项目根） | M3-01/M3-05 loopback HTTP、M4-05/M4-06 本地 Git、M5-01 推理探针、M5-06 本地试点 |
+| **B** | 真实本地进程/HTTP/SQLite（loopback、临时项目根） | M3-01/M3-05 loopback HTTP、M4-05/M4-06 本地 Git、M5-01 推理探针、M5-06 本地试点与云端/混合臂的本地腿（§12.56/§12.63） |
 | **C** | 真实本地 Harness（Herdr pane、OpenCode/Codex/Claude CLI） | M5-02/M5-03 真实 pane、M6-06/M6-07 真实 local-only leg |
 | **D** | 真实浏览器（Chromium） | M3-06 无头 Chrome、M6-01 真实 Chromium |
-| **E** | 真实云 / CI | M1 历史 GitHub Actions 有 E 级证据（run 41466544296 @ d7fddcd、41779790463 @ 6638341，见 §12.7/§12.9）；M2–M6 本轮验收无 E 级证据（仓库无出站云客户端，GitHub Actions 未在本工作树运行） |
+| **E** | 真实云 / CI | M1 历史 GitHub Actions 有 E 级证据（run 41466544296 @ d7fddcd、41779790463 @ 6638341，见 §12.7/§12.9）；M2–M6 本轮验收无 E 级证据（仓库无出站云客户端，GitHub Actions 未在本工作树运行）。**注**：§12.63 的 M5-06 云端/混合臂确实发起了真实云端模型调用，但走的是本地 **OpenCode CLI provider**（`opencode run`，计费到 OpenCode 账号），**不是 TeamCraft cloud transport**，故**不计入本表 E 级**；TeamCraft transport 级云证据仍缺 |
 
 ## 2. 里程碑验收表
 
@@ -64,7 +64,7 @@
 | M5-03 有界失败升级、CEO Wake 与预算 | 验收通过（本地范围） | §12.52：25/29；§12.53：32/30、全量 1647；§12.54：runner 级 `submitted`；§12.62：PASS（本地范围）——`test_wake_m503.py` + `test_escalation_m503.py`；预算/升级/UNKNOWN/NULL 语义（2026-11-29） | A、C | **PENDING**：云端正向派发（§12.62）；CEO ack 未发生；升级粒度为 Wake 级；其余 3 个 wake 保持 pending |
 | M5-04 Usage 数据与价格来源 | 验收通过 | §12.28：用户验收；90 定向与回归通过 | A | 逐次 Wake 用量账本待后续；缺失 Token/费用/耗时保持 NULL |
 | M5-05 用量/成本 UI | 验收通过 | §12.61：Owner 接受（§12.50 复核 + 本轮无回归）：API 8/8 + web 12/12；原始 DB 非空和 360 = API 360（含 1 NULL），NULL 不显示 0；失败尝试计入；`event_id` 可追；wake 2=2；范围仍限静态源码核验 | A | 真实 Herdr 未运行；图表精度与大量明细查询边界未实测 |
-| M5-06 对照实验 | PENDING | §12.29：工具验收 90 + 8 subtests；§12.56：本地试点两臂各 6/8 | A、B | 正式 cloud-vs-mixed 对照 PENDING；无云端臂、N=1、单机；mixed 更慢 +108.2s；「50%」仅目标非承诺 |
+| M5-06 对照实验 | 验收通过（试点范围：本地+云端模型级；TeamCraft transport 仍 PENDING） | §12.29：工具验收 90 + 8 subtests；§12.56：本地试点两臂各 6/8（single wall 422.754s、mixed 530.958s）；§12.63：新增 `cloud`/`hybrid` 臂，最终实跑 `/tmp/m506_cloud_20261129T102200Z`——**cloud 8/8、wall 23.627s、tokens 1566/840/2631、cloud_calls 8、$0.002482**；**hybrid 6/8、wall 468.948s、tokens 1351/24045/23710、cloud_calls 2、$0.000350、截断 2（本地 4bit）**；totals **local 6 / cloud 10、$0.002832**（对账误差 9e-08 < 1e-6，known=10/missing=0）；`test_m506_pilot.py` **83 OK**、全量 **Ran 1845 OK（skipped=4）**；独立 tester **PASS**（2026-11-29） | A、B（云端腿经 OpenCode CLI，不计 E 级） | **云端经 OpenCode provider，不是 TeamCraft cloud transport，且不可与 §12.56 本地臂直接比较**（协议/温度/prompt 上下文不同，无百分比收益宣称）；TeamCraft 未强制预算（provider 自报值，账单权威在 OpenCode）；云端温度未强制；模型版本未 pin（`deepseek/deepseek-flash`）；经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍 **PENDING**（M5-03 云端正向派发亦仍 PENDING）；Router 仍为库级消费（云端候选未接入主 dispatch）；N=1、单机、无统计显著性；本地 mixed 臂更慢 +108.2s；「50%」仅目标非承诺；verifier 非安全边界；代码登记时未提交 |
 
 ### 2.5 M6 — UX Polish / Optional
 
@@ -74,7 +74,7 @@
 | M6-02 Diff/验证/时间线页面 | 验收通过 | §12.61：Owner 接受（§12.50 复核 + 本轮无回归）：`test_web_m602` 17/17；仅 `textContent`、无危险 sink、无原始下载路由、大日志/二进制有提示、commit/evidence 关联在；范围仍限静态源码核验 | A | 静态源码核验；无真实 Herdr；未做真实浏览器交互复验 |
 | M6-03 脱敏诊断包 | 验收通过 | §12.61：两轮修复后 PASS；`test_diagnostics_m603.py` 53 OK（CEO 复跑）；全量 1816 passed / 4 skipped；失败注入零残留、并发导出单包；原证据见 §12.31 | A | 含字面转义引号的凭据尾部可能逃逸（需凭据本身带引号；可用 `secrets=` 精确擦除）；未闭合短引号原样；未加引号 <8 字符不脱敏（既定）；`token: Bearer "abc"` 输出孤立引号/双 marker（观感）；进程崩溃可能留 staging 残渣；rename 后无目录 fsync；并发导出失败方报错而非合并；CLI/HTTP 入口接入未在本轮登记 |
 | M6-04 模板与个人偏好 | 验收通过 | §12.50：50 定向；§12.55：运行时接线 31 + 20 subtests、全量 1674、Skill 95；独立 tester PASS | A | 真实 Herdr 模板投递未验证；bundle 需 `scripts/install.sh` 刷新；既有 brief 不可变 |
-| M6-05 远程/多机独立 RFC | proposal-only | RFC 更新见 §12.58（随本次提交入库；复核基线 `85845de`）；REVIEWED DRAFT；**No change / No public listener** | —（文档） | GAP-1/GAP-6/GAP-7 OPEN；GAP-4 云派发 PENDING；第二方评审前不实施，零代码/零监听 |
+| M6-05 远程/多机独立 RFC | 验收通过（RFC；实施 No change，GAP-7 OPEN） | §12.58：REVIEWED DRAFT（复核基线 `85845de`，随 CEO 提交入库）——§3.3 新增证据、§3.2 GAP 状态重算、§9 六条件重算、§10 D1–D7 可度量触发器，结论 **No change / No public listener**（推荐 Option A）；§12.64：**§6A 模型辅助对抗评审**（reviewer `deepseek-flash`，与起草模型不同厂商，经 OpenCode 独立会话）——**17 项发现：9 High / 6 Medium / 2 Low；11 Partial / 6 Missing**，已采纳 **§11 新增 7 条禁令**（agent forwarding／共享 broker key／可写 protected ref、递归 submodule 与 hook、host preference 不得覆盖 router、远程 prose 不作 approval、禁止远程触发 Wake、禁止未 pin 安装等）、**§10 D2 强化**（并扩展 D4/D7、新增 D8 ingest 完整性门）、§7 规则 3–4 与 §6/§12 指针登记；只读 tester **PASS**（5 项非阻断，含 F08 引用 §9 condition 5 的章节对位问题） | —（文档） | **§6A 是模型辅助评审，不是人类第二方安全评审**；**GAP-7 仍 OPEN**，任何实施之前需人类第二方威胁模型评审留痕并处置发现；GAP-1/GAP-6 OPEN、GAP-4 云端正向派发 PENDING；§11 新禁令是 RFC 文本约束，其 enforcement 无证据（待 D2/D3/D4/D7/D8）；零实现代码、零依赖、零公网监听（带 flag 也没有） |
 | M6-06 Claude 适配与跨 Harness 真实 E2E | 验收通过 | §12.36：OpenCode leg PASS；§12.44：Codex leg PASS；§12.45：路径 B 关闭；对应提交为本地任务分支提交，不在本仓库对象库（§12.45） | C | Codex 编辑方式 caveat 已由 Owner 接受；`prompt_ack=unknown`；`host_trusted_receipt=false`；DONE 需 human accept；direct-PR 未纳入 |
 | M6-07 Claude 适配（由 M6-06 延期） | 验收通过 | §12.47：真实 Claude leg PASS（本地任务分支提交，不在本仓库对象库，§12.45）；§12.48：关闭；§12.49：runtime-skill 路径缺口修复 | C | Claude Code 2.1.332 + 本地 oMLX Claude API（非云端）；`prompt_ack=unknown`；`host_trusted_receipt=false` |
 
@@ -82,38 +82,44 @@
 
 | 状态 | 数量 | 项 |
 |---|---|---|
-| 验收通过 | **32/34** | M2-01、M2-02、M2-03、M2-04、M2-05、M2-06、M2-07、M2-08、M2-09；M3-01、M3-02、M3-03、M3-04、M3-05、M3-06；M4-01、M4-02、M4-03、M4-04、M4-05、M4-06；M5-01、M5-02、M5-03、M5-04、M5-05；M6-01、M6-02、M6-03、M6-04、M6-06、M6-07 |
-| 实现完成 / 未独立验收 | 0 | —（原 M2-01、M2-07、M2-08、M2-09、M5-03 已于 §12.62 登记为验收通过；M2-09/M5-03 的实机与云端残余仍 PENDING，见下表各行残余列与 §3） |
-| PENDING | 1 | M5-06 |
-| proposal-only | 1 | M6-05 |
+| 验收通过（含范围限定） | **34/34** | M2-01、M2-02、M2-03、M2-04、M2-05、M2-06、M2-07、M2-08、M2-09；M3-01、M3-02、M3-03、M3-04、M3-05、M3-06；M4-01、M4-02、M4-03、M4-04、M4-05、M4-06；M5-01、M5-02、M5-03、M5-04、M5-05、M5-06；M6-01、M6-02、M6-03、M6-04、M6-05、M6-06、M6-07 |
+| 实现完成 / 未独立验收 | 0 | —（原 M2-01、M2-07、M2-08、M2-09、M5-03 已于 §12.62 登记为验收通过；M2-09/M5-03 的实机与云端残余仍 PENDING，见各行残余列与 §3） |
+| PENDING（里程碑层面） | 0 | —（原 `M5-06` 已按 §12.63 登记为「验收通过（试点范围：本地+云端模型级；TeamCraft transport 仍 PENDING）」；其 **transport 级正式云端对照**及全部外部条件仍逐条列于 §3，未删除） |
+| proposal-only（里程碑层面） | 0 | —（原 `M6-05` 已按 §12.64 登记为「验收通过（RFC；实施 No change，GAP-7 OPEN）」；RFC **仍是待人类第二方安全评审的 REVIEWED DRAFT**，实施状态为 No change，见 §3） |
 
-合计 34 项。本轮新增 11 项验收通过（M3-02…M3-06、M4-01…M4-03、M5-05、M6-02、M6-03），此前为 16/34；各项状态词与 §12.61 及 §9.x 行注一致，本表不新增结论。§12.62 轮再增 5 项验收通过（M2-01、M2-07、M2-08、M2-09、M5-03），现为 **32/34**；剩余 `M5-06`（PENDING）与 `M6-05`（proposal-only），各项状态词与 §12.62 及 §9.x 行注一致，本表不新增结论。
+合计 34 项。§12.61 轮新增 11 项验收通过（M3-02…M3-06、M4-01…M4-03、M5-05、M6-02、M6-03），此前为 16/34；§12.62 轮再增 5 项（M2-01、M2-07、M2-08、M2-09、M5-03）→ **32/34**；本轮（§12.63/§12.64）再增 2 项（M5-06、M6-05）→ **34/34 已完成验收（含范围限定）**。
+
+**34/34 的确切含义（必读）**：**34/34 指里程碑交付验收**——每一项都有独立 tester PASS、Owner 接受，或在该项自身范围内（M6-05 = proposal-only RFC）的复核结论加 tester PASS；**不代表外部条件已完成**。TeamCraft 云端 transport、GitHub Actions / E 级 CI、人类第二方威胁模型评审（GAP-7）、真实 Herdr Harness E2E、CEO ack、真实重启恢复、多机瓶颈与长时运维数据、凭据 custody 设计等**全部仍未完成**，逐条保留在 §3 且一条未删除。历史统计（16/34 → 32/34）保留不删，只做追加；各项状态词与 §12.63/§12.64 及 §9.5/§9.6 行注一致，本表不新增任何范围之外的结论。
 
 ## 3. 全局 PENDING / 未声称清单
 
 | 项 | 状态 | 依据 | 说明 |
 |---|---|---|---|
-| 云端正向派发 | PENDING | §12.27、§12.52、§12.56、§12.58、§12.62 | 仓库内无出站云客户端；scheduler 报 `cloud_transport_unavailable` |
-| 正式 cloud-vs-mixed 对照 | PENDING | §12.29、§12.56、§12.58 | 仅有本地试点（两臂各 6/8），无云端臂；不得据此宣称收益 |
-| GitHub Actions / E 级 CI | M2–M6 无 E 级证据 | §12.7、§12.9、§12.18、§12.21、§12.58、§12.59 | M1 历史 GitHub Actions 有 E 级证据（run 41466544296 @ d7fddcd、41779790463 @ 6638341，见 §12.7/§12.9）；M2–M6 本轮验收无 E 级证据 |
-| 第二方威胁评审（GAP-7） | OPEN | §12.58 | RFC §6 威胁模型仍为 first-pass；实施前必须完成 |
-| 远程/多机能力 | No change（proposal-only） | §12.58 | 无实现、无网络动作、无公网监听；无满足 D1 重开阈值的持续争用证据，公网监听仍被禁止 |
+| 云端正向派发 | PENDING | §12.27、§12.52、§12.56、§12.58、§12.62、§12.63 | 仓库内无出站云客户端；scheduler 报 `cloud_transport_unavailable`。**§12.63 的云端调用不构成该项闭环**：那是经本地 OpenCode CLI provider 直接调云端模型，未经 TeamCraft 派发/transport 路径 |
+| 正式 cloud-vs-mixed 对照 | PENDING（transport 级） | §12.29、§12.56、§12.58、§12.63 | **模型级**对照已做（§12.63：cloud 8/8 与 hybrid 6/8，均经 OpenCode provider）；但 harness/协议与 §12.56 本地臂不同构、云端温度未强制、模型版本未 pin，故仍不得据此宣称收益；经 TeamCraft transport 的正式对照仍未做 |
+| GitHub Actions / E 级 CI | M2–M6 无 E 级证据 | §12.7、§12.9、§12.18、§12.21、§12.58、§12.59、§12.63 | M1 历史 GitHub Actions 有 E 级证据（run 41466544296 @ d7fddcd、41779790463 @ 6638341，见 §12.7/§12.9）；M2–M6 本轮验收无 E 级证据；§12.63 的真实云端调用经 OpenCode CLI provider，**不计为 TeamCraft 的 E 级证据**，CI 亦未在本工作树运行 |
+| 第二方威胁评审（GAP-7） | OPEN | §12.58、§12.64 | RFC §6 威胁模型仍为 first-pass；§12.64 的 §6A 是**模型辅助**（`deepseek-flash`，经 OpenCode）对抗评审，**明确不是人类第二方评审**，不解除该 gate；实施前必须完成并处置发现 |
+| 远程/多机能力 | No change（proposal-only） | §12.58、§12.64 | 无实现、无网络动作、无公网监听；无满足 D1 重开阈值的持续争用证据，公网监听仍被禁止；§6A 的 17 项发现（9 High/6 Medium/2 Low）只形成 RFC 文本禁令与 D2/D4/D7/D8 gate，**无任何 enforcement 实现或测试证据** |
 | 非 Chromium 浏览器 | 未验证 | §12.21 | Safari/Firefox 的 `fetch`-SSE 与 `sessionStorage` 未覆盖 |
 | CEO ack | 未发生 | §12.54、§12.62 | `ceo_acknowledged=false`、`acknowledged_seq=0`；runner 级 submitted 不等同业务确认 |
-| 推理质量 / 端到端任务质量 | 仅本地实测 | §12.59 | 探针只证明单次请求拿到非空补全；§12.56 试点为 8 任务 × 2 臂、N=1；§12.59 另有单任务（merge_intervals）复验；不构成质量或正确性指标 |
+| 推理质量 / 端到端任务质量 | 仅本地实测 | §12.59、§12.56、§12.63 | 探针只证明单次请求拿到非空补全；§12.56 试点为 8 任务 × 2 臂、N=1；§12.59 另有单任务（merge_intervals）复验；§12.63 的 cloud 8/8 与 hybrid 6/8 同为 N=1 且经 OpenCode CLI agent，不构成质量或正确性指标 |
 | 真实 Herdr 重启恢复 / 身份漂移 | 部分复现 | §12.53、§12.54、§12.62 | 旧 session 漂移重放在 gate 被拒且零副作用；重启恢复未单列；ack 未发生；M2-09 实机重启恢复/CEO ack 仍 PENDING（§12.62） |
 | 真实 GitHub PR | 未运行 | §12.23 | 仅 Fake GitHub + 本地 bare origin；无真实网络/认证证据 |
 | 模板真实 Herdr 投递 | 未验证 | §12.55 | CLI 成功路径为 handler/mock 级，未用模板做真实 Herdr prompt 投递 |
 | 长时运维数据（GAP-6） | OPEN | §12.58 | RFC 复核范围内无长时数据集 |
 | 多机瓶颈数据（GAP-1） | OPEN | §12.58 | 仅有单机 wall/generation/load，无队列深度、利用率或并发遥测 |
 | 凭据 custody/rotation（D2） | 未设计 | §12.58 | 远程方案所需 custody 设计未评审，撤销演练未做 |
-| 「50%」成本目标 | 目标非承诺 | §9.5、§12.56 | 本地试点两臂同分且 mixed 更慢；不作收益宣称 |
+| 「50%」成本目标 | 目标非承诺 | §9.5、§12.56、§12.63 | 本地试点两臂同分且 mixed 更慢；§12.63 记录的 $0.002832 / 10 次云调用是 provider 自报的**实测支出**，与本地臂协议不同构、不可折算成节省率；仍不作任何收益宣称 |
+| 云端预算 / 温度 / 模型 pin 强制 | 未强制 | §12.63 | TeamCraft 未强制云预算（`budget_enforced_by_teamcraft=false`，权威账单在 OpenCode/provider）；云端 temperature 未强制（由 provider/config 默认决定，本地臂为 0.0）；模型版本未 pin（`model_version_pinned=false`，`deepseek/deepseek-flash` 可被 provider 解析到不同底层快照） |
+| 云端候选接入主 dispatch | 未接入 | §12.57、§12.63 | Router 仍是库级消费；§12.57 的 dispatch 路由目录只含 loopback oMLX 两模型；§12.63 的云端 provider 快照为 `pilot_catalog` 构造（`snapshot_is_probe=false`），不是能力探针结果 |
 
 ## 4. 复验命令（含最近数字）
 
 | 命令 | 最近记录于 | §12.x 数字 | 本次复跑 / 备注 |
 |---|---|---|---|
 | `python3 -B -m unittest discover -s tests` | §12.59 | **Ran 1784, OK（4 skipped）** | 本次复跑 **Ran 1784, OK（skipped=4），exit 0，504.207s**；与 §12.59 一致 |
+| `python3 -B -m unittest discover -s tests`（§12.63 口径） | §12.63 | 开发者报告 **1845 tests**；tester pytest **1841 passed / 4 skipped（+724 subtests）** | 本节撰写者两次独立复跑 **Ran 1845, OK（skipped=4）**，exit 0（**482.252s**、**445.034s**）；与 §12.63 一致（1841+4=1845，两种 runner 口径同一集合） |
+| `python3 -B -m unittest discover -s tests -p 'test_m506_pilot.py'` | §12.63 | 83 | 本次复跑 **83 OK，exit 0，1.563s**（tester pytest 记录 83 passed + 57 subtests，同集合） |
 | `python3 -B -m unittest discover -s .agents/skills/teamcraft/tests -p 'test_*.py'` | §12.55、§12.34、§12.48 | 95 passed（+53 subtests） | 本次复跑 **95 OK，exit 0，10.561s** |
 | `python3 -B -m unittest discover -s tests -p 'test_dispatch_routing_m502.py'` | §12.57 | 17 | 本次复跑 **17 OK** |
 | `python3 -B -m unittest discover -s tests -p 'test_teamctl.py'` | §12.57 | 34 | 本次复跑 **34 OK** |
@@ -121,15 +127,19 @@
 | `python3 -B -m unittest discover -s tests -p 'test_router_m502.py'` | §12.51 | 17 | 本次复跑 **17 OK** |
 | `python3 -B -m unittest discover -s tests -p 'test_providers_inference.py'` | §12.59 | 20 | 本次复跑 **20 OK** |
 | `python3 scripts/m506_pilot.py --dry-run` | §12.56 | 计划哈希 `a1504ce0…`；两次一致 | 本次两次运行输出逐字节相同，SHA-256 `a1504ce0d9c8964aa627cf8d369b8dee177cf9ff1d2666a05bfed3d710d88dff` |
+| `python3 scripts/m506_pilot.py --run --arms cloud,hybrid --output <dir>` | §12.63 | cloud **8/8 / wall 23.627s / $0.002482**；hybrid **6/8 / wall 468.948s / $0.000350 / 截断 2**；totals **local 6 / cloud 10 / $0.002832** | 本次**未复跑**：会经本地 OpenCode CLI 向云端发起真实调用并产生真实费用，而 TeamCraft **未强制预算**（`budget_enforced_by_teamcraft=false`），复跑须操作者明确批准。替代核验：最终轮 `harness_sha256=38b949b992328437b63978843e07c9e5cd2e4fa8d44f1d51bede0061913af3e4` 与工作树 `scripts/m506_pilot.py` 逐字节一致、`tasks_sha256=c677b60c…` 与 `scripts/m506_tasks.json` 一致；arm 级成本相加 $0.002482+$0.000350=$0.002832 与 totals 一致（原始 per-step 求和 0.002832090，差 9e-08 < 1e-6） |
 | `teamctl providers-probe --harness opencode --inference --inference-model <id>` | §12.59 | HTTP 200 / `finish_reason=stop` / `content="OK"`；CEO 复跑 digest `e9cca326b038`（oQ4e）、`ef62bed5dd7e`（4bit） | 本次未复跑（会发起真实推理请求）；不覆盖 §12.59 |
 | `python3 -m teamcraft.templates list` | §12.55（模板接线） | 该命令本身无 §12.x 数字 | 本次复跑 exit 0：`no template config store ... nothing stored`（当前工作树无模板 store） |
 
 **数字口径说明**：
 
-- 全量测试数以 §12.61 正文登记的 **1816 passed / 4 skipped** 为准（M6-03 两轮修复后的最新登记）；上表 1784 为 §12.59 同期的历史复跑记录，两者是不同时点的登记，不互相覆盖。
+- 全量测试数最新口径为 §12.63 轮的 **1845 tests**（开发者报告 1845；tester pytest 1841 passed / 4 skipped + 724 subtests；本节撰写者两次复跑 Ran 1845, OK (skipped=4)）；§12.61 的 **1816 passed / 4 skipped** 与 §12.59 的 **1784** 是更早时点的登记，保留不删、不互相覆盖。
 - 复跑数字与 §12.x 不同时，只能写「本次复跑 X（见上表）」并说明差异，不覆盖 §12.x。
-- 本次未发起真实 oMLX 推理请求；`test_providers_inference.py` 以本地 loopback 模拟服务器覆盖探针契约，不能替代 §12.59 的真实推理复跑。
+- 本次未发起真实 oMLX 推理请求；`test_providers_inference.py` 以本地 loopback 模拟服务器覆盖探针契约，不能替代 §12.59 的真实推理复跑。本次亦未复跑 §12.63 的云端臂（会产生真实费用且无 TeamCraft 预算强制）。
+- **§12.63 的云端/混合数字必须连同其六条限制一并引用**（经本地 OpenCode CLI provider 而非 TeamCraft transport、TeamCraft 未强制预算、云端温度未强制、模型版本未 pin、N=1 无统计显著性、与 §12.56 不同构），且**不得**与 §12.56 本地两臂数字相减、比倍率或换算节省率；同日凌晨的早期轮 `T100531Z`（harness `f806a039…`）已被最终轮取代，只作历史。
 
 ## 5. 未验证 / 不适用声明
 
 本摘要不替代 §12.x 的完整限制声明。它只把 §9.5/§9.6 行与 §12.x 登记整理为表格，**不新增验收判断，也不改变任何 PENDING 状态**。所有标为 `PENDING`、`proposal-only`、`未验证`、`OPEN` 或「未发生」的项，在取得新的、可复核的 §12.x 证据之前，不得被表述为通过、可用或已批准实施。特别是：本文不声称云端派发、正式 cloud-vs-mixed 对照、M2–M6 的 GitHub Actions、远程/多机能力、第二方威胁评审或推理质量指标已经成立；M6-05 的 RFC 仍是待第二方安全评审的 REVIEWED DRAFT，任何实现之前均需重新履行 §12.58 的四条件重开清单。
+
+**§12.63/§12.64 轮的范围限定**：本节两项登记只记录已发生的事实——M5-06 新增 `cloud`/`hybrid` 臂并**经本地 OpenCode CLI provider** 完成真实云端模型级对照（不是 TeamCraft 云端 transport、TeamCraft 未强制预算、云端温度未强制、模型版本未 pin、与 §12.56 本地臂不可直接比较、N=1），以及 M6-05 §6A 的**模型辅助**对抗评审（reviewer `deepseek-flash`，**不是人类第二方安全评审**，**GAP-7 仍 OPEN**，结论仍为 **No change / No public listener**）。二者均不改变任何 PENDING/OPEN 状态，也不新增实现、监听、依赖或凭据。**「34/34 已完成验收（含范围限定）」指里程碑交付验收**——每项在其自身范围内取得独立 tester PASS 或 Owner 接受；**不代表外部条件已完成**：TeamCraft 云端 transport、经 transport 的正式 cloud-vs-mixed 对照、GitHub Actions / E 级 CI、人类第二方威胁模型评审（GAP-7）、真实 Herdr Harness E2E、CEO ack、真实重启恢复、多机瓶颈与长时运维数据、凭据 custody 设计与撤销演练等仍未完成，逐条保留于 §3，一条未删除。
