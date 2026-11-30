@@ -23,6 +23,14 @@ Multi-agent development can easily lead to duplicate assignments, overlapping ed
 - **Live status checks:** `status` reports `blocked`, `working`, `idle`, `done`, `unknown`, or `missing` rather than treating cached state as live state.
 - **Concurrency protection:** Runtime state changes commit in SQLite transactions under a project-level leader lease with epoch fencing, while per-member lifecycle operations additionally take flock guards to reduce conflicts during concurrent launches or recovery.
 
+## What sets it apart
+
+TeamCraft is not a generic multi-agent runner; it is shaped by a few deliberate design choices:
+
+- **Hybrid cloud + local models to control cost:** TeamCraft combines cloud and local models so the stronger cloud model does the design work while local models handle coding, testing, and other execution work, aiming to reduce token cost without giving up design quality.
+- **Observable workflow:** A local web console reports each member's live progress, errors, and the items that need human attention, so the orchestration state stays visible instead of being buried in scrolling logs.
+- **Per-member context isolation:** Work is split per member so each member's context cache stays small and is not lost to lossy compression, and each member's context holds only its own task material to avoid cross-task confusion.
+
 ## Team structure
 
 ```mermaid

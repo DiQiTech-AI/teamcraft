@@ -2,6 +2,62 @@
 
 > 本文中的 `teamctl.py` 和 `herdr` 命令是团队运行时或维护者的操作参考。除首次启动 CEO 外，正常使用时用户只与同一个 CEO 对话，不需要把这些命令当作自己的日常步骤。
 
+## 0. 从零到交付：新项目完整流程
+
+下面是一条从空环境到交付的线性流程；§1–§7 是各步细节，本节是可按顺序照做的速览。**除第 3 步外，其余操作都可以交给 CEO 或由 CEO 代你执行。**
+
+1. **准备环境**。macOS/Linux、Python 3.10+；在 Herdr 中操作（`HERDR_ENV=1`、`HERDR_SOCKET_PATH` 可用）；至少一个 harness（codex/opencode/claude）在 PATH 上；一个模型 provider（本机 oMLX `http://127.0.0.1:8000/v1`，或各 harness 自带的 provider）。详见 README 的「环境要求」/「Requirements」。
+
+2. **安装到新项目**。
+
+   ```bash
+   git clone https://github.com/DiQiTech-AI/teamcraft.git && cd teamcraft
+   bash scripts/install.sh --target /path/to/project --dry-run   # 先预览
+   bash scripts/install.sh --target /path/to/project
+   ```
+
+   按需编辑目标项目的 `opencode.json` 与 `.opencode/agents/herdr-*.md` 的 provider/model，并用 `opencode --standalone` 校验。详见 README 的「安装到项目」。
+
+3. **启动 CEO**（正常流程中唯一需要你手动启动的成员）。在目标项目的 Herdr 窗格中：
+
+   ```bash
+   python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
+     --role ceo --kind codex --name ceo \
+     --task '担任项目 CEO。初始化后等待我分配任务。'
+   ```
+
+   启动成功后，把 §1.1 的完整 prompt 发到 CEO 窗格。
+
+4. **给 CEO 完整任务**。用 §1.1 模板一次性写清：目标、背景、范围与约束、验收标准、团队与拓扑授权。此后所有需求、修正、验收、阻塞都回到**同一个 CEO 对话**。
+
+5. **CEO 拆解与派工**。CEO 按需创建成员，并写明交付物、验收标准、非重叠 ownership、只读边界（见 §3）；pane label 会自动设为 `<角色> · <任务名>`。
+
+6. **执行**。写入任务在隔离 Worktree（`tc/<task>/<attempt>` 分支）中进行，成员之间不共享未提交代码；完成后由 Verifier 独立运行批准过的验证命令，成员自述不等于通过。
+
+7. **观察**。打开本地 Web 控制台实时查看任务、成员、事件、待审批与验证证据：
+
+   ```bash
+   pip install -e .
+   python3 -m teamcraft.api --project-root /path/to/project --print-token
+   # 浏览器打开 http://127.0.0.1:8765/static/index.html 并填入 token
+   ```
+
+   关闭浏览器不影响后台任务。
+
+8. **验收与交付**。按任务策略选择：
+
+   - **report-only / scout**：`verify` → `verification-approval`；
+   - **local-only**：`commit-create` → `ship-evidence` → `delivery-accept`（接受精确 Commit/分支后 Task 才 DONE）；
+   - **direct-PR**：`pr-prepare` → `pr-approval` → `pr-merge`（PR 只到 READY_TO_MERGE，合并到 intended base 后才 DONE）。
+
+   命令细节见 README 的「Report-only 验证」「Local-only 交付」「direct-PR 交付」章节。
+
+9. **收口**。CEO 复核实际 diff、命令和测试证据后，用 `teamctl.py complete <成员名>` 完成任务并释放 ownership（见 §4）。
+
+10. **收工与退出**。按 §6 收工、§7 退出；遇到 busy/timeout/resume/身份对账按 §5 处理。
+
+**边界**：本地优先、单用户、半自主——状态保存在本地 SQLite，API 默认只绑定 loopback，**最终集成、合并与发布由人确认**；云端 transport、远程/多机尚未实现，真实 GitHub PR 路径缺少真实网络验证；当前版本不声称多用户、多机或全自动。
+
 ## 1. 推荐方式：只通过同一个 CEO 对话控制团队
 
 正常使用时，用户只需要在目标项目中启动一个 CEO，然后始终回到同一个 CEO 对话表达目标、约束、验收标准和授权范围。CEO 负责把自然语言任务转成团队计划，并在当前 Herdr tab 的 sibling panes（同级窗格）中按需创建成员。**用户不需要，也不应通过 shell 命令逐个启动 developer、tester 等成员。**
