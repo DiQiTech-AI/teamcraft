@@ -235,3 +235,54 @@ PYTHONPATH="$PWD" python3 .agents/skills/teamcraft/scripts/teamctl.py resume ceo
 Herdr 服务已经停止时，数据库依然可用于对账。重启服务后可能出现 Herdr 会话身份不匹配，应先检查状态并处理身份对账；为了续接工作不需要执行 `reset`。
 
 已保存的源码、Git 提交和 TeamCraft 数据库可用于下次继续工作。收工时保留数据库，按需对账后再重新派工。
+
+## 8. 升级 TeamCraft 后恢复派工（runtime Skill 漂移 → reset-重挂）
+
+**现象**：`git pull` 升级后，启动成员报错：`TeamCraft runtime Skill identity drifted; dispatch is blocked`。
+
+**原因**：CEO 初始化时会把 runtime Skill（`.agents/skills/teamcraft/SKILL.md`）的 SHA-256 pin 到数据库。升级后该文件内容变化，live hash 与 pin 不一致，派工门禁阻断（防篡改设计）。该 hash 在数据库内**不可改**、`ceo_initializations` 历史**不可删**，且 `discover_and_issue` 不会对已 `initialized` 的记录 re-pin——因此**没有"不动数据库"的非破坏性 re-pin 路径**。
+
+**只读判定**（DB pin vs 当前文件）：
+
+```bash
+python3 - <<'EOF'
+import sqlite3, hashlib
+conn = sqlite3.connect("file:.teamcraft/teamcraft.db?mode=ro", uri=True)
+print(conn.execute("SELECT state, runtime_skill_hash FROM ceo_initializations").fetchall())
+print("live skill:", hashlib.sha256(open(".agents/skills/teamcraft/SKILL.md","rb").read()).hexdigest())
+EOF
+```
+
+两者不一致即漂移（若协议 `CEO_PROTOCOL.md` 也变了，同样会阻断）。
+
+**reset-重挂流程**（旧归档不受影响）：
+
+1. **确认无进行中工作**：成员均为 `completed`/`released`，代码改动已提交推送。
+2. **让 CEO 退出**：在 CEO 窗格 `/quit` 回到 shell；或先 `teamctl.py complete ceo --force` 把 CEO 置终态（`reset` 会拒绝"活跃成员"）。
+3. **reset**（项目根、Herdr shell）：
+
+   ```bash
+   PROJECT_ROOT="$(pwd -P)"
+   python3 .agents/skills/teamcraft/scripts/teamctl.py reset --cwd "$PROJECT_ROOT" --confirm-project "$PROJECT_ROOT"
+   ```
+
+   当前 DB 会被归档到**新的** `.teamcraft/archive-<时间戳>-<id>/`，并安装空 schema；已有归档目录保持不动。
+
+4. **重挂 CEO**（必须在旧 CEO 进程退出后执行；`launch` 会因 `ensure_live_name_available` 拒绝与 live agent 同名的 `ceo`）：
+
+   ```bash
+   python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
+     --role ceo --kind opencode --name ceo \
+     --opencode-model deepseek/deepseek-v4-pro \
+     --task '担任项目 CEO。初始化后等待我分配任务。'
+   ```
+
+   （用 Codex 则 `--role ceo --kind codex --name ceo`，去掉 `--opencode-model`。）新 CEO 针对新 Skill 重新初始化，派工恢复。
+
+**注意**：
+
+- `reset` 会清空**当前会话**的 TeamCraft 记录（成员/任务），但会归档到新目录，不丢数据；**项目代码不受影响**。
+- **旧归档不受影响**；`reset` 只新增归档目录。
+- **反复性**：以后每次 `git pull` 改动了 `SKILL.md` 都会再次漂移，需重复本流程；频繁升级 = 频繁 reset。
+- 不建议手工改数据库（会触发 immutable 触发器，且绕过安全模型）。
+- 无需派工时可暂不 reset：保留当前 CEO 只做直接工作（文档、分析、由 CEO 代编辑/提交），等确实需要多 worker 并行派发时再 reset。
