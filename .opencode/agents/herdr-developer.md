@@ -1,7 +1,7 @@
 ---
 description: Herdr team developer responsible for bounded implementation and verification.
 mode: primary
-model: omlx/Qwen3.8-Flash-Next-oQ4e-mtp
+model: vllm-atower/Qwen3.8-27B
 temperature: 0.1
 steps: 150
 permission:

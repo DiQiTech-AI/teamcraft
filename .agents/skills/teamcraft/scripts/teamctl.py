@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -2990,6 +2991,27 @@ def reset_runtime(args: argparse.Namespace) -> int:
             if not report.get("ok") or not report.get("schema_usable"):
                 raise TeamctlError(f"fresh runtime database did not verify: {report}")
             _storage.checkpoint_database(staged_db)
+            # A checkpoint alone leaves the database header in WAL mode. The
+            # reset publishes only the main database file below, so leaving
+            # WAL mode here strands the empty -wal/-shm sidecars in stage_root
+            # and makes strict read-only probes of the published database
+            # fail. Convert the fully checkpointed fresh database to DELETE
+            # mode so the published main file is independently readable.
+            staged_conn = sqlite3.connect(str(staged_db), isolation_level=None)
+            try:
+                journal = staged_conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+                if journal is None or str(journal[0]).lower() != "delete":
+                    raise TeamctlError(
+                        "fresh runtime database could not be made standalone "
+                        "before reset publication"
+                    )
+            finally:
+                staged_conn.close()
+            report = _storage.verify_database(staged_db)
+            if not report.get("ok") or not report.get("schema_usable"):
+                raise TeamctlError(
+                    f"standalone fresh runtime database did not verify: {report}"
+                )
 
             # Preserve the old main database and any WAL sidecars in the
             # archive. The verified online backup above is authoritative for
