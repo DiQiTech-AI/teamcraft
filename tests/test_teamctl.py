@@ -15,10 +15,12 @@ from __future__ import annotations
 import argparse
 import contextlib
 from datetime import datetime, timedelta, timezone
+import hashlib
 import importlib.util
 import io
 import json
 import shutil
+import sqlite3
 import tempfile
 import types
 import unittest
@@ -788,6 +790,39 @@ class TeamctlParserTests(unittest.TestCase):
                 self.assertIn("install.sh", message)
 
 
+class LaunchDirectionTests(unittest.TestCase):
+    """New members default to the down split; explicit right stays valid."""
+
+    def _launch_args(self, *extra):
+        return TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "developer", "--kind", "opencode",
+            "--name", "dev1", "--task", "layout", *extra,
+        ])
+
+    def test_launch_direction_defaults_to_down(self) -> None:
+        self.assertEqual(self._launch_args().direction, "down")
+
+    def test_launch_direction_explicit_right_still_parses(self) -> None:
+        self.assertEqual(self._launch_args("--direction", "right").direction,
+                         "right")
+
+    def test_choose_direction_honors_explicit_requests(self) -> None:
+        # wide pane (122x96): both an explicit down and right are accepted
+        self.assertEqual(TEAMCTL.choose_direction("down", 122, 96), "down")
+        self.assertEqual(TEAMCTL.choose_direction("right", 122, 96), "right")
+
+    def test_choose_direction_without_request_keeps_legacy_heuristic(self) -> None:
+        # no request: the pre-existing wide-screen heuristic still prefers
+        # right; only launch's default changed.
+        self.assertEqual(TEAMCTL.choose_direction(None, 122, 96), "right")
+
+    def test_choose_direction_fail_closed_when_pane_too_small(self) -> None:
+        with self.assertRaises(TEAMCTL.TeamctlError):
+            TEAMCTL.choose_direction("down", 122, 20)  # height < 2*MIN_SPLIT_HEIGHT
+        with self.assertRaises(TEAMCTL.TeamctlError):
+            TEAMCTL.choose_direction("right", 90, 96)  # width < 2*MIN_SPLIT_WIDTH
+
+
 class PaneLabelTransportTests(unittest.TestCase):
     """The CLI adapter exposes rename_pane and routes it through Herdr."""
 
@@ -1133,6 +1168,282 @@ class TeamctlRoutingM502Tests(unittest.TestCase):
         mocks["split_for_member"].assert_called_once()
         mocks["start_member"].assert_called_once()
         mocks["prompt_member"].assert_not_called()
+
+
+class _WalStuckStageConnection:
+    """Fake staged-DB handle for the journal-conversion step (teamctl.py:3000).
+
+    ``execute("PRAGMA journal_mode=DELETE")`` reports ``("wal",)`` — the mode
+    conversion "fails" — and ``close()`` is a no-op, mirroring a filesystem
+    that refuses to leave WAL mode.  Only the connection reset opens on a
+    ``reset-stage-`` path is this fake; every other SQLite user keeps its real
+    handle, so stage provisioning/checkpointing still runs for real up to the
+    injected refusal.
+    """
+
+    def __init__(self) -> None:
+        self.executed: list[str] = []
+
+    def execute(self, sql, *params):
+        self.executed.append(str(sql))
+        row = mock.Mock()
+        row.fetchone.return_value = ("wal",)
+        return row
+
+    def close(self) -> None:  # mirror the assignment's no-op close
+        return None
+
+
+class _DelegatingSqliteModule:
+    """Stand-in for the ``sqlite3`` module name inside teamctl only.
+
+    Replaces ``TEAMCTL.sqlite3`` (an attribute of the CLI module, not the real
+    shared module) so only teamctl's own ``sqlite3.connect`` call site — the
+    journal-mode conversion in ``reset_runtime`` — sees the injected failure,
+    while ``teamcraft.storage``/``fresh_start`` keep the genuine module.
+    """
+
+    def __init__(self, real, *, connect):
+        object.__setattr__(self, "_real", real)
+        object.__setattr__(self, "_connect", connect)
+
+    def connect(self, *params, **kwargs):
+        return self._connect(*params, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_real"), name)
+
+
+class TeamctlResetRuntimeTests(unittest.TestCase):
+    """Integration coverage for ``teamctl reset`` / ``reset_runtime``.
+
+    Commit 85656b1 added the DELETE journal-mode conversion
+    (teamctl.py:2996-3013) so the published fresh runtime database is
+    standalone (no stranded ``-wal``/``-shm``); the fail-closed branches it
+    introduced had only indirect coverage.  These tests drive the real
+    ``reset_runtime`` in-process against a temporary project root — Herdr is
+    stubbed (the live-agent scan returns an empty inventory), and no network,
+    Herdr, or repository state is touched.  Every case runs offline and
+    deterministically.
+
+    Note on byte-for-byte immutability: on the fail-closed paths the
+    leader-lease acquire/release bookkeeping (reset takes a ``reset`` lease
+    BEFORE staging) still dirties the ORIGINAL database file, so an exact
+    byte-hash comparison before/after is deliberately not asserted there; the
+    guaranteed contract — same inode (nothing republished), intact verified
+    content — is asserted instead.  The confirm-mismatch refusal happens
+    before any store construction, so there even the bytes are stable.
+    """
+
+    def setUp(self) -> None:
+        # canonicalized like the CLI resolves it (macOS /var -> /private/var)
+        self.root = str(Path(tempfile.mkdtemp(prefix="tc-reset-")).resolve())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        fresh_start.initialize_project_root(self.root)
+        self.runtime_dir = Path(self.root) / ".teamcraft"
+        self.db_path = self.runtime_dir / "teamcraft.db"
+        self.adapter = mock.Mock()
+        self.adapter.list_agents.return_value = []
+
+    # -- helpers -----------------------------------------------------------
+
+    def seed(self) -> str:
+        """Seed one project + one task through the project's own storage."""
+        conn = storage.connect(str(self.db_path))
+        try:
+            project_id = domain.create_project(conn, "p", self.root).id
+            domain.create_task(conn, project_id, "t")
+        finally:
+            conn.close()
+        return project_id
+
+    def reset_args(self, confirm: str | None = None) -> argparse.Namespace:
+        return TEAMCTL.build_parser().parse_args([
+            "reset", "--cwd", self.root,
+            "--confirm-project", self.root if confirm is None else confirm,
+        ])
+
+    def run_reset(self, args, *extra_patches):
+        """Invoke the parsed handler with Herdr seams stubbed; capture stdout.
+
+        Exceptions raised by ``reset_runtime`` (fail-closed refusals) propagate
+        through the patch context unchanged.
+        """
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(TEAMCTL, "require_herdr"))
+            stack.enter_context(mock.patch.object(
+                TEAMCTL, "_herdr_adapter", return_value=self.adapter))
+            for patcher in extra_patches:
+                stack.enter_context(patcher)
+            with contextlib.redirect_stdout(out):
+                code = args.handler(args)  # reset_parser routes to reset_runtime
+        return code, out.getvalue()
+
+    def assert_original_db_intact(self, inode: int) -> None:
+        """Fail-closed contract: the ORIGINAL database survives untouched.
+
+        Same inode (the staged replacement was never published), integrity +
+        schema still verify, and the seeded project/task are still readable.
+        """
+        self.assertEqual(self.db_path.stat().st_ino, inode,
+                        "original database file was replaced")
+        report = storage.verify_database(str(self.db_path))
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(report["schema_usable"], report)
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            self.assertEqual(
+                [str(r[0]) for r in
+                 conn.execute("SELECT name FROM projects").fetchall()], ["p"])
+            self.assertEqual(
+                int(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]), 1)
+        finally:
+            conn.close()
+
+    # -- happy path ---------------------------------------------------------
+
+    def test_reset_publishes_standalone_fresh_database(self) -> None:
+        project_id = self.seed()
+        code, raw = self.run_reset(self.reset_args())
+        self.assertEqual(code, 0)
+        payload = json.loads(raw)
+        self.assertEqual(payload["status"], "reset")
+        self.assertEqual(payload["project_root"], self.root)
+        self.assertEqual(payload["database"], str(self.db_path))
+        self.assertEqual(payload["fresh_schema_version"], storage.SCHEMA_VERSION)
+        self.assertFalse(payload["herdr_panes_closed"])
+
+        # The published database is standalone: DELETE journal mode, empty
+        # runtime content, and no WAL/-shm sidecars beside it.
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            journal = conn.execute("PRAGMA journal_mode").fetchone()
+            self.assertEqual(str(journal[0]).lower(), "delete")
+            self.assertEqual(
+                int(conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]), 0)
+            self.assertEqual(
+                int(conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]), 0)
+        finally:
+            conn.close()
+        self.assertFalse(Path(str(self.db_path) + "-wal").exists())
+        self.assertFalse(Path(str(self.db_path) + "-shm").exists())
+        report = storage.verify_database(str(self.db_path))
+        self.assertTrue(report["ok"], report)
+        self.assertTrue(report["schema_usable"], report)
+
+        # The archive holds the pre-reset database, which still carries the
+        # seeded project, plus the backup artifacts reset wrote into it.
+        archives = sorted(p for p in self.runtime_dir.iterdir()
+                          if p.name.startswith("archive-"))
+        self.assertEqual(len(archives), 1, archives)
+        archived_main = archives[0] / "teamcraft.pre-reset.db"
+        self.assertTrue(archived_main.is_file())
+        self.assertEqual(payload["archived_database"], str(archived_main))
+        ro = sqlite3.connect(f"file:{archived_main}?mode=ro", uri=True)
+        try:
+            self.assertEqual(
+                [str(r[0]) for r in ro.execute(
+                    "SELECT name FROM projects WHERE id = ?",
+                    (project_id,)).fetchall()], ["p"])
+        finally:
+            ro.close()
+
+    # -- refusals -----------------------------------------------------------
+
+    def test_confirm_project_mismatch_refuses_before_any_mutation(self) -> None:
+        self.seed()
+        db_before = hashlib.sha256(self.db_path.read_bytes()).hexdigest()
+        other = str(Path(self.root).parent)
+        self.assertNotEqual(other, self.root)
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            self.run_reset(self.reset_args(confirm=other))
+        self.assertIn("--confirm-project", str(ctx.exception))
+        # Refusal precedes store/lease/archive/stage: original bytes preserved
+        # and no runtime artifacts created beyond the seeded database.
+        self.assertEqual(
+            hashlib.sha256(self.db_path.read_bytes()).hexdigest(), db_before)
+        self.assertFalse((self.runtime_dir / "state.lock").exists())
+        self.assertEqual(
+            [p.name for p in self.runtime_dir.iterdir()
+             if p.name.startswith(("archive-", "reset-stage-"))], [])
+
+    def test_journal_conversion_failure_is_fail_closed(self) -> None:
+        self.seed()
+        inode = self.db_path.stat().st_ino
+        stuck = _WalStuckStageConnection()
+        real_connect = sqlite3.connect
+
+        def fake_connect(path, *params, **kwargs):
+            if "reset-stage-" in str(path):
+                return stuck
+            return real_connect(path, *params, **kwargs)
+
+        fake_module = _DelegatingSqliteModule(sqlite3, connect=fake_connect)
+        with self.assertRaisesRegex(
+                TEAMCTL.TeamctlError, "could not be made standalone"):
+            self.run_reset(self.reset_args(),
+                         mock.patch.object(TEAMCTL, "sqlite3", fake_module))
+        # the injection actually engaged the teamctl.py:3000 conversion site
+        self.assertTrue(any("journal_mode=delete" in sql.lower()
+                            for sql in stuck.executed), stuck.executed)
+        self.assert_original_db_intact(inode)
+
+    def test_second_verify_failure_is_fail_closed(self) -> None:
+        self.seed()
+        inode = self.db_path.stat().st_ino
+        real_checkpoint = storage.checkpoint_database
+        real_verify = storage.verify_database
+        state = {"staged_converted": False}
+
+        def checkpoint(path, *params, **kwargs):
+            result = real_checkpoint(path, *params, **kwargs)
+            if "reset-stage-" in str(path):
+                # teamctl.py:2993 — the journal conversion (and thus the
+                # second, post-conversion verify at teamctl.py:3010) is next.
+                state["staged_converted"] = True
+            return result
+
+        def verify(path, *params, **kwargs):
+            # Arm only after the fresh stage database has been checkpointed:
+            # the FIRST post-conversion verify on a reset-stage- path is the
+            # one reset_runtime runs on the published candidate (its
+            # initialize_project_root already verified the stage earlier, so
+            # a raw call count would mis-hit the pre-conversion gate).
+            if state["staged_converted"] and "reset-stage-" in str(path):
+                return {"ok": False, "schema_usable": False}
+            return real_verify(path, *params, **kwargs)
+
+        with self.assertRaisesRegex(
+                TEAMCTL.TeamctlError,
+                "standalone fresh runtime database did not verify"):
+            self.run_reset(self.reset_args(),
+                         mock.patch.object(storage, "checkpoint_database",
+                                         checkpoint),
+                         mock.patch.object(storage, "verify_database", verify))
+        self.assert_original_db_intact(inode)
+
+    # -- repository hygiene ---------------------------------------------------
+
+    def test_reset_only_touches_scratch_roots_not_the_repository(self) -> None:
+        import subprocess
+
+        repo = Path(__file__).resolve().parents[1]
+
+        def porcelain() -> str:
+            return subprocess.run(
+                ["git", "status", "--porcelain"], cwd=str(repo),
+                capture_output=True, text=True, timeout=60,
+            ).stdout
+
+        baseline = porcelain()
+        self.seed()
+        code, raw = self.run_reset(self.reset_args())
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(raw)["status"], "reset")
+        # everything reset wrote lives under the mktemp scratch root, which
+        # addCleanup removes; the repository working tree is byte-identical.
+        self.assertEqual(porcelain(), baseline)
 
 
 if __name__ == "__main__":  # pragma: no cover

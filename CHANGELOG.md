@@ -2,13 +2,35 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的组织方式，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-`0.2.0` 为首个正式版本（2026-11-30）；`0.2.1.dev0` 起为后续开发版本。本文件只记录仓库中已经存在的能力，不补写历史日期或未发生的发布记录。发布步骤见 [doc/RELEASING.md](doc/RELEASING.md)。
+`0.2.0` 为首个正式版本（2026-11-30）；`0.2.1` 为其后的补丁版本（2026-12-06），尚未上传公共包索引。本文件只记录仓库中已经存在的能力，不补写历史日期或未发生的发布记录。发布步骤见 [doc/RELEASING.md](doc/RELEASING.md)。
 
 ## [Unreleased]
 
 ### Added
 
 - 暂无。后续变更在此累积，发布时移入对应版本小节。
+
+## [0.2.1] - 2026-12-06
+
+`0.2.1` 是 `0.2.0` 之后的补丁版本，按 [doc/RELEASING.md](doc/RELEASING.md) 由人类 release manager 以本地注解 tag `v0.2.1` 标记；尚未上传公共包索引。
+
+### Fixed
+
+- **`teamctl reset` 发布独立数据库**：重置生成的新库在 checkpoint 后转换为 DELETE journal mode，并对转换结果做发布前二次校验；因为 reset 只发布主库文件，保留 WAL 头会在暂存目录留下 `-wal`/`-shm` 侧车文件并让只读探测失败（`85656b1`）。
+
+### Added
+
+- **`teamctl reset` 集成测试**：新增 5 项端到端覆盖——正常重置、`--confirm-project` 不匹配时拒绝、journal mode 转换失败、发布前二次校验失败，以及重置只在临时根内写入、不改变仓库工作区（`tests/test_teamctl.py`）。
+
+### Changed
+
+- **默认 pane 布局**：团队新建成员默认使用上下排列（`launch --direction` 默认 `down`）；显式 `right` 仍可用。
+- **Agent 配置**：移除 `.opencode/agents/*` 中与具体机器绑定的模型 pin，模型改由启动参数/环境配置决定（`a8e491a`）。
+
+### Docs
+
+- **使用指南**：新增端到端使用指南与项目优势说明（`d91295d`）。
+- **恢复指南**：在最佳实践中补充“升级 → 重置 → 重启”恢复流程（`5e221c3`）。
 
 ## [0.2.0] - 2026-11-30
 
@@ -35,5 +57,5 @@
 
 ### Notes
 
-- 当前版本号为 `0.2.0`（正式发布）；下一开发版本从 `0.2.1.dev0` 起。
+- 本条目对应 `0.2.0`（正式发布）；后续补丁版本为 `0.2.1`（见上）。
 - 本条目为初始版本说明，以本地 Git tag `v0.2.0` 标记；未推送到远端，也未上传到任何包索引。

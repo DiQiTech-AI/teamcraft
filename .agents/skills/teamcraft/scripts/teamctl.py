@@ -5455,7 +5455,10 @@ def build_parser() -> argparse.ArgumentParser:
     tasks.add_argument("--task-file")
     launch_parser.add_argument("--cwd")
     launch_parser.add_argument("--from-pane")
-    launch_parser.add_argument("--direction", choices=("right", "down"))
+    launch_parser.add_argument(
+        "--direction", choices=("right", "down"), default="down",
+        help="pane split direction for new members (default: down)",
+    )
     launch_parser.add_argument("--ownership", action="append", default=[])
     launch_parser.add_argument("--read-only", action="store_true")
     launch_parser.add_argument("--agent-arg", action="append", default=[])
