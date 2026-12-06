@@ -45,7 +45,9 @@ SPEC.loader.exec_module(teamctl)
 PARENT_PANE_ID = "w1:p1"
 CHILD_PANE_ID = "w1:p2"
 AGENT_SESSION = {"kind": "id", "value": "native-1"}
-# Layout wide enough that choose_direction() deterministically prefers "right".
+# Layout large enough for either split axis. Since v0.2.1 launch --direction
+# defaults to "down" (Owner-requested top/bottom layout), choose_direction()
+# returns "down" regardless of width; an explicit "right" remains available.
 LAYOUT_WIDTH = 140
 LAYOUT_HEIGHT = 40
 
@@ -208,7 +210,8 @@ class CompatContractTests(unittest.TestCase):
         self.assertEqual(launch.ownership, [])
         self.assertEqual(launch.agent_arg, [])
         self.assertFalse(launch.read_only)
-        self.assertIsNone(launch.direction)
+        # v0.2.1 起默认上下排列（Owner 要求）；显式 right 仍可用。
+        self.assertEqual(launch.direction, "down")
         self.assertIsNone(launch.from_pane)
         self.assertIsNone(launch.cwd)
         resume = parser.parse_args(["resume", "dev"])
@@ -285,7 +288,9 @@ class CompatContractTests(unittest.TestCase):
             # split re-resolves the parent by its already-known canonical ID
             ["pane", "current", "--pane", PARENT_PANE_ID],
             ["pane", "layout", "--pane", PARENT_PANE_ID],
-            ["pane", "split", "--pane", PARENT_PANE_ID, "--direction", "right",
+            # v0.2.1 default: top/bottom split ("down"); explicit "right" still
+            # honoured when requested.
+            ["pane", "split", "--pane", PARENT_PANE_ID, "--direction", "down",
              "--cwd", root, "--no-focus"],
             ["agent", "start", "dev", "--kind", "codex", "--pane", CHILD_PANE_ID,
              "--timeout", "30000", "--", "--standalone"],
