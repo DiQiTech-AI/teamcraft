@@ -1,6 +1,6 @@
 <p align="right"><a href="README.md">English</a></p>
 
-<h1 align="center"><img src="assets/TeamCraftLogo.png" alt="团匠 TeamCraft" width="360"></h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/TeamCraftLogoHorizontal-dark.png"><img src="assets/TeamCraftLogoHorizontal-transparent.png" alt="团匠 TeamCraft" width="560"></picture></h1>
 
 <p align="center">
   <strong>让 AI 各司其职，协作交付。</strong>
