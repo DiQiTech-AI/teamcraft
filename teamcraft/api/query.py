@@ -8,6 +8,9 @@ database directly.  Failure mapping is uniform:
 * unknown entity            -> 404 ``NOT_FOUND`` (generic message, no echo)
 * malformed filter/limit    -> 422 ``VALIDATION_FAILED`` (same code as the
   framework-level validation errors handled in ``create_app``)
+* integrity conflict        -> 409 ``CONFLICT`` (a stored record that no
+  longer re-proves itself — malformed payload or digest mismatch — is a
+  typed, clean conflict, never an unhandled 500)
 * store unavailable/too-new -> 503 ``SERVICE_UNAVAILABLE``
 * anything else             -> the app-level uniform 500 (no detail echo)
 
@@ -54,15 +57,22 @@ from fastapi import APIRouter
 from .. import delivery as delivery_core
 from .. import domain as domain_core
 from .. import storage
-from ..errors import NotFoundError, StorageError, ValidationError
+from ..errors import ConflictError, NotFoundError, StorageError, ValidationError
 from ..query import QueryService, QueryUnavailableError
-from .errors import NOT_FOUND, SERVICE_UNAVAILABLE, VALIDATION_FAILED, ApiError
+from .errors import (
+    CONFLICT,
+    NOT_FOUND,
+    SERVICE_UNAVAILABLE,
+    VALIDATION_FAILED,
+    ApiError,
+)
 from .redaction import redact_value
 
 #: Generic, uniform failure texts (never echo identifiers, paths, or raw
 #: filter values — the shape and code are identical across all routes).
 _NOT_FOUND_MESSAGE = "The requested resource does not exist."
 _INVALID_QUERY_MESSAGE = "The query parameters are invalid."
+_CONFLICT_MESSAGE = "The request conflicts with a stored record."
 _UNAVAILABLE_MESSAGE = "The core snapshot store is unavailable."
 
 #: Pagination bounds for the per-Task delivery listing (evidence rows are
@@ -514,6 +524,13 @@ def build_query_router(
             raise ApiError(404, NOT_FOUND, _NOT_FOUND_MESSAGE) from None
         except ValidationError:
             raise ApiError(422, VALIDATION_FAILED, _INVALID_QUERY_MESSAGE) from None
+        except ConflictError:
+            # A stored record that no longer re-proves itself (malformed
+            # payload or digest mismatch: capability snapshot, usage record,
+            # probe event, ...) is a typed integrity conflict.  Map it to a
+            # clean 409 here so NO query route can leak it as a 500 — the
+            # message stays uniform and never echoes Core text.
+            raise ApiError(409, CONFLICT, _CONFLICT_MESSAGE) from None
         except QueryUnavailableError:
             raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE) from None
         except StorageError:

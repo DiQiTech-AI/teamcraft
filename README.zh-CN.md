@@ -487,6 +487,8 @@ python3 -m teamcraft.api --project-root /path/to/project --print-token
 
 首次启动会在 `.teamcraft/api/session-token` 生成随机 session token（目录 `0700`、文件 `0600`）。除公开的健康/静态路径外，所有请求必须携带 `Authorization: Bearer <token>`；写方法还要求 `X-CSRF-Token: <token>`，且 `Origin` 需同源或在可重复传入的 `--origin` 白名单内。`GET /api/v1/health`、`/api/v1/health/live`、`/api/v1/health/ready` 无需 token 即可访问，并区分进程存活与依赖就绪：任一注册依赖为 `down` 或 `unknown` 时 readiness 返回 `503`；聚合状态对 down 使用 `degraded`，只有 unknown 而没有 down 时保留明确的 unknown 状态。`--rotate-token` 会更换当前 token（旧 token 立即失效）；静态资源默认是内置的 M3-05 Web 控制台（可用 `--static-root` 覆盖目录，`--no-web-ui` 关闭控制台），一律被限制在对应目录内（拒绝路径穿越、symlink 越界、隐藏文件与目录浏览）。
 
+读端点不会因单条损坏的账本记录而变成一个不透明的 `500`。某条不再能自证（malformed 或 digest 不符）的 attempt capability 快照（`attempt.capability_snapshot`）或 usage 记录，属于类型化的完整性冲突：统一的查询错误处理器将其映射为 `409 CONFLICT`（`code: "CONFLICT"`），而不是未处理的服务端错误。当单条坏记录本会拖垮整个视图时，控制台选择降级而非失败：`GET /api/v1/attempts/{id}` 返回 `200`，仅该 attempt 的 `capability_snapshot: null` 并附带 `capability_error` 标记；usage 列表端点跳过坏记录并报告 `corrupt_records` 计数——因此单条坏记录不会让控制台界面崩溃。
+
 ## Command API 与调度闸门（M3-04 — 已实现，经自动化测试验证）
 
 认证写入面（`teamcraft/api/command.py`，由 `python3 -m teamcraft.api` 挂载）暴露的 Task 生命周期与控制操作全部经既有 Core 服务执行——与 CLI 走完全相同的转换：
@@ -495,7 +497,7 @@ python3 -m teamcraft.api --project-root /path/to/project --print-token
 - **Recorded 操作**（取消被占用 Attempt、`wait`/`reconcile`、`POST /api/v1/ceo/commands` 手动 CEO Wake 请求）返回 `202`：只落盘带 TTL 的持久 Command 与审计事件，自身绝不发 Prompt、派工或 admit——由带 fencing 的 runtime 消费。排队的 `ceo.wake_request` 事件会在下一次 scheduler tick 被折叠为普通 Wake candidate；API 不可能造成 Wake 风暴。
 - **参与 Leader fencing 而非绕过：** retry/approval 档经正常协议取自身短租约（`teamcraft-api`）；当 live runtime Leader 持有 scope 时请求以 `409` 失败并带 `details.reason_code: "LEADER_BUSY"`（或 `"LEADER_STALE"`），且不写任何数据。Task 与 scheduler 的 pause/resume 完全不触碰 `leader_lease`。
 - **持久 gate（schema v15）：** `tasks.paused` 使任务离开 `ready_queue` 并被 `create_attempt` 硬拒（`TASK_PAUSED`）；`tasks.execution_policy_json` 持久化封闭策略集（`delivery` ∈ report_only/local_only/direct_pr/ship、`router`、`verifier`、`timeout_seconds` 1–3600、`max_attempts` ≥1，且 `max_attempts` 镜像到 dispatcher 实际执行的列）；`scheduler_controls` 在项目级延迟所有 NEW 派工（`scheduler_paused`），但不窃取租约。Task pause 的 CAS `version` bump 会使绑定旧证据的 PENDING command 自动过期。
-- **幂等与统一错误：** 所有写请求要求 `Idempotency-Key`；同 key + 完全相同内容以 `replayed: true` 重放同一 command id，内容不同则 `409` 冲突。错误统一为 `code/message/details/request_id` 结构，覆盖认证、校验、404、版本冲突、环检测与租约竞争。
+- **幂等与统一错误：** 所有写请求要求 `Idempotency-Key`；同 key + 完全相同内容以 `replayed: true` 重放同一 command id，内容不同则 `409` 冲突。错误统一为 `code/message/details/request_id` 结构，覆盖认证、校验、404、版本冲突、环检测、租约竞争与存储记录完整性冲突（`409 CONFLICT`）。
 
 `teamctl` 对同一数据库以相同的幂等、版本、拒绝与无租约语义覆盖同一组操作：`create-task`、`edit-task`、`set-priority`、`add-dependency`、`remove-dependency`、`task-pause`、`task-resume`、`task-policy`、`scheduler-pause`、`scheduler-resume` 与 `wake-request`（recorded 档；多数另有 `task-*`/`dependency-*`/`ceo-*` 别名）。Command 审计事件全程可按项目追溯：项目级命令携带显式 `project_id` 证据戳（M3-04 起为允许的证据键），因此即便尚未存在 Task 绑定，每条 `command.submitted/claimed/confirmed/expired` 事件都能经项目解析（见 `tests/test_teamctl.py` 与 `tests/test_api_m304.py`）。
 

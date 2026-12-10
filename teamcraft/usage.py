@@ -637,6 +637,62 @@ def decode_usage_event(payload_json: str) -> UsageRecord:
     return record
 
 
+def _decode_usage_event_or_none(payload_json: str) -> UsageRecord | None:
+    """Decode one stored record; ``None`` when it cannot be trusted.
+
+    Read projections use this to degrade single corrupt ledger records
+    (broken JSON, structurally invalid payload, digest mismatch) instead of
+    failing the whole listing.  The strict :func:`decode_usage_event` keeps
+    raising :class:`ConflictError` for callers that must fail closed
+    (budget aggregation, experiment evidence chains).
+    """
+
+    try:
+        return decode_usage_event(payload_json)
+    except ConflictError:
+        return None
+
+
+def _select_usage_rows(conn: storage.TeamCraftConnection, project_id: str, *,
+                       role: str | None, locality: str | None,
+                       precision: str | None,
+                       task_id: str | None) -> list[Any]:
+    """Validate the listing filters and select candidate ledger rows.
+
+    Oldest first (append order = the ledger's own order).  Raises the same
+    ``ValidationError``s the strict listing contract has always raised.
+    """
+
+    _require_project(conn, project_id)
+    if role is not None and role not in USAGE_ROLES:
+        raise ValidationError("role filter must be ceo, worker, or verifier")
+    if locality is not None and locality not in USAGE_LOCALITIES:
+        raise ValidationError("locality filter must be local or cloud")
+    if precision is not None and precision not in PRECISION_STATES:
+        raise ValidationError("precision filter must be exact, estimated, or unavailable")
+    if task_id is not None:
+        require_entity_id(task_id)
+    return conn.execute(
+        "SELECT payload_json FROM events WHERE project_id = ? AND kind = ?"
+        " ORDER BY seq ASC", (project_id, USAGE_EVENT)).fetchall()
+
+
+def _record_matches(record: UsageRecord, *, role: str | None,
+                    locality: str | None, precision: str | None,
+                    task_id: str | None) -> bool:
+    """Whether one decoded record passes the listing filters."""
+
+    if role is not None and record.role != role:
+        return False
+    if locality is not None and record.locality != locality:
+        return False
+    if precision is not None and record.precision != precision:
+        return False
+    if task_id is not None and record.task_id != task_id:
+        return False
+    return True
+
+
 def list_usage(conn: storage.TeamCraftConnection, project_id: str, *,
                role: str | None = None, locality: str | None = None,
                precision: str | None = None,
@@ -648,46 +704,72 @@ def list_usage(conn: storage.TeamCraftConnection, project_id: str, *,
     ``locality``/``precision`` narrows the set; ``locality=None`` means "all
     localities, including records whose locality is unknown" — unknown is a
     value, never an exclusion or an assumption.
+
+    Strict read: ONE corrupt ledger record raises ``ConflictError`` — the
+    fail-closed posture budget/aggregation callers rely on.  Read
+    projections that must keep serving degrade via
+    :func:`list_usage_lenient` instead.
     """
 
-    _require_project(conn, project_id)
-    if role is not None and role not in USAGE_ROLES:
-        raise ValidationError("role filter must be ceo, worker, or verifier")
-    if locality is not None and locality not in USAGE_LOCALITIES:
-        raise ValidationError("locality filter must be local or cloud")
-    if precision is not None and precision not in PRECISION_STATES:
-        raise ValidationError("precision filter must be exact, estimated, or unavailable")
-    if task_id is not None:
-        task_id = require_entity_id(task_id)
-    rows = conn.execute(
-        "SELECT payload_json FROM events WHERE project_id = ? AND kind = ?"
-        " ORDER BY seq ASC", (project_id, USAGE_EVENT)).fetchall()
+    rows = _select_usage_rows(conn, project_id, role=role, locality=locality,
+                              precision=precision, task_id=task_id)
     records: list[UsageRecord] = []
     for row in rows:
         record = decode_usage_event(str(row[0]))
-        if role is not None and record.role != role:
-            continue
-        if locality is not None and record.locality != locality:
-            continue
-        if precision is not None and record.precision != precision:
-            continue
-        if task_id is not None and record.task_id != task_id:
-            continue
-        records.append(record)
+        if _record_matches(record, role=role, locality=locality,
+                           precision=precision, task_id=task_id):
+            records.append(record)
     return tuple(records)
+
+
+def list_usage_lenient(conn: storage.TeamCraftConnection, project_id: str, *,
+                       role: str | None = None, locality: str | None = None,
+                       precision: str | None = None,
+                       task_id: str | None = None
+                       ) -> tuple[tuple[UsageRecord, ...], int]:
+    """Same filters as :func:`list_usage`, but corrupt records degrade.
+
+    Returns ``(records, corrupt_records)``: every stored row that decodes
+    AND matches the filters, plus the count of rows that failed decoding
+    (broken JSON, structurally invalid payload, or digest mismatch) and
+    were SKIPPED.  A corrupt row cannot be trusted with ANY field —
+    including the filter fields — so it is counted no matter which filters
+    were applied: the count is honest about the whole ledger scan, never
+    about a filter-qualified subset.
+    """
+
+    rows = _select_usage_rows(conn, project_id, role=role, locality=locality,
+                              precision=precision, task_id=task_id)
+    records: list[UsageRecord] = []
+    corrupt = 0
+    for row in rows:
+        record = _decode_usage_event_or_none(str(row[0]))
+        if record is None:
+            corrupt += 1
+            continue
+        if _record_matches(record, role=role, locality=locality,
+                           precision=precision, task_id=task_id):
+            records.append(record)
+    return tuple(records), corrupt
 
 
 def get_usage(conn: storage.TeamCraftConnection, project_id: str,
               usage_id: str) -> UsageRecord:
-    """Fetch one durable usage record by its digest-derived id."""
+    """Fetch one durable usage record by its digest-derived id.
+
+    Corrupt ledger rows encountered during the scan are SKIPPED, not
+    raised: one damaged row must not hide every intact record behind it.
+    A requested record that is itself corrupt (or simply missing) surfaces
+    as ``NotFoundError`` — never as an untyped failure.
+    """
 
     require_entity_id(usage_id)
     rows = conn.execute(
         "SELECT payload_json FROM events WHERE project_id = ? AND kind = ?"
         " ORDER BY seq ASC", (project_id, USAGE_EVENT)).fetchall()
     for row in rows:
-        record = decode_usage_event(str(row[0]))
-        if record.usage_id == usage_id:
+        record = _decode_usage_event_or_none(str(row[0]))
+        if record is not None and record.usage_id == usage_id:
             return record
     raise NotFoundError(f"usage record not found: {usage_id}")
 
@@ -888,6 +970,7 @@ __all__ = [
     "latest_price_snapshot",
     "latest_price_snapshots",
     "list_usage",
+    "list_usage_lenient",
     "record_price_snapshot",
     "record_usage",
     "task_token_usage",

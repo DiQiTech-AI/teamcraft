@@ -1437,7 +1437,22 @@ class QueryService:
                 " WHERE attempt_id = ? ORDER BY id ASC",
                 (attempt_id,),
             ).fetchall()
-            capability_snapshot = providers.get_attempt_capabilities(conn, attempt_id)
+            # A corrupt capability record must not 500 the attempt detail:
+            # degrade ONLY this field (snapshot null + explicit error code),
+            # every other attempt fact stays intact (single-entity analogue
+            # of the M1 roster per-member degradation).
+            capability_snapshot: dict[str, Any] | None = None
+            capability_error: str | None = None
+            try:
+                capability_snapshot = providers.get_attempt_capabilities(
+                    conn, attempt_id)
+            except ConflictError as exc:
+                # The provider's failure vocabulary distinguishes a malformed
+                # payload from a digest mismatch; anything unrecognized
+                # degrades as "malformed" (safe default, no text echoed).
+                capability_error = (
+                    "digest_mismatch" if "digest mismatch" in str(exc)
+                    else "malformed")
         dto = _attempt_summary_dto(row)
         # Layered view: Task status (via task_id), Attempt status (here),
         # and Session live signals (sessions[]) stay three separate facts.
@@ -1448,6 +1463,7 @@ class QueryService:
         dto["sessions"] = [_session_dto(item) for item in session_rows]
         dto["worker_reports"] = [_worker_report_dto(item) for item in report_rows]
         dto["capability_snapshot"] = capability_snapshot
+        dto["capability_error"] = capability_error
         return dto
 
     def get_project_capabilities(self, project_id: str) -> dict[str, Any]:
@@ -2187,11 +2203,18 @@ class QueryService:
         self, conn: sqlite3.Connection, project_id: str, *,
         role: str | None, locality: str | None, precision: str | None,
         since: datetime | None, until: datetime | None,
-    ) -> list[Any]:
-        rows = usage.list_usage(conn, project_id, role=role, locality=locality,
-                                precision=precision)
-        return [row for row in rows
-                if self._in_usage_window(row, since, until)]
+    ) -> tuple[list[Any], int]:
+        """Decoded in-window records + the count of corrupt rows skipped.
+
+        One corrupt ledger record degrades (skip + count) instead of
+        failing the whole projection; healthy records keep flowing.
+        """
+
+        rows, corrupt = usage.list_usage_lenient(
+            conn, project_id, role=role, locality=locality,
+            precision=precision)
+        return ([row for row in rows
+                 if self._in_usage_window(row, since, until)], corrupt)
 
     @classmethod
     def _usage_trend(cls, records: list[Any]) -> list[dict[str, Any]]:
@@ -2253,7 +2276,7 @@ class QueryService:
         page_limit, page_offset = _page(limit, offset)
         with self._read() as conn:
             self._require_project(conn, project_id)
-            records = self._usage_filtered_records(
+            records, corrupt_records = self._usage_filtered_records(
                 conn, project_id, role=role, locality=locality,
                 precision=precision, since=since_dt, until=until_dt)
             totals = usage.UsageTotals.compute(records)
@@ -2286,6 +2309,9 @@ class QueryService:
                         "since": since_dt.isoformat() if since_dt else None,
                         "until": until_dt.isoformat() if until_dt else None},
             "record_count": totals.record_count,
+            #: corrupt ledger rows skipped by this projection (never a
+            #: silent drop: a non-zero count says records were withheld).
+            "corrupt_records": corrupt_records,
             "totals": self._usage_totals_dto(totals),
             "breakdown": breakdown_dto,
             "trend": self._usage_trend(records),
@@ -2302,6 +2328,11 @@ class QueryService:
                 " every final WorkerReport regardless of outcome)",
                 "costs aggregate only within one currency; unattributed costs"
                 " and missing price versions are counted as traceability gaps",
+                *([
+                    "corrupt_records counts stored ledger rows that failed"
+                    " decoding (malformed payload or digest mismatch); they"
+                    " are skipped, never served as facts"
+                ] if corrupt_records else []),
             ],
         }
 
@@ -2322,7 +2353,7 @@ class QueryService:
         with self._read() as conn:
             row = self._require_task(conn, task_id)
             project_id = str(row[1])
-            records = self._usage_filtered_records(
+            records, corrupt_records = self._usage_filtered_records(
                 conn, project_id, role=role, locality=locality,
                 precision=precision, since=since_dt, until=until_dt)
             records = [r for r in records if r.task_id == task_id]
@@ -2348,6 +2379,10 @@ class QueryService:
                         "since": since_dt.isoformat() if since_dt else None,
                         "until": until_dt.isoformat() if until_dt else None},
             "record_count": totals.record_count,
+            #: corrupt ledger rows skipped while scanning the project ledger
+            #: (a corrupt row cannot be trusted with its task_id either, so
+            #: the count reflects the whole scan — see list_usage_lenient).
+            "corrupt_records": corrupt_records,
             "totals": self._usage_totals_dto(totals),
             "per_attempt": {
                 attempt_id: self._usage_totals_dto(
@@ -2360,6 +2395,11 @@ class QueryService:
                 "failed attempts' final reports are included with the same"
                 " NULL-preserving rules",
                 "every item traces to its usage_id and durable event_id",
+                *([
+                    "corrupt_records counts stored ledger rows that failed"
+                    " decoding (malformed payload or digest mismatch); they"
+                    " are skipped, never served as facts"
+                ] if corrupt_records else []),
             ],
         }
 
@@ -2402,14 +2442,19 @@ class QueryService:
                 for row in conn.execute(
                     f"SELECT state, COUNT(*) FROM wakes WHERE {where}"
                     " GROUP BY state", tuple(params))}
-            records = [r for r in
-                      usage.list_usage(conn, project_id, role="ceo")
-                      if self._in_usage_window(r, since_dt, until_dt)]
+            ceo_rows, corrupt_records = usage.list_usage_lenient(
+                conn, project_id, role="ceo")
+            records = [r for r in ceo_rows
+                       if self._in_usage_window(r, since_dt, until_dt)]
         totals = usage.UsageTotals.compute(records)
         return {
             "project_id": project_id,
             "target": target,
             "window": {"since": since_iso, "until": until_iso},
+            #: corrupt ledger rows skipped while scanning the CEO-role slice
+            #: (a corrupt row cannot be trusted with its role either, so the
+            #: count reflects the whole scan — see list_usage_lenient).
+            "corrupt_records": corrupt_records,
             "wake_usage": {
                 "wake_count": wake_view.wake_count,
                 "source": wake_view.source,
