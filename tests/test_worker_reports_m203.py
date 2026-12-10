@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from teamcraft import briefs, domain, runtime_adapter, storage, worker_reports
+from teamcraft import briefs, domain, leader, runtime_adapter, storage, wake, worker_reports
 from teamcraft.errors import ValidationError
 
 
@@ -62,6 +62,18 @@ class WorkerReportsM203Tests(unittest.TestCase):
             report.update({"report_kind":"final", "outcome":"completed"})
             worker_reports.record_worker_report(conn, report)
             self.assertEqual("finished", domain.get_attempt(conn, a.id).status)
+            worker_reports.record_worker_report(conn, report)
+            lease = leader.acquire_or_renew(conn, leader.project_scope(p.id), "test-dispatcher", ttl_seconds=60)
+            wake.ingest_events(conn, p.id, lease)
+            wake.ingest_events(conn, p.id, lease)
+            links = conn.execute(
+                "SELECT e.task_id, e.attempt_id, e.payload_json FROM wake_events w"
+                " JOIN events e ON e.seq=w.event_seq"
+                " WHERE e.project_id=? AND e.kind='attempt.execution_finished'", (p.id,)
+            ).fetchall()
+            self.assertEqual(len(links), 1)
+            self.assertEqual(tuple(links[0][:2]), (t.id, a.id))
+            self.assertEqual(json.loads(links[0][2])["outcome"], "completed")
         finally: conn.close()
 
     def test_runtime_empty_acceptance_brief_allows_only_final_final(self):

@@ -36,6 +36,7 @@ test = [
 
 [project.scripts]
 teamcraft-api = "teamcraft.api.serve:main"
+teamcraft-console = "teamcraft.supervisor:main"
 
 [tool.setuptools.packages.find]
 include = ["teamcraft*"]
@@ -46,4 +47,4 @@ include = ["teamcraft*"]
 # package-data entry so teamcraft/api/serve.py's default WEB_ROOT resolves
 # inside site-packages after a packaged install.
 [tool.setuptools.package-data]
-teamcraft = ["api/web/index.html", "api/web/app.js", "api/web/style.css"]
+teamcraft = ["api/web/index.html", "api/web/app.js", "api/web/style.css", "api/web/next/*.html", "api/web/next/*.js", "api/web/next/*.css"]

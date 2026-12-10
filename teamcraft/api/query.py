@@ -540,6 +540,10 @@ def build_query_router(
     def project_snapshot(project_id: str) -> Any:
         return _run(lambda: service.project_snapshot(project_id))
 
+    @router.get("/projects/{project_id}/milestones")
+    def list_project_milestones(project_id: str) -> Any:
+        return _run(lambda: service.list_milestones(project_id))
+
     @router.get("/projects/{project_id}/tasks")
     def list_project_tasks(
         project_id: str,
@@ -713,6 +717,11 @@ def build_query_router(
 
     # -- Agents / runtime members --------------------------------------------------
 
+    @router.get("/projects/{project_id}/roster")
+    def project_roster(project_id: str, limit: int | None = None,
+                       offset: int | None = None) -> Any:
+        return _run(lambda: service.project_roster(project_id, limit=limit, offset=offset))
+
     @router.get("/agents")
     def list_agents(limit: int | None = None, offset: int | None = None) -> Any:
         return _run(lambda: service.list_agents(limit=limit, offset=offset))
@@ -738,6 +747,7 @@ def build_query_router(
         attempt_id: str | None = None,
         kind: str | None = None,
         after_seq: int | None = None,
+        newest_first: bool = False,
         limit: int | None = None,
         offset: int | None = None,
     ) -> Any:
@@ -748,6 +758,7 @@ def build_query_router(
                 attempt_id=attempt_id,
                 kind=kind,
                 after_seq=after_seq,
+                newest_first=newest_first,
                 limit=limit,
                 offset=offset,
             )

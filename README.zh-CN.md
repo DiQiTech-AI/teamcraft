@@ -501,6 +501,21 @@ python3 -m teamcraft.api --project-root /path/to/project --print-token
 
 未声称的部分：delivery/router 策略的*执行*语义属 M4；取消被占用 Attempt 只持久记录、由带 fencing 的 runtime executor 执行；以上全部仅有自动化测试验证，且当时本工作树未做真实浏览器/E2E。GitHub Actions 当时同样被记录为未运行；现以 run `46279978536`（4/4 全绿）为准，它只覆盖离线 unittest + skill 套件与安装/打包检查——不覆盖真实 Herdr Harness、真实云端 transport 或真实 oMLX/OpenCode 调用。
 
+## 后台项目运行台
+
+在已安装 TeamCraft 及 API 依赖的环境中，从项目目录启动后台进程：
+
+```sh
+python -m teamcraft.supervisor start
+python -m teamcraft.supervisor status
+```
+
+打开[项目运行台](http://127.0.0.1:8765/static/next/index.html)，在连接面板输入当前项目的本地令牌，令牌保存在 `.teamcraft/api/session-token`。同一服务保留[经典控制台](http://127.0.0.1:8765/static/index.html)及其原有操作入口。已有前台 API 服务也可以同时提供两套页面。如需在原进程旁试用新版后台，可用 `start --port 8766`，在访问地址中使用相同端口。
+
+成员视图分别展示会话观测、任务状态、启动配置模型和用量账本中的模型。里程碑按归属任务的验收状态计算进度，任务依赖来自现有 DAG。项目计划写入 v17 事件表。关闭页面后服务继续运行。`python -m teamcraft.supervisor logs` 查看日志，`python -m teamcraft.supervisor stop` 停止本项目的后台实例。
+
+默认启动模式只观测成员并展示已有通知。要启用自动通知，在已初始化 CEO 的 Herdr 项目中，先停止受管实例，再执行 `python -m teamcraft.supervisor start --dispatch-wakes`。后台使用项目内的 `.agents/skills/teamcraft/scripts/teamctl.py` 核对会话身份，按 Leader 租约投递，CEO 显式确认后才显示为「已确认」。后台投递结果不明确时，可在经典控制台查看 Wake 对账记录。默认观测周期为 5 秒，可用 `--observe-interval` 调整。
+
 ## Web 控制台（M3-05 — 已实现，经 API 集成验证）
 
 API 现已通过 `teamcraft/api/web/` 内置一套零依赖的最小 Web 控制台，服务端使用默认静态根时入口为 **`http://127.0.0.1:8765/static/index.html`**（`--static-root` 可覆盖目录，`--no-web-ui` 可关闭）。控制台完全复用既有受限 `/static` 路由——页面本身公开、不含任何数据。

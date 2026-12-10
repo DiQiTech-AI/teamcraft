@@ -175,7 +175,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import commands as commands_core
 from .. import delivery as delivery_core
-from .. import domain, fresh_start, leader, recovery, scheduler, verification, wake
+from .. import domain, fresh_start, leader, milestones, recovery, scheduler, verification, wake
 from ..errors import (
     AttemptSlotOccupiedError,
     CommandStateConflictError,
@@ -243,6 +243,9 @@ KIND_CEO_WAKE_REQUEST = "ceo.wake_request"
 KIND_SCHEDULER_PAUSE = "scheduler.pause"
 KIND_SCHEDULER_RESUME = "scheduler.resume"
 KIND_APPROVAL_DECISION = "verification.approval"
+KIND_MILESTONE_CREATE = "project.milestone.create"
+KIND_MILESTONE_UPDATE = "project.milestone.update"
+KIND_MILESTONE_ASSIGN = "project.milestone.assign"
 
 #: Holder id for the short-lived lease the approval-tier routes acquire
 #: through the normal Leader protocol (never steals a live lease).
@@ -561,6 +564,27 @@ class SchedulerControlRequest(BaseModel):
     project_id: str
     actor: str = Field(min_length=1, max_length=1024)
     reason: str = Field(min_length=1, max_length=1024)
+
+
+class MilestoneCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=2048)
+    description: str = Field(default="", max_length=16384)
+    status: str = Field(default="planned", max_length=32)
+    position: int = Field(default=0, ge=0)
+
+
+class MilestoneUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, max_length=2048)
+    description: str | None = Field(default=None, max_length=16384)
+    status: str | None = Field(default=None, max_length=32)
+    position: int | None = Field(default=None, ge=0)
+
+
+class MilestoneAssignmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -2063,6 +2087,64 @@ class CommandService:
             command = commands_core.get_command(conn, command_id)
         return {"command": _command_dto(command)}
 
+    # -- Project milestones -------------------------------------------------------
+
+    def create_milestone(self, project_id: str, payload: MilestoneCreateRequest,
+                         key: str) -> tuple[int, dict[str, Any], bool]:
+        project_id = _entity_id(project_id, "project_id")
+        title = _text(payload.title, "title", required=True, max_bytes=MAX_TITLE_BYTES)
+        description = _text(payload.description, "description", required=False, max_bytes=MAX_DESCRIPTION_BYTES)
+        if payload.status not in milestones.MILESTONE_STATUSES:
+            raise ValidationError("unknown milestone status")
+        with self._write() as conn:
+            domain.get_project(conn, project_id)
+            submission = self._submit(conn, kind=KIND_MILESTONE_CREATE, idempotency_key=key,
+                                      payload={"project_id": project_id, "title": title, "description": description,
+                                               "status": payload.status, "position": payload.position},
+                                      evidence={"project_id": project_id})
+            command, stored, replayed = self._replay_or_reuse(submission)
+            if replayed:
+                return 201, {"milestone_id": stored["milestone_id"], "command": _command_dto(command), "replayed": True}, True
+            commands_core.claim_command(conn, command.id)
+            milestone = milestones.create_milestone(conn, project_id, title, description=description,
+                                                     status=payload.status, position=payload.position)
+            confirmed = commands_core.confirm_command(conn, command.id, result_json=_dump({"milestone_id": milestone.id}))
+            return 201, {"milestone_id": milestone.id, "command": _command_dto(confirmed), "replayed": False}, False
+
+    def update_milestone(self, project_id: str, milestone_id: str, payload: MilestoneUpdateRequest,
+                         key: str) -> tuple[int, dict[str, Any], bool]:
+        project_id, milestone_id = _entity_id(project_id, "project_id"), _entity_id(milestone_id, "milestone_id")
+        changes = payload.model_dump(exclude_none=True)
+        if not changes: raise ValidationError("at least one milestone field is required")
+        if "title" in changes: changes["title"] = _text(changes["title"], "title", required=True, max_bytes=MAX_TITLE_BYTES)
+        if "description" in changes: changes["description"] = _text(changes["description"], "description", required=False, max_bytes=MAX_DESCRIPTION_BYTES)
+        if changes.get("status") not in (None, *milestones.MILESTONE_STATUSES): raise ValidationError("unknown milestone status")
+        with self._write() as conn:
+            domain.get_project(conn, project_id)
+            submission = self._submit(conn, kind=KIND_MILESTONE_UPDATE, idempotency_key=key,
+                                      payload={"project_id": project_id, "milestone_id": milestone_id, **changes}, evidence={"project_id": project_id})
+            command, _, replayed = self._replay_or_reuse(submission)
+            if replayed: return 200, {"milestone_id": milestone_id, "command": _command_dto(command), "replayed": True}, True
+            commands_core.claim_command(conn, command.id)
+            milestones.update_milestone(conn, project_id, milestone_id, **changes)
+            confirmed = commands_core.confirm_command(conn, command.id, result_json=_dump({"milestone_id": milestone_id}))
+            return 200, {"milestone_id": milestone_id, "command": _command_dto(confirmed), "replayed": False}, False
+
+    def assign_milestone_task(self, project_id: str, milestone_id: str, payload: MilestoneAssignmentRequest,
+                              key: str) -> tuple[int, dict[str, Any], bool]:
+        project_id, milestone_id, task_id = _entity_id(project_id, "project_id"), _entity_id(milestone_id, "milestone_id"), _entity_id(payload.task_id, "task_id")
+        with self._write() as conn:
+            domain.get_project(conn, project_id)
+            task = domain.get_task(conn, task_id)
+            submission = self._submit(conn, kind=KIND_MILESTONE_ASSIGN, idempotency_key=key,
+                                      payload={"project_id": project_id, "milestone_id": milestone_id, "task_id": task_id}, evidence={"project_id": project_id, "task_id": task_id, "task_version": task.version})
+            command, _, replayed = self._replay_or_reuse(submission)
+            if replayed: return 200, {"milestone_id": milestone_id, "task_id": task_id, "command": _command_dto(command), "replayed": True}, True
+            commands_core.claim_command(conn, command.id)
+            milestones.assign_task(conn, project_id, milestone_id, task_id)
+            confirmed = commands_core.confirm_command(conn, command.id, result_json=_dump({"milestone_id": milestone_id, "task_id": task_id}))
+            return 200, {"milestone_id": milestone_id, "task_id": task_id, "command": _command_dto(confirmed), "replayed": False}, False
+
 
 # ---------------------------------------------------------------------------
 # Router
@@ -2278,6 +2360,20 @@ def build_command_router(
     ) -> Any:
         key = _idempotency_key(request)
         return _respond(lambda: service.update_policy(task_id, payload, key))
+
+    # -- Project milestones ---------------------------------------------------
+
+    @router.post("/projects/{project_id}/milestones")
+    def create_milestone(project_id: str, request: Request, payload: MilestoneCreateRequest) -> Any:
+        return _respond(lambda: service.create_milestone(project_id, payload, _idempotency_key(request)))
+
+    @router.patch("/projects/{project_id}/milestones/{milestone_id}")
+    def update_milestone(project_id: str, milestone_id: str, request: Request, payload: MilestoneUpdateRequest) -> Any:
+        return _respond(lambda: service.update_milestone(project_id, milestone_id, payload, _idempotency_key(request)))
+
+    @router.post("/projects/{project_id}/milestones/{milestone_id}/tasks")
+    def assign_milestone_task(project_id: str, milestone_id: str, request: Request, payload: MilestoneAssignmentRequest) -> Any:
+        return _respond(lambda: service.assign_milestone_task(project_id, milestone_id, payload, _idempotency_key(request)))
 
     # -- CEO / scheduler / approvals ----------------------------------------------
 

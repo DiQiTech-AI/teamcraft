@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>TeamCraft · 项目运行台</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="relationships.css">
+  <script src="relationships.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">T</span>TeamCraft</div>
+    <nav id="nav" aria-label="运行台导航">
+      <button data-view="overview">总览</button><button data-view="agents">成员</button>
+      <button data-view="milestones">里程碑与依赖</button><button data-view="events">事件与通知</button>
+    </nav>
+    <a class="classic" href="../index.html">经典控制台 ↗</a>
+  </aside>
+  <div class="shell">
+    <header><h1 id="page-title">项目总览</h1>
+      <div class="toolbar"><label>项目 <select id="project-select"></select></label>
+        <button id="refresh">刷新</button><button id="access">连接设置</button></div>
+    </header>
+    <section id="connection" hidden>
+      <form id="login"><label>本地会话令牌 <input id="token" type="password" autocomplete="off" required></label>
+        <button>连接</button><button type="button" id="forget">清除令牌</button></form>
+      <small>令牌保存在项目目录的 .teamcraft/api/session-token 文件中。</small>
+    </section>
+    <div class="sync"><span id="signal">等待连接</span><time id="synced"></time></div>
+    <p id="error" role="alert" hidden></p>
+    <main id="main"></main>
+  </div>
+  <dialog id="detail"><div class="dialog-head"><h2 id="detail-title"></h2><button id="close">关闭</button></div><div id="detail-body"></div></dialog>
+</body>
+</html>

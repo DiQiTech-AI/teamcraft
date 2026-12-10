@@ -107,6 +107,7 @@ def create_app(
     query_service: QueryService | None = None,
     event_stream_config: SseConfig | None = None,
     command_service: CommandService | None = None,
+    instance_id: str | None = None,
 ) -> FastAPI:
     """Build the guarded API application.
 
@@ -181,7 +182,8 @@ def create_app(
         except Exception:  # pragma: no cover - defensive for stores
             return ()
 
-    register_health_routes(app, registry, secret_provider=_secret_provider)
+    register_health_routes(app, registry, secret_provider=_secret_provider,
+                           instance_id=instance_id)
     register_static_routes(app, static_root)
 
     if query_service is not None:

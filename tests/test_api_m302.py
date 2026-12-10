@@ -798,6 +798,31 @@ class StoreAvailabilityTests(unittest.TestCase):
 
 @requires_web
 class PopulatedReadTests(PopulatedM302Fixture):
+    def test_roster_scopes_members_and_exposes_only_selected_launch_settings(self):
+        project_id = self.fixture["project"].id
+        conn = self.rw()
+        try:
+            other = domain.create_project(conn, "other", self.root + "/other")
+            with storage.transaction(conn):
+                conn.execute(
+                    "UPDATE members SET agent_args_json=?, opencode_config_content=?",
+                    (json.dumps(["--model", "example-v1", "-c", 'model_reasoning_effort="high"']),
+                     json.dumps({"private_setting": "must-stay-private"})),
+                )
+        finally:
+            conn.close()
+        endpoint = f"/api/v1/projects/{project_id}/roster"
+        self.assertEqual(self.client.get(endpoint).status_code, 401)
+        response = self.get(endpoint)
+        member, = self.assert_ok(response)["items"]
+        self.assertEqual(member["configured_model"], "example-v1")
+        self.assertEqual(member["reasoning_effort"], "high")
+        self.assertIsNone(member["reported_model"])
+        self.assertTrue(member["task_title"])
+        self.assertTrue(member["session_state"])
+        self.assertNotIn("must-stay-private", response.text)
+        self.assertEqual(self.assert_ok(self.get(f"/api/v1/projects/{other.id}/roster"))["items"], [])
+
     def test_projects_same_source(self) -> None:
         body = self.assert_ok(self.get("/api/v1/projects"))
         self.assertEqual(body["page"]["total"], 1)

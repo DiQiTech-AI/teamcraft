@@ -1,0 +1,60 @@
+.relation-panel {
+  margin-block: 1rem;
+}
+.relation-picker {
+  min-width: 8rem;
+}
+.relation-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.relation-row {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(5rem,0.6fr) minmax(0,1fr);
+  align-items: center;
+  gap: 0.6rem 1rem;
+  padding: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+.relation-row:last-child {
+  border: 0;
+}
+.relation-endpoint {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.relation-endpoint strong {
+  font-size: 0.875rem;
+}
+.relation-endpoint small, .relation-evidence, .relation-empty {
+  color: var(--muted);
+}
+.relation-direction {
+  color: var(--cyan);
+  font-size: 0.75rem;
+  text-align: center;
+}
+.relation-direction::after {
+  display: block;
+  content: "";
+  height: 6px;
+  background: currentColor;
+  clip-path: polygon(0 44%,94% 44%,94% 0,100% 50%,94% 100%,94% 60%,0 60%);
+}
+.relation-evidence {
+  grid-column: 1/-1;
+  font: 0.7rem/1.5 ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+.relation-empty {
+  padding: 1rem;
+}
+@media (max-width: 600px) {
+  .relation-row { gap: 0.4rem; padding: 0.65rem; }
+  .relation-endpoint { padding: 0.45rem; }
+}

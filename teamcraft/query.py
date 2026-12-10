@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -54,7 +55,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import providers, storage, usage
+from . import milestones, providers, storage, usage
 from .commands import COMMAND_STATES
 from .domain import (
     ATTEMPT_STATUSES,
@@ -62,7 +63,13 @@ from .domain import (
     TASK_KINDS,
     TASK_STATUSES,
 )
-from .errors import NotFoundError, TeamCraftError, ValidationError
+from .errors import (
+    ConflictError,
+    DomainError,
+    NotFoundError,
+    TeamCraftError,
+    ValidationError,
+)
 from .ids import require_entity_id
 
 # ---------------------------------------------------------------------------
@@ -679,6 +686,65 @@ def _member_dto(row: Any) -> dict[str, Any]:
     return dto
 
 
+def _console_observations(database: Path, root: str, team_id: str) -> tuple[str | None, dict]:
+    """Read the supervisor's atomically replaced, host-verified observations."""
+    path = database.parent / "console-observation.json"
+    try:
+        with path.open("rb") as stream:
+            data = json.loads(stream.read(1024 * 1024))
+        stored_root = data.get("project_root") if isinstance(data, dict) else None
+        if (not isinstance(data, dict)
+                # Fail closed on a blank root: realpath("") resolves to the
+                # server cwd, which must never satisfy the comparison.
+                or not isinstance(stored_root, str) or not stored_root.strip()
+                # Review #4: both writer and reader normalize through realpath,
+                # so a symlinked root spelling on either side still matches.
+                or os.path.realpath(stored_root) != os.path.realpath(root)
+                or data.get("schema_version") != 1 or data.get("team_id") != team_id
+                or data.get("session_match") is not True or data.get("error_kind")
+                or not isinstance(data.get("members"), list)):
+            return None, {}
+        when = datetime.fromisoformat(data["observed_at"].replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            return None, {}
+        items = {item["name"]: item for item in data["members"]
+                 if isinstance(item, dict) and isinstance(item.get("name"), str)}
+        return when.isoformat(), items
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError):
+        return None, {}
+
+
+def _launch_models(row: sqlite3.Row) -> tuple[str | None, str | None]:
+    """Project only model and effort from private launch configuration."""
+    config = _parse_json_container(row["opencode_config_content"])
+    model = config.get("model") if isinstance(config, dict) else None
+    effort = None
+    args = _parse_json_container(row["agent_args_json"])
+    tokens = iter(args if isinstance(args, list) else ())
+    for token in tokens:
+        if not isinstance(token, str):
+            continue
+        key, equal, val = token.partition("=")
+        if key in {"--model", "-m"}:
+            model = val if equal else next(tokens, None)
+        elif key in {"--config", "-c"}:
+            value = val if equal else next(tokens, None)
+            if isinstance(value, str):
+                setting, _, literal = value.partition("=")
+                if setting == "model_reasoning_effort":
+                    effort = literal.strip('"')
+                elif setting == "model":
+                    model = literal.strip('"')
+    # Config blobs and other arguments can contain credentials. Only return
+    # recognized identifier values, never the command line or config itself.
+    def identifier(value: Any) -> str | None:
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}", value):
+            return value
+        return None
+
+    return identifier(model), identifier(effort)
+
+
 _CEO_INIT_COLUMNS = (
     "project_id, canonical_ceo_name, state, team_id, teamcraft_session_id,"
     " native_session_id, terminal_id, protocol_version, protocol_hash,"
@@ -864,6 +930,7 @@ class QueryService:
         """One consistent read snapshot of a project's layered state."""
 
         with self._read() as conn:
+            conn.execute("BEGIN")
             project = _project_dto(self._require_project(conn, project_id))
 
             def group_by_status(sql: str, params: tuple[Any, ...], canonical: tuple[str, ...]) -> dict[str, int]:
@@ -899,6 +966,8 @@ class QueryService:
                 (project["id"],),
                 tuple(sorted(WAKE_STATES)),
             )
+            # SSE cursors span every project in this database.
+            stream_cursor = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
             event_seq = int(
                 conn.execute(
                     "SELECT COALESCE(MAX(seq), 0) FROM events WHERE project_id = ?",
@@ -929,11 +998,57 @@ class QueryService:
                 "wakes_by_state": wakes_by_state,
             },
             "event_seq": event_seq,
+            "stream_cursor": stream_cursor,
             "wake_cursor": (
                 _wake_cursor_dto(cursor_row) if cursor_row is not None else None
             ),
             "ceo_initialization_state": ceo_state,
         }
+
+    def list_milestones(self, project_id: str) -> dict[str, Any]:
+        """Return project-plan milestones with task progress and DAG edges.
+
+        This projection intentionally derives counts from the task authority,
+        never from agent liveness or attempt state.
+        """
+        project_id = _entity_id(project_id, "project_id")
+        with self._read() as conn:
+            conn.execute("BEGIN")
+            self._require_project(conn, project_id)
+            stages = milestones.project_milestones(conn, project_id)
+            tasks = {
+                task_id: {"id": task_id, "title": _clip_bytes(title, MAX_TITLE_BYTES)[0],
+                          "status": state, "depends_on": [], "required_by": []}
+                for task_id, title, state in conn.execute(
+                    "SELECT id, title, status FROM tasks WHERE project_id=?", (project_id,)
+                )
+            }
+            for task_id, dependency in conn.execute(
+                "SELECT d.task_id, d.depends_on_id FROM task_dependencies d"
+                " JOIN tasks t ON t.id=d.task_id WHERE t.project_id=? ORDER BY d.task_id, d.depends_on_id",
+                (project_id,),
+            ):
+                if dependency in tasks:
+                    tasks[task_id]["depends_on"].append(dependency)
+                    tasks[dependency]["required_by"].append(task_id)
+        items = []
+        for stage in stages:
+            assigned = [tasks[key] for key in stage.task_ids if key in tasks]
+            accepted = sum(task["status"] == "done" for task in assigned)
+            blocked = sum(task["status"] == "blocked" or
+                          any(tasks[key]["status"] != "done" for key in task["depends_on"])
+                          for task in assigned)
+            items.append({
+                "id": stage.id, "project_id": project_id,
+                "title": _clip_bytes(stage.title, MAX_TITLE_BYTES)[0],
+                "description": _clip_bytes(stage.description, MAX_TEXT_BYTES)[0],
+                "status": stage.status, "position": stage.position,
+                "created_at": stage.created_at, "updated_at": stage.updated_at,
+                "task_counts": {"total": len(assigned), "done": accepted,
+                                "open": len(assigned) - accepted, "blocked": blocked},
+                "tasks": assigned,
+            })
+        return {"items": items, "total": len(items)}
 
     # -- Tasks ---------------------------------------------------------------
 
@@ -1365,6 +1480,108 @@ class QueryService:
 
     # -- Agents and runtime members -------------------------------------------
 
+    def project_roster(self, project_id: str, *, limit: int | None = None,
+                       offset: int | None = None) -> dict[str, Any]:
+        """Current runtime members, scoped by their runtime root and Task."""
+        page_limit, page_offset = _page(limit, offset)
+        with self._read() as conn:
+            conn.execute("BEGIN")
+            project = _project_dto(self._require_project(conn, project_id))
+            conn.row_factory = sqlite3.Row
+            scope = """
+                FROM members m
+                JOIN runtime_meta r ON r.id = 1
+                LEFT JOIN tasks t ON t.id = m.task_id
+                WHERE r.project_root = ?
+                  AND (m.task_id IS NULL OR t.project_id = ?)
+            """
+            params = (project["repo_path"], project_id)
+            total = conn.execute("SELECT COUNT(*) " + scope, params).fetchone()[0]
+            columns = ", ".join("m." + col.strip() for col in _MEMBER_COLUMNS.split(","))
+            rows = conn.execute(
+                f"SELECT {columns}, t.title AS task_title, t.status AS task_status " + scope
+                + " ORDER BY m.created_at, m.name LIMIT ? OFFSET ?",
+                (*params, page_limit, page_offset),
+            ).fetchall()
+            team = conn.execute("SELECT team_id FROM runtime_meta WHERE project_root=?",
+                                (project["repo_path"],)).fetchone()
+            timestamp, observations = (_console_observations(
+                self.database_path, project["repo_path"], team[0]
+            ) if team else (None, {}))
+            members = []
+            for row in rows:
+                member = _member_dto(row)
+                configured, effort = _launch_models(row)
+                runtime = conn.execute(
+                    """
+                    SELECT a.status AS attempt_status, a.started_at, a.finished_at, a.branch,
+                           s.state AS session_state, s.last_observed_at,
+                           g.model AS agent_model, g.provider AS agent_provider,
+                           (SELECT MAX(recorded_at) FROM worker_reports w
+                            WHERE w.attempt_id = a.id) AS last_report_at
+                    FROM attempts a JOIN tasks t ON t.id = a.task_id
+                    LEFT JOIN agents g ON g.id = a.agent_id
+                    LEFT JOIN sessions s ON s.id = ? AND s.attempt_id = a.id
+                    WHERE a.id = ? AND t.id = ? AND t.project_id = ?
+                    """, (row["session_id"], row["attempt_id"], row["task_id"], project_id)
+                ).fetchone()
+                records = []
+                selected = {}
+                degraded = False
+                if runtime:
+                    try:
+                        selection = providers.get_attempt_capabilities(conn, row["attempt_id"])
+                        selected = (selection or {}).get("selection", {})
+                        usage_rows = conn.execute(
+                            "SELECT payload_json FROM events"
+                            " WHERE project_id=? AND attempt_id=? AND kind=? ORDER BY seq",
+                            (project_id, row["attempt_id"], usage.USAGE_EVENT),
+                        )
+                        records = [usage.decode_usage_event(item[0]) for item in usage_rows]
+                    except (ConflictError, DomainError):
+                        # Review M1: one malformed ledger record (usage event or
+                        # capability snapshot) must not 500 the roster.  Degrade
+                        # THIS member's ledger-derived fields to null; every
+                        # other member and the endpoint itself stay intact.
+                        degraded = True
+                        selected = {}
+                        records = []
+                observed = next((record for record in reversed(records) if record.model), None)
+                reported = observed.model if observed else None
+                configured = configured or selected.get("model") or (runtime and runtime["agent_model"])
+                provider = ((observed and observed.provider) or selected.get("provider")
+                            or (runtime and runtime["agent_provider"]))
+                if not provider and row["kind"] == "opencode" and configured and "/" in configured:
+                    provider = configured.split("/", 1)[0]
+                member.update(
+                    configured_model=configured, reported_model=reported,
+                    model=None if degraded else (reported or configured),
+                    provider=None if degraded else provider,
+                    reasoning_effort=effort,
+                    task_status=row["task_status"],
+                    usage=(None if degraded
+                           else self._usage_totals_dto(usage.UsageTotals.compute(records))),
+                    **_text_field(row["task_title"], MAX_TITLE_BYTES, "task_title"),
+                )
+                for field in ("attempt_status", "started_at", "finished_at", "branch",
+                              "session_state", "last_observed_at", "last_report_at"):
+                    member[field] = runtime[field] if runtime else None
+                observation = observations.get(member["name"])
+                member["observation_state"] = None
+                member["observation_time"] = None
+                if (observation and observation.get("pane_id") == member["pane_id"]
+                        and observation.get("terminal_id") == member["terminal_id"]):
+                    live = observation.get("agent_state")
+                    member["observation_state"] = (
+                        live if isinstance(live, str) and live in {
+                            "working", "idle", "done", "blocked", "missing", "starting",
+                            "error", "failed", "exited"
+                        } and not observation.get("inspection_error") else "unknown"
+                    )
+                    member["observation_time"] = timestamp
+                members.append(member)
+        return _page_payload(members, page_limit, page_offset, total)
+
     def list_agents(self, *, limit: int | None = None, offset: int | None = None) -> dict[str, Any]:
         page_limit, page_offset = _page(limit, offset)
         with self._read() as conn:
@@ -1479,6 +1696,7 @@ class QueryService:
         attempt_id: str | None = None,
         kind: str | None = None,
         after_seq: int | None = None,
+        newest_first: bool = False,
         limit: int | None = None,
         offset: int | None = None,
     ) -> dict[str, Any]:
@@ -1521,7 +1739,8 @@ class QueryService:
             rows = conn.execute(
                 f"SELECT {_EVENT_COLUMNS} FROM events WHERE {where}"
                 # Durable seq is the ordering authority (review 9.1 M3-03).
-                " ORDER BY seq ASC LIMIT ? OFFSET ?",
+                + (" ORDER BY seq DESC" if newest_first else " ORDER BY seq ASC")
+                + " LIMIT ? OFFSET ?",
                 (*params, page_limit, page_offset),
             ).fetchall()
         return _page_payload([_event_dto(row) for row in rows], page_limit, page_offset, total)

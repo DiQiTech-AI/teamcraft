@@ -107,7 +107,8 @@ def record_worker_report(conn: storage.TeamCraftConnection, report: str | dict[s
         if (brief.task_version != value["task_version"] or brief.brief_digest != value["brief_digest"]): raise ValidationError("report evidence does not match immutable Attempt Brief")
         # The live Task version is checked too: a later task/evidence change
         # invalidates old report bindings rather than allowing stale progress.
-        if domain.get_task(conn, attempt.task_id).version != brief.task_version: raise ValidationError("report is stale because Task evidence version changed")
+        task = domain.get_task(conn, attempt.task_id)
+        if task.version != brief.task_version: raise ValidationError("report is stale because Task evidence version changed")
         canonical = _canonical(value)
         row = conn.execute("SELECT task_id, attempt_id, task_version, brief_digest, milestone_id, report_digest, artifact_digest, recorded_at, report_json FROM worker_reports WHERE attempt_id=? AND report_digest=?", (attempt.id, value["report_digest"])).fetchone()
         if row is not None:
@@ -139,8 +140,15 @@ def record_worker_report(conn: storage.TeamCraftConnection, report: str | dict[s
         if value["report_kind"] == "final":
             if attempt.status != "active": raise ValidationError("final report requires an executing Attempt")
             domain.transition_attempt(conn, attempt.id, "finish", result_json=canonical, clock=clock)
-            append_event(conn, "attempt.execution_finished", task_id=attempt.task_id, attempt_id=attempt.id,
-                payload_json=json.dumps({"outcome": value["outcome"], "report_digest": value["report_digest"]}, sort_keys=True), clock=clock)
+            # Wake intake is project scoped. Persist the actionable completion
+            # in the same transaction as the final report and Attempt state.
+            append_event(
+                conn, "attempt.execution_finished",
+                project_id=task.project_id, task_id=task.id, attempt_id=attempt.id,
+                payload_json=json.dumps({
+                    "outcome": value["outcome"], "report_digest": value["report_digest"],
+                }, sort_keys=True), clock=clock,
+            )
             # M5-04: every durable FINAL report — completed, blocked or failed
             # alike — projects exactly one row into the usage ledger.  Final
             # is the accounting unit per Attempt (progress reports are

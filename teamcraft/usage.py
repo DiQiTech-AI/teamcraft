@@ -626,7 +626,7 @@ def record_price_snapshot(conn: storage.TeamCraftConnection, project_id: str,
     return event
 
 
-def _decode_usage_row(payload_json: str) -> UsageRecord:
+def decode_usage_event(payload_json: str) -> UsageRecord:
     try:
         payload = json.loads(str(payload_json))
         record = UsageRecord.from_payload(payload["record"])
@@ -664,7 +664,7 @@ def list_usage(conn: storage.TeamCraftConnection, project_id: str, *,
         " ORDER BY seq ASC", (project_id, USAGE_EVENT)).fetchall()
     records: list[UsageRecord] = []
     for row in rows:
-        record = _decode_usage_row(str(row[0]))
+        record = decode_usage_event(str(row[0]))
         if role is not None and record.role != role:
             continue
         if locality is not None and record.locality != locality:
@@ -686,7 +686,7 @@ def get_usage(conn: storage.TeamCraftConnection, project_id: str,
         "SELECT payload_json FROM events WHERE project_id = ? AND kind = ?"
         " ORDER BY seq ASC", (project_id, USAGE_EVENT)).fetchall()
     for row in rows:
-        record = _decode_usage_row(str(row[0]))
+        record = decode_usage_event(str(row[0]))
         if record.usage_id == usage_id:
             return record
     raise NotFoundError(f"usage record not found: {usage_id}")

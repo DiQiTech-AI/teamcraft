@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from threading import Event, Thread
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -103,6 +104,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="enable uvicorn access logging (headers, and therefore tokens, "
         "are never logged)",
     )
+    parser.add_argument("--instance-id", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--observe-teamctl", help=argparse.SUPPRESS)
+    parser.add_argument("--observe-interval", type=float, default=5, help=argparse.SUPPRESS)
+    parser.add_argument("--dispatch-wakes", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
@@ -164,6 +169,7 @@ def make_server(
         static_root=config.static_root,
         query_service=query_service,
         command_service=command_service,
+        instance_id=args.instance_id,
     )
     server = uvicorn.Server(
         uvicorn.Config(
@@ -173,6 +179,7 @@ def make_server(
             access_log=bool(args.access_log),
             log_config=None,
             env_file=None,
+            timeout_graceful_shutdown=3 if args.instance_id else None,
         )
     )
     return server, store, args
@@ -207,10 +214,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             server.config.host,
             server.config.port,
         )
+    stop_observer = Event()
+    if args.observe_teamctl:
+        from ..console_worker import loop
+        observer = Thread(
+            target=loop,
+            args=(Path(args.observe_teamctl), Path(args.project_root),
+                  args.observe_interval, args.dispatch_wakes, stop_observer,
+                  lambda: server.started and not server.should_exit),
+            daemon=True,
+        )
+        observer.start()
     try:
         server.run()
     except KeyboardInterrupt:  # pragma: no cover - interactive
         return 130
+    finally:
+        stop_observer.set()
     return 0
 
 

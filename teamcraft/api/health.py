@@ -179,6 +179,7 @@ def register_health_routes(
     registry: HealthRegistry,
     *,
     secret_provider: Callable[[], tuple[str, ...]] = lambda: (),
+    instance_id: str | None = None,
 ) -> None:
     """Mount the public health surface on ``app``."""
 
@@ -196,7 +197,10 @@ def register_health_routes(
 
     @app.get("/api/v1/health/live")
     async def health_live() -> dict[str, object]:
-        return {"status": "alive", "process": process_info()}
+        result: dict[str, object] = {"status": "alive", "process": process_info()}
+        if instance_id is not None:
+            result["instance_id"] = instance_id
+        return result
 
     @app.get("/api/v1/health/ready")
     async def health_ready() -> dict[str, object]:

@@ -4391,7 +4391,7 @@ def _wake_prompt(store: StateStore, wake_item: Any, target_session_id: str) -> s
     conn = store._connect()
     try:
         rows = conn.execute(
-            "SELECT e.seq,e.kind,e.payload_json FROM wake_events we JOIN events e ON e.seq=we.event_seq "
+            "SELECT e.seq,e.kind,e.payload_json,e.task_id,e.attempt_id FROM wake_events we JOIN events e ON e.seq=we.event_seq "
             "WHERE we.wake_id=? ORDER BY e.seq LIMIT 40",
             (wake_item.id,),
         ).fetchall()
@@ -4405,6 +4405,10 @@ def _wake_prompt(store: StateStore, wake_item: Any, target_session_id: str) -> s
         except (TypeError, json.JSONDecodeError):
             payload = {"invalid_payload": True}
         item = {"seq": int(row[0]), "kind": str(row[1]), "payload": payload}
+        if row[3] is not None:
+            item["task_id"] = str(row[3])
+        if row[4] is not None:
+            item["attempt_id"] = str(row[4])
         encoded = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         encoded_size = len(encoded.encode("utf-8"))
         if encoded_size > 2048 or budget - encoded_size < 0:

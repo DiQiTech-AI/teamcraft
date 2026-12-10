@@ -504,6 +504,19 @@ The authenticated write surface (`teamcraft/api/command.py`, mounted by `python3
 
 Not claimed: delivery/router policy *execution* semantics belong to M4; occupied-attempt cancellation is recorded but performed by the fenced runtime executor; everything above is verified by automated tests only, and live browser/E2E against this tree was not performed at that time. GitHub Actions was likewise recorded as not run then; run `46279978536` (green 4/4) is now the governing CI record, and it covers only the offline unittest + skill suites and install/packaging checks — not the real Herdr Harness, real cloud transport, or real oMLX/OpenCode calls.
 
+## Background project console
+
+From an initialized project with TeamCraft and its API dependencies installed, run:
+
+```sh
+python -m teamcraft.supervisor start
+python -m teamcraft.supervisor status
+```
+
+Open the [project console](http://127.0.0.1:8765/static/next/index.html) and enter the local token from `.teamcraft/api/session-token`. The [classic console](http://127.0.0.1:8765/static/index.html) continues to serve its existing workflows on the same API. To run alongside an existing server, pass `start --port 8766` and open that port. Use `python -m teamcraft.supervisor logs` to inspect logs and `python -m teamcraft.supervisor stop` to stop the managed process. Both interfaces use the existing v17 database.
+
+Member observation runs every five seconds when the project has its TeamCraft skill installed. To enable automatic delivery to an initialized CEO, stop the managed instance and start it again with `python -m teamcraft.supervisor start --dispatch-wakes`. The dispatcher delegates delivery and identity checks to the project's `teamctl.py`; acknowledgement is recorded separately from submission.
+
 ## Web console (M3-05 — implemented, API-integration verified)
 
 The API now serves a dependency-free minimal console from the bundle at `teamcraft/api/web/`, reachable at **`http://127.0.0.1:8765/static/index.html`** when the server runs with the default static root (no extra flags; `--static-root` overrides, `--no-web-ui` disables). It is served through the exact same confined `/static` route as every other asset — the shell itself is public and contains no data.
