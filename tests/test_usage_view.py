@@ -1,0 +1,423 @@
+"""Lane A5 — usage harness/model grouping + savings panel (API + web/next assets).
+
+The contract pinned here (roadmap M5-05 extension, "cloud = harness CLI"):
+
+* ``GET /projects/{id}/usage`` and ``GET /tasks/{id}/usage`` carry
+  ``breakdown.by_harness`` / ``by_model`` / ``by_harness_model`` over the
+  WHOLE filtered ledger set (pagination narrows ``items`` only).  NULL
+  harness/model stays a visible ``unavailable`` group — never dropped,
+  never assumed — and every group total reuses the shared totals DTO
+  (known sums, unknown counts, completeness labels).
+* ``savings.local_tokens`` / ``cloud_tokens`` are exact REPORTED figures:
+  NULL stays NULL (never zero), partial sides keep the strict total NULL
+  and label how many contributors were unknown.
+* ``savings.avoided_cloud_cost_microunits`` is an ESTIMATE that exists only
+  when a registered PriceSnapshot covers every local record and its tokens
+  are complete (``usage.estimate_cost_microunits``); it is labelled
+  ``estimated`` with its ``price_version`` and a coverage verdict
+  (complete/partial + the count of records missing tokens).  With no price
+  registered it stays null WITH reasons — never a number.  A partially
+  priced total is never presented as a total either.
+* No percentage saving is ever emitted: nothing on this surface computes an
+  unconditional "saved 80%" claim, and the web/next assets never hardcode
+  one.
+* The web/next usage view renders via createElement/textContent only — no
+  innerHTML or other dynamic sinks — and shows "unavailable" (not a number)
+  when no price is registered.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+try:  # the API needs the web stack; asset tests stay runnable without it
+    from fastapi.testclient import TestClient
+
+    from teamcraft.api import create_app
+    from teamcraft.query import QueryService
+
+    WEB_AVAILABLE = True
+except ImportError:  # pragma: no cover - depends on CI install order
+    WEB_AVAILABLE = False
+
+from teamcraft import domain, fresh_start, storage, usage
+
+ERROR_KEYS = {"code", "message", "details", "request_id"}
+NEXT_DIR = (Path(__file__).resolve().parents[1] / "teamcraft" / "api"
+            / "web" / "next")
+
+#: Rendering sinks the console must never contain (hostile free text rides
+#: as text nodes only) — same discipline as the M3-05 console pin.
+FORBIDDEN_SINKS = (
+    "innerHTML",
+    "outerHTML",
+    "document.write",
+    "insertAdjacentHTML",
+    "new Function",
+    "eval(",
+    "localStorage",
+)
+
+STAMP = "2026-12-01T09:00:00+00:00"
+
+
+class FixedClock:
+    def __init__(self, value: datetime) -> None:
+        self.value = value
+
+    def now(self) -> datetime:
+        return self.value
+
+
+def _snapshot(**overrides) -> usage.PriceSnapshot:
+    base = dict(model="m-priced", currency="USD", price_version="2026-12",
+                rates={"input": 2_500_000, "output": 10_000_000,
+                       "cache": 250_000},
+                source="provider_pricing_page",
+                observed_at="2026-11-30T00:00:00+00:00")
+    base.update(overrides)
+    return usage.PriceSnapshot(**base)
+
+
+@unittest.skipUnless(WEB_AVAILABLE, "web test dependencies unavailable")
+class UsageGroupingSavingsApiTests(unittest.TestCase):
+    """The two usage routes over four honest fixture projects."""
+
+    def setUp(self) -> None:
+        self.root = tempfile.mkdtemp(prefix="tc-usage-view-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        fresh_start.initialize_project_root(self.root)
+        self.db_path = os.path.join(self.root, ".teamcraft", "teamcraft.db")
+        self.service = QueryService(self.db_path)
+        self.app = create_app(query_service=self.service)
+        self.client = TestClient(self.app)
+        self.token = self.app.state.token_store.ensure()
+        self.clock = FixedClock(datetime(2026, 12, 1, 10, 0,
+                                         tzinfo=timezone.utc))
+        self.conn = storage.connect(self.db_path)
+        self.addCleanup(self.conn.close)
+        self.fx = self._seed()
+
+    # -- seeding through the authentic core paths --------------------------
+
+    def _project(self, name: str) -> str:
+        # one durable project per repo_path is a core invariant: every
+        # fixture project gets its own (real) repo directory
+        repo = os.path.join(self.root, "repos", name)
+        os.makedirs(repo, exist_ok=True)
+        return domain.create_project(self.conn, name, repo,
+                                     clock=self.clock).id
+
+    def _record(self, project_id: str, record: usage.UsageRecord) -> None:
+        usage.record_usage(self.conn, project_id, record)
+
+    def _seed(self) -> dict:
+        fx: dict = {}
+        fx["priced"] = self._project("priced")
+        fx["unpriced"] = self._project("unpriced")
+        fx["partial"] = self._project("partial")
+        fx["empty"] = self._project("empty")
+
+        # -- priced: complete local tokens + a registered snapshot --------
+        # L1 estimate: 1e6*2.5e6 + 1e5*1e7 + 0*2.5e5 = 3.5e12 -> 3_500_000
+        self._record(fx["priced"], usage.UsageRecord(
+            role="worker", source="worker_report", precision="exact",
+            harness="herdr", model="m-priced", locality="local",
+            input_tokens=1_000_000, output_tokens=100_000, cache_tokens=0,
+            total_tokens=1_100_000, recorded_at=STAMP))
+        # L2 estimate: 5e5*2.5e6 + 5e4*1e7 + 1e3*2.5e5 = 1_750_250
+        self._record(fx["priced"], usage.UsageRecord(
+            role="worker", source="worker_report", precision="exact",
+            harness="herdr", model="m-priced", locality="local",
+            input_tokens=500_000, output_tokens=50_000, cache_tokens=1_000,
+            total_tokens=551_000, recorded_at=STAMP))
+        self._record(fx["priced"], usage.UsageRecord(
+            role="worker", source="worker_report", precision="exact",
+            harness="opencode", model="cloud-m", locality="cloud",
+            input_tokens=2_000_000, output_tokens=200_000, cache_tokens=0,
+            total_tokens=2_200_000, recorded_at=STAMP))
+        # locality/harness/model all unknown: visible, never assumed.
+        self._record(fx["priced"], usage.UsageRecord(
+            role="verifier", source="verification_run",
+            precision="unavailable", recorded_at=STAMP))
+        usage.record_price_snapshot(self.conn, fx["priced"], _snapshot())
+
+        # -- unpriced: local tokens complete, NO snapshot ever registered --
+        self._record(fx["unpriced"], usage.UsageRecord(
+            role="worker", source="worker_report", precision="exact",
+            harness="herdr", model="m-noprice", locality="local",
+            input_tokens=1_000, output_tokens=200, cache_tokens=0,
+            total_tokens=1_200, recorded_at=STAMP))
+
+        # -- partial: one local record missing output/cache tokens ---------
+        self._record(fx["partial"], usage.UsageRecord(
+            role="worker", source="worker_report", precision="exact",
+            harness="herdr", model="m-priced", locality="local",
+            input_tokens=1_000, output_tokens=200, cache_tokens=0,
+            total_tokens=1_200, recorded_at=STAMP))
+        self._record(fx["partial"], usage.UsageRecord(
+            role="worker", source="worker_report", precision="exact",
+            harness="herdr", model="m-priced", locality="local",
+            input_tokens=300, recorded_at=STAMP))
+        # a DIFFERENT snapshot identity per project (the event id is derived
+        # from the digest alone, so identical lists collide across projects)
+        usage.record_price_snapshot(
+            self.conn, fx["partial"],
+            _snapshot(observed_at="2026-11-29T00:00:00+00:00"))
+
+        # -- task scope: one bound local record + one unbound cloud record -
+        fx["taskscope"] = self._project("taskscope")
+        task = domain.create_task(self.conn, fx["taskscope"], "task-bound",
+                                  clock=self.clock)
+        fx["task_id"] = task.id
+        # estimate: 1e4*2.5e6 + 1e3*1e7 + 0 = 3.5e10 -> 35_000
+        self._record(fx["taskscope"], usage.UsageRecord(
+            role="worker", source="worker_report", precision="exact",
+            harness="herdr", model="m-priced", locality="local",
+            input_tokens=10_000, output_tokens=1_000, cache_tokens=0,
+            total_tokens=11_000, task_id=task.id, recorded_at=STAMP))
+        self._record(fx["taskscope"], usage.UsageRecord(
+            role="worker", source="worker_report", precision="exact",
+            harness="opencode", model="cloud-m", locality="cloud",
+            input_tokens=5_000, output_tokens=500, cache_tokens=0,
+            total_tokens=5_500, recorded_at=STAMP))
+        usage.record_price_snapshot(
+            self.conn, fx["taskscope"],
+            _snapshot(observed_at="2026-11-28T00:00:00+00:00"))
+        # fx["empty"] stays empty on purpose: unavailable, never zero.
+        return fx
+
+    # -- helpers ------------------------------------------------------------
+
+    def auth(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"}
+
+    def ok(self, path: str, **params) -> dict:
+        query = "&".join(f"{k}={v}" for k, v in params.items())
+        response = self.client.get(path + ("?" + query if query else ""),
+                                   headers=self.auth())
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def project_usage(self, key: str, **params) -> dict:
+        return self.ok(f"/api/v1/projects/{self.fx[key]}/usage", **params)
+
+    # -- grouping -------------------------------------------------------------
+
+    def test_project_usage_groups_by_harness_and_model(self) -> None:
+        body = self.project_usage("priced")
+        breakdown = body["breakdown"]
+        # the pre-existing breakdown dimensions survive untouched
+        self.assertIn("by_role", breakdown)
+        self.assertIn("by_locality", breakdown)
+        for bucket in ("by_harness", "by_model", "by_harness_model"):
+            self.assertIn(bucket, breakdown, f"missing {bucket}")
+        self.assertEqual(set(breakdown["by_harness"]),
+                         {"herdr", "opencode", "unavailable"})
+        self.assertEqual(set(breakdown["by_model"]),
+                         {"m-priced", "cloud-m", "unavailable"})
+        self.assertEqual(set(breakdown["by_harness_model"]),
+                         {"herdr / m-priced", "opencode / cloud-m",
+                          "unavailable / unavailable"})
+        self.assertEqual(breakdown["by_harness"]["herdr"]["record_count"], 2)
+        self.assertEqual(breakdown["by_harness"]["opencode"]["record_count"], 1)
+        # NULL harness stays a VISIBLE group — never dropped, never assumed
+        self.assertEqual(breakdown["by_harness"]["unavailable"]["record_count"], 1)
+
+    def test_group_totals_reuse_the_shared_totals_contract(self) -> None:
+        body = self.project_usage("priced")
+        totals = body["totals"]
+        group = body["breakdown"]["by_harness"]["herdr"]
+        self.assertEqual(set(group), set(totals))  # one DTO contract
+        self.assertEqual(set(group["dimensions"]), set(totals["dimensions"]))
+        for name in totals["dimensions"]:
+            self.assertEqual(set(group["dimensions"][name]),
+                             set(totals["dimensions"][name]))
+        # herdr group: both local records reported input/output/total
+        self.assertEqual(group["dimensions"]["input_tokens"]["known_sum"],
+                         1_500_000)
+        self.assertEqual(group["dimensions"]["input_tokens"]["completeness"],
+                         "complete")
+        self.assertEqual(group["dimensions"]["input_tokens"]["unknown_count"], 0)
+        # the unknown-identity group reported NOTHING: unavailable, not zero
+        ghost = body["breakdown"]["by_harness"]["unavailable"]
+        self.assertEqual(ghost["dimensions"]["input_tokens"]["completeness"],
+                         "unavailable")
+        self.assertIsNone(ghost["dimensions"]["input_tokens"]["known_sum"])
+        self.assertIsNone(ghost["dimensions"]["input_tokens"]["strict_total"])
+        self.assertNotEqual(ghost["dimensions"]["input_tokens"]["known_sum"], 0)
+
+    def test_filters_narrow_grouping_and_savings_together(self) -> None:
+        body = self.project_usage("priced", locality="local")
+        breakdown = body["breakdown"]
+        # the cloud record and the unknown-locality record are out of scope
+        self.assertEqual(set(breakdown["by_harness"]), {"herdr"})
+        self.assertEqual(set(breakdown["by_model"]), {"m-priced"})
+        savings = body["savings"]
+        self.assertEqual(savings["local_records"], 2)
+        self.assertEqual(savings["cloud_records"], 0)
+        self.assertEqual(savings["cloud_tokens"]["completeness"],
+                         "unavailable")
+        self.assertIsNone(savings["cloud_tokens"]["known_sum"])
+        # the estimate itself is unchanged: same two local records priced
+        self.assertEqual(savings["avoided_cloud_cost_microunits"], 5_250_250)
+
+    # -- savings: estimated with a registered price ---------------------------
+
+    def test_savings_is_estimated_with_price_version_and_coverage(self) -> None:
+        savings = self.project_usage("priced")["savings"]
+        self.assertEqual(savings["avoided_cloud_cost_microunits"], 5_250_250)
+        self.assertIs(savings["estimated"], True)  # forever an estimate
+        self.assertEqual(savings["price_version"], "2026-12")
+        self.assertEqual(savings["price_versions"], ["2026-12"])
+        self.assertEqual(savings["currency"], "USD")
+        self.assertEqual(savings["coverage"]["status"], "complete")
+        self.assertEqual(savings["coverage"]["records"], 2)
+        self.assertEqual(savings["coverage"]["missing_token_records"], 0)
+        self.assertIn("estimated", savings["label"])
+        # local tokens are the EXACT reported side (never estimated here)
+        self.assertEqual(savings["local_tokens"]["known_sum"], 1_651_000)
+        self.assertEqual(savings["local_tokens"]["completeness"], "complete")
+        self.assertIn("exact", savings["local_tokens"]["label"])
+        self.assertEqual(savings["cloud_tokens"]["known_sum"], 2_200_000)
+        # the unknown-locality record is visible, never folded into a side
+        self.assertEqual(savings["locality_unknown_records"], 1)
+        self.assertEqual(savings["reasons"], [])
+
+    def test_no_percentage_saving_is_ever_emitted(self) -> None:
+        """The unconditional "saved 80%" claim has no representation."""
+
+        for key in ("priced", "unpriced", "partial", "empty"):
+            payload = self.project_usage(key)
+            serialized = json.dumps(payload)
+            self.assertNotIn("%", serialized,
+                             f"{key}: a percentage leaked into the payload")
+            savings = payload["savings"]
+            for name in savings:
+                lowered = name.lower()
+                self.assertNotIn("percent", lowered)
+                self.assertNotIn("pct", lowered)
+                self.assertNotIn("ratio", lowered)
+
+    # -- savings: null + reason without a registered price --------------------
+
+    def test_savings_is_null_with_reason_without_price(self) -> None:
+        savings = self.project_usage("unpriced")["savings"]
+        self.assertIsNone(savings["avoided_cloud_cost_microunits"])
+        self.assertIsNone(savings["estimated"])  # no figure, nothing to label
+        self.assertTrue(savings["reasons"])
+        self.assertTrue(any("PriceSnapshot" in reason
+                            for reason in savings["reasons"]),
+                        savings["reasons"])
+        self.assertIn("unavailable", savings["label"])
+        # tokens are still exact facts even while the cost stays unavailable
+        self.assertEqual(savings["local_tokens"]["known_sum"], 1_200)
+        self.assertEqual(savings["local_tokens"]["completeness"], "complete")
+        # coverage tracks TOKEN completeness: tokens were complete, yet the
+        # figure stays null because no price was ever registered
+        self.assertEqual(savings["coverage"]["status"], "complete")
+        self.assertEqual(savings["coverage"]["records"], 1)
+        self.assertEqual(savings["coverage"]["missing_token_records"], 0)
+        self.assertEqual(savings["coverage"]["unpriced_records"], 1)
+        self.assertIsNone(savings["price_version"])
+        self.assertEqual(savings["price_versions"], [])
+
+    # -- savings: partial coverage is labelled, never summed -------------------
+
+    def test_coverage_partial_when_tokens_are_missing(self) -> None:
+        savings = self.project_usage("partial")["savings"]
+        self.assertEqual(savings["coverage"]["status"], "partial")
+        self.assertEqual(savings["coverage"]["records"], 2)
+        self.assertEqual(savings["coverage"]["missing_token_records"], 1)
+        # a partially priced total is never presented as a total
+        self.assertIsNone(savings["avoided_cloud_cost_microunits"])
+        self.assertTrue(any("missing token" in reason
+                            for reason in savings["reasons"]),
+                        savings["reasons"])
+        # the local side keeps the NULL-preserving totals discipline too
+        self.assertEqual(savings["local_tokens"]["known_sum"], 1_200)
+        self.assertEqual(savings["local_tokens"]["unknown_count"], 1)
+        self.assertEqual(savings["local_tokens"]["completeness"], "partial")
+        self.assertIsNone(savings["local_tokens"]["strict_total"])
+
+    # -- savings: nothing recorded is unavailable, never zero ------------------
+
+    def test_empty_ledger_is_unavailable_never_zero(self) -> None:
+        body = self.project_usage("empty")
+        self.assertEqual(body["record_count"], 0)
+        savings = body["savings"]
+        self.assertEqual(savings["local_records"], 0)
+        self.assertEqual(savings["cloud_records"], 0)
+        self.assertIsNone(savings["local_tokens"]["known_sum"])
+        self.assertNotEqual(savings["local_tokens"]["known_sum"], 0)
+        self.assertIsNone(savings["local_tokens"]["strict_total"])
+        self.assertEqual(savings["local_tokens"]["completeness"],
+                         "unavailable")
+        self.assertEqual(savings["coverage"]["status"], "unavailable")
+        self.assertIsNone(savings["avoided_cloud_cost_microunits"])
+        self.assertTrue(any("no local usage records" in reason
+                            for reason in savings["reasons"]))
+        # groupings over an empty set stay empty dicts (never invented rows)
+        for bucket in ("by_harness", "by_model", "by_harness_model"):
+            self.assertEqual(body["breakdown"][bucket], {})
+
+    # -- task-level usage carries the same projections -------------------------
+
+    def test_task_usage_carries_grouping_and_savings(self) -> None:
+        body = self.ok(f"/api/v1/tasks/{self.fx['task_id']}/usage")
+        self.assertEqual(body["record_count"], 1)
+        self.assertEqual(set(body["breakdown"]["by_harness"]), {"herdr"})
+        self.assertEqual(set(body["breakdown"]["by_model"]), {"m-priced"})
+        self.assertEqual(body["breakdown"]["by_harness"]["herdr"]["record_count"], 1)
+        savings = body["savings"]
+        self.assertEqual(savings["local_records"], 1)
+        self.assertEqual(savings["cloud_records"], 0)
+        self.assertEqual(savings["local_tokens"]["known_sum"], 11_000)
+        self.assertEqual(savings["avoided_cloud_cost_microunits"], 35_000)
+        self.assertIs(savings["estimated"], True)
+        self.assertEqual(savings["price_version"], "2026-12")
+        self.assertEqual(savings["coverage"]["status"], "complete")
+
+
+class NextUsageAssetTests(unittest.TestCase):
+    """The web/next usage view is safe by construction and never fakes it."""
+
+    def read(self, name: str) -> str:
+        path = NEXT_DIR / name
+        self.assertTrue(path.is_file(), f"missing asset {name}")
+        return path.read_text(encoding="utf-8")
+
+    def test_next_assets_have_no_dynamic_sinks(self) -> None:
+        for name in ("app.js", "index.html", "style.css", "relationships.js"):
+            text = self.read(name)
+            for sink in FORBIDDEN_SINKS:
+                self.assertNotIn(sink, text, f"{name} contains {sink}")
+
+    def test_usage_view_is_wired_into_the_next_console(self) -> None:
+        html = self.read("index.html")
+        self.assertEqual(html.count('data-view="usage"'), 1)
+        js = self.read("app.js")
+        self.assertIn("usage:usageView", js)  # renderer registered exactly once
+        self.assertIn('api(path+"/usage?limit=200")', js)  # guarded api() only
+        self.assertIn("usage:\"用量与成本\"", js)  # page title mapped
+
+    def test_savings_panel_marks_estimated_and_never_hardcodes_a_percentage(self) -> None:
+        js = self.read("app.js")
+        self.assertIn("estimated", js)
+        self.assertIn("price_version", js)
+        self.assertIn("覆盖度", js)  # coverage is rendered
+        self.assertIn("unavailable", js)  # no price -> unavailable, not a number
+        self.assertNotIn("80%", js)
+        self.assertNotIn("省 80", js)
+        # the panel must not compute or render ANY percentage character
+        self.assertNotIn("%", js)
+
+
+if __name__ == "__main__":
+    unittest.main()

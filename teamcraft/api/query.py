@@ -41,6 +41,17 @@ M6-01 adds the read-only project dependency DAG
 (:meth:`teamcraft.query.QueryService.project_dependency_graph`): durable
 edges plus status/role/blocker facts for the console visualization — no
 edge can be written through this surface.
+
+Lane A5 (M5-05 extension) adds two read-only projections on top of the
+usage ledger views in this router: harness/model grouping
+(``breakdown.by_harness`` / ``by_model`` / ``by_harness_model``) and a
+savings block (``savings``).  The avoided-cloud-cost figure is an ESTIMATE
+that exists only when a registered :class:`teamcraft.usage.PriceSnapshot`
+covers the local records (via ``usage.estimate_cost_microunits``); it is
+forever labelled ``estimated`` with its ``price_version`` and coverage, and
+stays ``null`` with explicit reasons otherwise.  No percentage saving is
+ever computed or emitted here — an unconditional "saved 80%" claim is
+structurally impossible on this surface.
 """
 
 from __future__ import annotations
@@ -50,6 +61,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter
@@ -57,6 +69,7 @@ from fastapi import APIRouter
 from .. import delivery as delivery_core
 from .. import domain as domain_core
 from .. import storage
+from .. import usage as usage_core
 from ..errors import ConflictError, NotFoundError, StorageError, ValidationError
 from ..query import QueryService, QueryUnavailableError
 from .errors import (
@@ -492,6 +505,388 @@ def _delivery_page_params(
 
 
 # ---------------------------------------------------------------------------
+# Usage harness/model grouping + savings panel (Lane A5, M5-05 extension)
+#
+# The QueryService usage views stay the single source of truth for the
+# ledger facts (they validate filters, page ``items``, and own totals).  This
+# layer ADDS two read-only projections over the SAME filtered record set —
+# re-derived over one fresh strict ``mode=ro`` channel, the snapshot
+# discipline the M4-04 delivery readers above already use — because the
+# paged DTO deliberately does not carry every record:
+#
+# * ``breakdown.by_harness`` / ``by_model`` / ``by_harness_model`` — the
+#   whole filtered set grouped by the record's own harness/model identity.
+#   NULL harness/model stays a visible ``unavailable`` group (never dropped,
+#   never assumed), and every group total carries the shared totals DTO
+#   (known sums, unknown counts, completeness labels — NULL never 0);
+# * ``savings`` — local tokens (exact, as reported) vs cloud tokens, and the
+#   AVOIDED cloud cost.  The avoided figure is an ESTIMATE produced only by
+#   ``usage.estimate_cost_microunits`` over REGISTERED PriceSnapshots, is
+#   labelled ``estimated`` with its ``price_version`` and a coverage verdict
+#   (complete/partial + the count of records missing tokens), and stays
+#   ``null`` with explicit reasons when no price is registered, tokens are
+#   missing, or currencies mix.  Nothing here computes a percentage: the
+#   unconditional "saved 80%" claim has no representation on this surface.
+# ---------------------------------------------------------------------------
+
+#: Token quantities one record must report for its cloud-cost estimate to be
+#: producible at all (a NULL among them makes the record unestimable —
+#: missing is missing, never zero; ``usage.estimate_cost_microunits``
+#: refuses partial usage outright).
+_ESTIMATE_TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_tokens")
+
+
+def _usage_group_label(value: str | None) -> str:
+    """One group key for a nullable identity field (NULL stays visible)."""
+
+    return value if value else "unavailable"
+
+
+def _record_token_total(record: usage_core.UsageRecord) -> int | None:
+    """Best defensible per-record token total — never a guess.
+
+    Mirrors :func:`teamcraft.experiment._record_token_total`: a reported
+    ``total_tokens`` wins; otherwise input+output when BOTH are known; cache
+    is excluded because it may already sit inside the input count; anything
+    else stays unknown (NULL, never zero).
+    """
+
+    if record.total_tokens is not None:
+        return record.total_tokens
+    if record.input_tokens is not None and record.output_tokens is not None:
+        return record.input_tokens + record.output_tokens
+    return None
+
+
+def _usage_token_side_dto(
+    records: list[usage_core.UsageRecord], *, empty_label: str
+) -> dict[str, Any]:
+    """One locality side of the savings panel (DimensionTotal discipline).
+
+    Reported quantities only — never estimated here.  ``known_sum`` is NULL
+    when nothing was reported (unavailable, not zero); a partial side keeps
+    the strict total NULL and labels how many contributors were unknown.
+    """
+
+    values = [_record_token_total(record) for record in records]
+    known = [value for value in values if value is not None]
+    unknown_count = len(values) - len(known)
+    if not records:
+        completeness = "unavailable"
+    elif unknown_count == 0:
+        completeness = "complete"
+    else:
+        completeness = "partial"
+    if completeness == "unavailable":
+        label = empty_label
+    elif completeness == "partial":
+        label = ("partial — " + str(unknown_count) + " of " + str(len(values))
+                 + " record(s) unknown (never summed as zero)")
+    else:
+        label = ("exact — reported by source for every record "
+                 "(reported facts, not estimates)")
+    return {
+        "records": len(records),
+        "known_sum": sum(known) if known else None,
+        "known_count": len(known),
+        "unknown_count": unknown_count,
+        "strict_total": (sum(known) if known and unknown_count == 0
+                         else None),
+        "completeness": completeness,
+        "label": label,
+    }
+
+
+def _snapshot_sort_key(
+    snapshot: usage_core.PriceSnapshot,
+) -> tuple[datetime, str]:
+    return (datetime.fromisoformat(snapshot.observed_at).astimezone(
+        timezone.utc), snapshot.price_version)
+
+
+def _price_snapshots_by_model(
+    conn: sqlite3.Connection, project_id: str,
+) -> tuple[dict[str, usage_core.PriceSnapshot], str | None]:
+    """Latest registered snapshot per model, or ``({}, reason)`` on failure.
+
+    Mirrors ``usage.latest_price_snapshot``'s newest-per-model choice.  A
+    stored snapshot that no longer re-proves itself is an integrity conflict:
+    pricing then stays UNAVAILABLE (never invented), but the usage view keeps
+    serving its ledger facts — one bad price row must not take down the
+    whole panel.
+    """
+
+    try:
+        snapshots = usage_core.latest_price_snapshots(conn, project_id)
+    except ConflictError:
+        return {}, ("registered price snapshot(s) failed integrity"
+                    " verification — cost derivation disabled (prices are"
+                    " never invented)")
+    latest: dict[str, usage_core.PriceSnapshot] = {}
+    for snapshot in snapshots:
+        current = latest.get(snapshot.model)
+        if current is None or _snapshot_sort_key(snapshot) > _snapshot_sort_key(current):
+            latest[snapshot.model] = snapshot
+    return latest, None
+
+
+def _usage_savings_dto(
+    records: list[usage_core.UsageRecord],
+    snapshots: dict[str, usage_core.PriceSnapshot],
+    snapshot_error: str | None,
+) -> dict[str, Any]:
+    """The savings panel numbers — exact tokens vs one honest estimate.
+
+    ``avoided_cloud_cost_microunits`` is non-null ONLY when every local
+    record is estimable (complete tokens + a registered snapshot + compatible
+    rates/currency): a partially priced total is exactly the "saved X %"
+    mirage the roadmap refuses, so any gap keeps the figure NULL and states
+    the reason.  The figure, when present, is forever an ``estimated``
+    derivation labelled with the snapshot ``price_version``(s) it used.
+    """
+
+    local = [record for record in records if record.locality == "local"]
+    cloud = [record for record in records if record.locality == "cloud"]
+    unknown_locality = sum(1 for record in records if record.locality is None)
+
+    estimates: list[int] = []
+    currencies: set[str] = set()
+    versions: set[str] = set()
+    missing_token_records = 0
+    unpriced_records = 0
+    for record in local:
+        snapshot = snapshots.get(record.model) if record.model else None
+        tokens_known = all(
+            getattr(record, name) is not None
+            for name in _ESTIMATE_TOKEN_FIELDS)
+        estimate = None
+        if snapshot is not None and tokens_known:
+            estimate = usage_core.estimate_cost_microunits(record, snapshot)
+        if estimate is not None:
+            estimates.append(estimate)
+            currencies.add(snapshot.currency)
+            versions.add(snapshot.price_version)
+        elif not tokens_known:
+            missing_token_records += 1
+        else:
+            unpriced_records += 1
+
+    reasons: list[str] = []
+    if snapshot_error is not None:
+        reasons.append(snapshot_error)
+    if not local:
+        reasons.append("no local usage records in scope —"
+                       " unavailable, not zero")
+    else:
+        if missing_token_records:
+            reasons.append(
+                str(missing_token_records)
+                + " local record(s) missing token quantities — a partial"
+                " sum is never presented as a total")
+        if not snapshots:
+            reasons.append(
+                "no registered PriceSnapshot in this project — avoided cloud"
+                " cost stays unavailable (prices are never invented, and no"
+                " fixed percentage is ever claimed)")
+        else:
+            unpriced_models = sorted({record.model for record in local
+                                      if record.model
+                                      and record.model not in snapshots})
+            if unpriced_models:
+                reasons.append("no registered PriceSnapshot for local"
+                               " model(s): " + ", ".join(unpriced_models))
+        if unpriced_records:
+            reasons.append(
+                str(unpriced_records)
+                + " local record(s) with complete tokens but no producible"
+                " estimate (no model / incomplete rates / currency mismatch"
+                " / an exact bill already reported)")
+        if len(currencies) > 1:
+            reasons.append("estimates span multiple currencies — never"
+                           " merged into one number")
+
+    complete = (bool(local) and snapshot_error is None
+                and missing_token_records == 0 and unpriced_records == 0
+                and len(currencies) <= 1 and bool(estimates))
+    avoided = sum(estimates) if complete else None
+    price_versions = sorted(versions)
+    return {
+        "basis": ("local tokens (exact, as reported) vs cloud tokens; the"
+                  " avoided cloud cost is an ESTIMATE derived only from"
+                  " registered PriceSnapshots via"
+                  " usage.estimate_cost_microunits — never a fixed"
+                  " percentage, never invented"),
+        "local_records": len(local),
+        "cloud_records": len(cloud),
+        "locality_unknown_records": unknown_locality,
+        "local_tokens": _usage_token_side_dto(
+            local, empty_label="unavailable — no local usage records (not zero)"),
+        "cloud_tokens": _usage_token_side_dto(
+            cloud, empty_label="unavailable — no cloud usage records (not zero)"),
+        "avoided_cloud_cost_microunits": avoided,
+        # NULL, never false-as-exact: no figure means nothing to label.
+        "estimated": True if avoided is not None else None,
+        "currency": next(iter(currencies)) if len(currencies) == 1 else None,
+        "price_version": (price_versions[0] if len(price_versions) == 1
+                          else None),
+        "price_versions": price_versions,
+        "coverage": {
+            "status": ("unavailable" if not local
+                       else "partial" if missing_token_records
+                       else "complete"),
+            "records": len(local),
+            "missing_token_records": missing_token_records,
+            "unpriced_records": unpriced_records,
+        },
+        "reasons": reasons,
+        "label": ("estimated — derived from registered PriceSnapshot(s);"
+                  " never exact, never a fixed percentage"
+                  if avoided is not None else
+                  "unavailable — " + "; ".join(reasons)),
+    }
+
+
+def _usage_grouping_dto(
+    records: list[usage_core.UsageRecord],
+) -> dict[str, dict[str, Any]]:
+    """Harness/model groupings over the WHOLE filtered record set.
+
+    Each group total reuses the QueryService totals DTO verbatim
+    (``_usage_totals_dto``) so the console renders groupings, trend buckets
+    and grand totals with ONE contract — a second compact shape here once
+    rendered costs as ``undefined`` (M5-05 QA blocker).
+    """
+
+    buckets: dict[str, dict[str, list[usage_core.UsageRecord]]] = {
+        "by_harness": {}, "by_model": {}, "by_harness_model": {}}
+    for record in records:
+        harness = _usage_group_label(record.harness)
+        model = _usage_group_label(record.model)
+        buckets["by_harness"].setdefault(harness, []).append(record)
+        buckets["by_model"].setdefault(model, []).append(record)
+        buckets["by_harness_model"].setdefault(
+            harness + " / " + model, []).append(record)
+    return {
+        bucket: {
+            key: QueryService._usage_totals_dto(
+                usage_core.UsageTotals.compute(rows))
+            for key, rows in sorted(group.items())}
+        for bucket, group in buckets.items()}
+
+
+def _usage_window_bound(value: str | None, field: str) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(
+            f"{field} must be a timezone-aware ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None:
+        raise ValidationError(f"{field} must include a timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _usage_in_window(
+    record: usage_core.UsageRecord, since: datetime | None,
+    until: datetime | None,
+) -> bool:
+    """Mirror of ``QueryService._in_usage_window``.
+
+    Unparsable or naive record timestamps are never shown as in-window; the
+    bounds themselves were already validated by the QueryService call (a bad
+    window fails 422 there before this projection runs).
+    """
+
+    try:
+        when = datetime.fromisoformat(record.recorded_at)
+    except (TypeError, ValueError):
+        return False
+    if when.tzinfo is None:
+        return False
+    when = when.astimezone(timezone.utc)
+    if since is not None and when < since:
+        return False
+    if until is not None and when > until:
+        return False
+    return True
+
+
+def _usage_enrichment(
+    service: QueryService, project_id: str, *,
+    role: str | None, locality: str | None, precision: str | None,
+    since: str | None, until: str | None, task_id: str | None,
+) -> dict[str, Any]:
+    """Re-read the SAME filtered ledger slice; derive grouping + savings.
+
+    The QueryService call already validated the filters/time window and
+    produced the page + totals; pagination narrows ``items`` only, never the
+    aggregates, so the full filtered set is re-derived here over one fresh
+    strict ``mode=ro`` channel.  Corrupt ledger rows degrade the same way
+    the service degrades them (lenient scan; they are withheld from every
+    projection, never served as facts).
+    """
+
+    since_dt = _usage_window_bound(since, "since")
+    until_dt = _usage_window_bound(until, "until")
+    with _ro_channel(service) as conn:
+        rows, _corrupt = usage_core.list_usage_lenient(
+            conn, project_id, role=role, locality=locality,
+            precision=precision, task_id=task_id)
+        records = [row for row in rows
+                   if _usage_in_window(row, since_dt, until_dt)]
+        snapshots, snapshot_error = _price_snapshots_by_model(conn, project_id)
+    return {
+        "breakdown": _usage_grouping_dto(records),
+        "savings": _usage_savings_dto(records, snapshots, snapshot_error),
+        "notes": [
+            "by_harness/by_model/by_harness_model group the WHOLE filtered"
+            " ledger set (pagination narrows items only); NULL harness/model"
+            " stays a visible 'unavailable' group, never dropped",
+            "savings.avoided_cloud_cost_microunits is an estimate from"
+            " registered PriceSnapshots only — null with reasons when no"
+            " price is registered, tokens are missing, or currencies mix;"
+            " no percentage saving is ever computed or claimed",
+        ],
+    }
+
+
+def _project_usage_view(
+    service: QueryService, project_id: str, *,
+    role: str | None, locality: str | None, precision: str | None,
+    since: str | None, until: str | None,
+    limit: int | None, offset: int | None,
+) -> dict[str, Any]:
+    payload = service.get_project_usage(
+        project_id, role=role, locality=locality, precision=precision,
+        since=since, until=until, limit=limit, offset=offset)
+    enrichment = _usage_enrichment(
+        service, project_id, role=role, locality=locality,
+        precision=precision, since=since, until=until, task_id=None)
+    payload.setdefault("breakdown", {}).update(enrichment["breakdown"])
+    payload["savings"] = enrichment["savings"]
+    payload["notes"] = [*payload.get("notes", []), *enrichment["notes"]]
+    return payload
+
+
+def _task_usage_view(
+    service: QueryService, task_id: str, *,
+    role: str | None, locality: str | None, precision: str | None,
+    since: str | None, until: str | None,
+) -> dict[str, Any]:
+    payload = service.get_task_usage(
+        task_id, role=role, locality=locality, precision=precision,
+        since=since, until=until)
+    enrichment = _usage_enrichment(
+        service, str(payload["project_id"]), role=role, locality=locality,
+        precision=precision, since=since, until=until, task_id=task_id)
+    payload.setdefault("breakdown", {}).update(enrichment["breakdown"])
+    payload["savings"] = enrichment["savings"]
+    payload["notes"] = [*payload.get("notes", []), *enrichment["notes"]]
+    return payload
+
+
+# ---------------------------------------------------------------------------
 # Router
 # ---------------------------------------------------------------------------
 
@@ -612,12 +1007,16 @@ def build_query_router(
     def get_task(task_id: str) -> Any:
         return _run(lambda: service.get_task(task_id))
 
-    # -- Usage & cost (M5-05) ----------------------------------------------------
+    # -- Usage & cost (M5-05; Lane A5 adds harness/model grouping + savings) --
     #
     # Read-only projections over the durable M5-04 usage ledger.  Filters are
     # closed sets (role/locality/precision) plus timezone-aware ISO time
     # windows; anything unrecognized fails 422 through the uniform handler,
     # and every response passes the same redaction as the rest of the API.
+    # The project/task usage payloads additionally carry
+    # ``breakdown.by_harness`` / ``by_model`` / ``by_harness_model`` and a
+    # ``savings`` block (estimated-only avoided cloud cost, see the helper
+    # section above) — never a fixed percentage.
 
     @router.get("/tasks/{task_id}/usage")
     def get_task_usage(
@@ -629,9 +1028,9 @@ def build_query_router(
         until: str | None = None,
     ) -> Any:
         return _run(
-            lambda: service.get_task_usage(
-                task_id, role=role, locality=locality, precision=precision,
-                since=since, until=until,
+            lambda: _task_usage_view(
+                service, task_id, role=role, locality=locality,
+                precision=precision, since=since, until=until,
             )
         )
 
@@ -647,9 +1046,10 @@ def build_query_router(
         offset: int | None = None,
     ) -> Any:
         return _run(
-            lambda: service.get_project_usage(
-                project_id, role=role, locality=locality, precision=precision,
-                since=since, until=until, limit=limit, offset=offset,
+            lambda: _project_usage_view(
+                service, project_id, role=role, locality=locality,
+                precision=precision, since=since, until=until,
+                limit=limit, offset=offset,
             )
         )
 

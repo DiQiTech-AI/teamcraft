@@ -1,0 +1,766 @@
+"""Lane A1 acceptance: codex session-ledger usage collector.
+
+Pins the contract in :mod:`teamcraft.harness_usage` against fixtures shaped
+exactly like real codex rollout ledgers (``session_meta`` / ``turn_context`` /
+``token_usage_record`` / ``event_msg(token_count)`` / ``compacted`` entries):
+
+* per-response usage sums, subset normalization (cached ⊆ input,
+  reasoning ⊆ output) and ``total = input + output``;
+* ``thread_token_usage`` and ``token_count`` events are CROSS-CHECK
+  references only (including the fork anomaly — noted, never merged);
+* the first ``session_meta`` is the file's own session identity;
+* ``usage.session_binding`` events with idempotency key
+  ``(attempt_id, consumed ledger digest)``;
+* ``split_strict_advisory`` demotes ``ADVISORY_USAGE_SOURCES`` (worker
+  self-reports) out of strict totals;
+* malformed / missing-field / absent ledgers degrade to ``unavailable``
+  (NULL, never zero); bounded reads fail closed; the collector is read-only
+  and never opens credential files.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from teamcraft import domain, harness_usage, storage, usage
+from teamcraft.errors import ConflictError, ValidationError
+
+SESSION_ID = "01a1a5af-37f7-7dd3-943e-e1957340ad82"
+PARENT_ID = "01a1a471-124d-7b73-8796-2b9c15e336f6"
+GRANDPARENT_ID = "01a1a116-a47b-7893-bf62-0f69061c2432"
+TS_META = "2026-11-04T08:31:26.282Z"
+TS_TURN = "2026-11-04T08:31:26.900Z"
+TS_R1 = "2026-11-04T08:31:37.544Z"
+TS_R2 = "2026-11-04T08:32:01.100Z"
+TS_R3 = "2026-11-04T08:32:44.000Z"
+TS_COUNT = "2026-11-04T08:32:44.500Z"
+TS_LAST = "2026-11-04T08:33:00.000Z"
+TS_LAST_ISO = "2026-11-04T08:33:00+00:00"
+EXPLICIT_TS = "2026-12-01T00:00:00+00:00"
+
+# The standard fixture's cumulative thread usage after each response; the
+# final one is the ledger's own cross-check reference for the whole session.
+THREAD_R1 = {"input_tokens": 1000, "cached_input_tokens": 400,
+             "cache_write_input_tokens": 50, "output_tokens": 250,
+             "reasoning_output_tokens": 100, "total_tokens": 1250}
+THREAD_R2 = {"input_tokens": 3000, "cached_input_tokens": 1900,
+             "cache_write_input_tokens": 150, "output_tokens": 750,
+             "reasoning_output_tokens": 300, "total_tokens": 3750}
+THREAD_R3 = {"input_tokens": 3500, "cached_input_tokens": 1900,
+             "cache_write_input_tokens": 150, "output_tokens": 850,
+             "reasoning_output_tokens": 300, "total_tokens": 4350}
+
+
+class FixedClock:
+    def __init__(self, value: datetime) -> None:
+        self.value = value
+
+    def now(self) -> datetime:
+        return self.value
+
+
+# -- fixture builders (real rollout entry shapes) ---------------------------
+
+def _session_meta(*, session_id=SESSION_ID, forked_from=None,
+                  provider="openai", ts=TS_META):
+    payload = {
+        "creator_user_id": "user-test",
+        "session_id": session_id,
+        "id": session_id,
+        "timestamp": ts,
+        "cwd": "/repo",
+        "runtime_workspace_roots": ["/repo"],
+        "originator": "codex-tui",
+        "cli_version": "0.166.0",
+        "model_provider": provider,
+        # A large field the collector must simply ignore.
+        "base_instructions": {"text": "You are Codex. " * 20},
+    }
+    if forked_from is not None:
+        payload["forked_from_id"] = forked_from
+        payload["thread_source"] = "subagent"
+    return {"timestamp": ts, "ordinal": 0, "type": "session_meta",
+            "payload": payload}
+
+
+def _lineage_meta():
+    """A LATER session_meta: the parent thread of a fork (lineage, not self)."""
+
+    return {"timestamp": TS_META, "ordinal": 1, "type": "session_meta",
+            "payload": {"id": PARENT_ID, "session_id": PARENT_ID,
+                        "forked_from_id": GRANDPARENT_ID,
+                        "thread_source": "user", "model_provider": "openai"}}
+
+
+def _turn_context(model="gpt-6-luna", ts=TS_TURN):
+    return {"timestamp": ts, "type": "turn_context",
+            "payload": {"model": model, "cwd": "/repo",
+                        "approval_policy": "never"}}
+
+
+def _message_entry(ts):
+    return {"timestamp": ts, "type": "response_item",
+            "payload": {"type": "message", "role": "user",
+                        "content": [{"type": "input_text",
+                                     "text": "do the thing"}]}}
+
+
+def _usage_record(input_tokens, cached, cache_write, output, reasoning, *,
+                  thread=None, ts, turn, response, declare_total=True):
+    usage_obj = {
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached,
+        "cache_write_input_tokens": cache_write,
+        "output_tokens": output,
+        "reasoning_output_tokens": reasoning,
+    }
+    if declare_total:
+        usage_obj["total_tokens"] = input_tokens + output
+    payload = {
+        "thread_id": SESSION_ID,
+        "turn_id": turn,
+        "session_id": PARENT_ID,
+        "root_turn_id": turn,
+        "response_id": response,
+        "usage": usage_obj,
+    }
+    if thread is not None:
+        payload["thread_token_usage"] = thread
+    return {"timestamp": ts, "type": "token_usage_record", "payload": payload}
+
+
+def _token_count_event(total_usage, ts=TS_COUNT):
+    return {"timestamp": ts, "type": "event_msg",
+            "payload": {"type": "token_count",
+                        "info": {"total_token_usage": total_usage,
+                                 "last_token_usage": total_usage,
+                                 "model_context_window": 258400},
+                        "rate_limits": {"limit_id": "codex",
+                                        "plan_type": "plus"}}}
+
+
+def _compacted_entry(replayed_payload, ts):
+    return {"timestamp": ts, "type": "compacted",
+            "payload": {"message": "context compacted",
+                        "latest_token_usage_record": replayed_payload}}
+
+
+def _standard_lines(*, forked_from=None, thread_mismatch=False,
+                    token_count_total=None, r3_declares_total=True):
+    """The canonical fixture: one realistic rollout with three responses.
+
+    Sums: input 3500, output 850, total 4350 (= input+output), cached 1900,
+    cache-write 150, reasoning 300.  Carries a token_count event, a compacted
+    replay entry, and ignorable response_item lines.
+    """
+
+    thread_r3 = THREAD_R3
+    if thread_mismatch:
+        # The observed fork anomaly: the ledger's thread reference names
+        # different facts than the per-response sum.
+        thread_r3 = dict(THREAD_R3, input_tokens=999999,
+                         total_tokens=1000849)
+    count_total = (token_count_total if token_count_total is not None
+                   else thread_r3)
+    r3 = _usage_record(500, 0, 0, 100, 0, ts=TS_R3, turn="turn-3",
+                       response="resp-3", thread=thread_r3,
+                       declare_total=r3_declares_total)
+    return [
+        _session_meta(forked_from=forked_from),
+        _turn_context(),
+        _message_entry(TS_R1),
+        _usage_record(1000, 400, 50, 250, 100, ts=TS_R1, turn="turn-1",
+                      response="resp-1", thread=THREAD_R1),
+        _usage_record(2000, 1500, 100, 500, 200, ts=TS_R2, turn="turn-2",
+                      response="resp-2", thread=THREAD_R2),
+        _token_count_event(count_total),
+        r3,
+        # A compaction replaying the last usage record: must never be
+        # double-counted.
+        _compacted_entry(dict(r3["payload"]), TS_LAST),
+        _message_entry(TS_LAST),
+    ]
+
+
+class RolloutFixtureMixin:
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="teamcraft-harness-usage-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def _write(self, name: str, lines) -> Path:
+        path = self.root / name
+        text = "".join(json.dumps(line, ensure_ascii=False) + "\n"
+                       for line in lines)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _write_raw(self, name: str, text: str) -> Path:
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+# -- parsing -----------------------------------------------------------------
+
+class ParseCodexRolloutTests(RolloutFixtureMixin, unittest.TestCase):
+    def test_realistic_rollout_projects_exact_tokens(self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        parsed = harness_usage.parse_codex_rollout(path)
+        self.assertTrue(parsed.available)
+        self.assertIsNone(parsed.reason)
+        # Per-response sums (1000+2000+500 / 250+500+100 / totals 4350).
+        self.assertEqual(
+            (parsed.input_tokens, parsed.output_tokens, parsed.total_tokens),
+            (3500, 850, 4350))
+        self.assertEqual(
+            (parsed.cached_input_tokens, parsed.cache_write_input_tokens,
+             parsed.reasoning_output_tokens), (1900, 150, 300))
+        self.assertEqual(parsed.response_count, 3)
+        # First session_meta is the file's own identity.
+        self.assertEqual(parsed.session_id, SESSION_ID)
+        self.assertEqual(parsed.model, "gpt-6-luna")
+        self.assertEqual(parsed.provider, "openai")
+        self.assertIsNone(parsed.forked_from_id)
+        # Bounded consumption identity: sha256 of the exact bytes read.
+        self.assertEqual(parsed.bytes_consumed, path.stat().st_size)
+        self.assertEqual(parsed.ledger_digest,
+                         hashlib.sha256(path.read_bytes()).hexdigest())
+        # recorded_at defaults to the ledger's own last timestamp.
+        self.assertEqual(parsed.recorded_at, TS_LAST_ISO)
+
+        record = parsed.to_record(task_id="task-abc", attempt_id="att-abc")
+        self.assertEqual(record.source, usage.HARNESS_SESSION_LEDGER_SOURCE)
+        self.assertEqual(record.precision, "exact")
+        self.assertEqual(record.harness, "codex")
+        self.assertEqual((record.input_tokens, record.output_tokens,
+                          record.total_tokens), (3500, 850, 4350))
+        # The cache dimension IS cached_input_tokens (a subset of input).
+        self.assertEqual(record.cache_tokens, 1900)
+        self.assertEqual(record.response_count, 3)
+        self.assertEqual((record.task_id, record.attempt_id),
+                         ("task-abc", "att-abc"))
+        self.assertEqual(record.recorded_at, TS_LAST_ISO)
+        # Dimensions the ledger does not report stay NULL, never zero.
+        self.assertIsNone(record.locality)
+        self.assertIsNone(record.wake_count)
+        self.assertIsNone(record.elapsed_ms)
+        self.assertIsNone(record.cost_microunits)
+        self.assertIsNone(record.currency)
+        self.assertIsNone(record.price_version)
+
+    def test_normalization_cached_and_reasoning_are_subsets_total_is_parts(
+            self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        parsed = harness_usage.parse_codex_rollout(path)
+        # cached_input_tokens ⊆ input_tokens; reasoning ⊆ output_tokens.
+        self.assertLessEqual(parsed.cached_input_tokens, parsed.input_tokens)
+        self.assertLessEqual(parsed.reasoning_output_tokens,
+                             parsed.output_tokens)
+        # total = input + output (the measured 5935/5935 contract).
+        self.assertEqual(parsed.total_tokens,
+                         parsed.input_tokens + parsed.output_tokens)
+        record = parsed.to_record()
+        self.assertEqual(record.total_tokens,
+                         record.input_tokens + record.output_tokens)
+        # Decompositions never inflate the parts: input is NOT 3500+1900 and
+        # output is NOT 850+300.
+        self.assertEqual(record.input_tokens, 3500)
+        self.assertEqual(record.output_tokens, 850)
+
+    def test_thread_token_usage_match_is_a_cross_check_note(self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        parsed = harness_usage.parse_codex_rollout(path)
+        notes = " ".join(parsed.cross_check_notes)
+        self.assertIn("thread_token_usage matches the per-response sum",
+                      notes)
+        self.assertIn("aggregate total_tokens equals input+output", notes)
+
+    def test_fork_thread_usage_mismatch_is_noted_never_merged(self) -> None:
+        path = self._write("rollout-fork.jsonl",
+                           _standard_lines(forked_from=PARENT_ID,
+                                                thread_mismatch=True))
+        parsed = harness_usage.parse_codex_rollout(path)
+        self.assertTrue(parsed.available)
+        self.assertEqual(parsed.forked_from_id, PARENT_ID)
+        # The per-response sum stays the recorded figure; the mismatching
+        # thread reference is a note only — never merged, never corrected.
+        self.assertEqual(parsed.input_tokens, 3500)
+        self.assertEqual(parsed.total_tokens, 4350)
+        notes = " ".join(parsed.cross_check_notes)
+        self.assertIn("fork", notes)
+        self.assertIn("MISMATCHES", notes)
+        self.assertIn("never merged", notes)
+
+    def test_first_session_meta_wins_over_lineage_metas(self) -> None:
+        lines = _standard_lines()
+        lines.append(_lineage_meta())
+        path = self._write("rollout-resume.jsonl", lines)
+        parsed = harness_usage.parse_codex_rollout(path)
+        self.assertEqual(parsed.session_id, SESSION_ID,
+                         "the file's own session, not the parent lineage")
+        self.assertIsNone(parsed.forked_from_id)
+
+    def test_token_count_events_never_enter_token_dimensions(self) -> None:
+        divergent = {"input_tokens": 11111, "cached_input_tokens": 0,
+                     "cache_write_input_tokens": 0, "output_tokens": 22222,
+                     "reasoning_output_tokens": 0, "total_tokens": 33333}
+        path = self._write("rollout-count.jsonl",
+                           _standard_lines(token_count_total=divergent))
+        parsed = harness_usage.parse_codex_rollout(path)
+        # Tokens come ONLY from the per-response usage records.
+        self.assertEqual(parsed.input_tokens, 3500)
+        self.assertEqual(parsed.output_tokens, 850)
+        # The reference is still carried for cross-check.
+        self.assertEqual(parsed.token_count_totals["input_tokens"], 11111)
+        notes = " ".join(parsed.cross_check_notes)
+        self.assertIn("token_count event(s) seen", notes)
+        self.assertIn("never in token dimensions", notes)
+
+    def test_compacted_replay_is_excluded_from_sums(self) -> None:
+        path = self._write("rollout-compact.jsonl", _standard_lines())
+        parsed = harness_usage.parse_codex_rollout(path)
+        # The fixture carries ONE compacted replay of the last usage record;
+        # summing it would have added 500 input / 100 output.
+        self.assertEqual(parsed.input_tokens, 3500)
+        self.assertEqual(parsed.output_tokens, 850)
+        self.assertEqual(parsed.response_count, 3)
+        notes = " ".join(parsed.cross_check_notes)
+        self.assertIn("compacted", notes)
+        self.assertIn("double counting", notes)
+
+    def test_partial_total_declarations_keep_aggregate_total_null(self) -> None:
+        path = self._write("rollout-partial.jsonl",
+                           _standard_lines(r3_declares_total=False))
+        parsed = harness_usage.parse_codex_rollout(path)
+        self.assertTrue(parsed.available)
+        # Two of three records declared a total: the aggregate total is NOT
+        # derived out of thin air — it stays NULL while parts stand.
+        self.assertIsNone(parsed.total_tokens)
+        self.assertEqual(parsed.input_tokens, 3500)
+        self.assertEqual(parsed.output_tokens, 850)
+        notes = " ".join(parsed.cross_check_notes)
+        self.assertIn("only some usage records declared total_tokens", notes)
+        record = parsed.to_record()
+        self.assertEqual(record.precision, "exact")
+        self.assertIsNone(record.total_tokens)
+
+    def test_missing_file_degrades_to_unavailable(self) -> None:
+        parsed = harness_usage.parse_codex_rollout(self.root / "absent.jsonl")
+        self.assertFalse(parsed.available)
+        self.assertTrue(parsed.reason)
+        self.assertIsNone(parsed.ledger_digest)
+        record = parsed.to_record(recorded_at=EXPLICIT_TS)
+        self.assertEqual(record.precision, "unavailable")
+        for name in usage.USAGE_DIMENSIONS:
+            self.assertIsNone(getattr(record, name))
+        # Without any timestamp the projection refuses instead of inventing
+        # one: unknown stays unknown.
+        with self.assertRaises(ValidationError):
+            parsed.to_record()
+
+    def test_malformed_and_missing_field_ledgers_degrade_to_unavailable(
+            self) -> None:
+        cases = {
+            "broken_json": ("raw", "{not json at all\n"),
+            "not_an_object": ("raw", "[1, 2, 3]\n"),
+            "empty_file": ("raw", ""),
+            "missing_usage_field": (
+                "mutate", lambda lines: lines[3]["payload"]["usage"].pop(
+                    "cache_write_input_tokens")),
+            "negative_quantity": (
+                "mutate", lambda lines: lines[4]["payload"]["usage"].__setitem__(
+                    "input_tokens", -1)),
+            "string_quantity": (
+                "mutate", lambda lines: lines[3]["payload"]["usage"].__setitem__(
+                    "cached_input_tokens", "400")),
+            "boolean_quantity": (
+                "mutate", lambda lines: lines[3]["payload"]["usage"].__setitem__(
+                    "output_tokens", True)),
+            "no_usage_object": (
+                "mutate", lambda lines: lines[3]["payload"].pop("usage")),
+            "malformed_known_payload": (
+                "mutate", lambda lines: lines[0].__setitem__("payload", None)),
+            "no_usage_observations": (
+                "lines", [_session_meta(), _turn_context(),
+                          _message_entry(TS_R1)]),
+        }
+        for name, (kind, payload) in cases.items():
+            with self.subTest(case=name):
+                if kind == "raw":
+                    path = self._write_raw(f"rollout-{name}.jsonl", payload)
+                elif kind == "lines":
+                    path = self._write(f"rollout-{name}.jsonl", payload)
+                else:
+                    lines = _standard_lines()
+                    payload(lines)
+                    path = self._write(f"rollout-{name}.jsonl", lines)
+                parsed = harness_usage.parse_codex_rollout(path)
+                self.assertFalse(parsed.available, name)
+                self.assertTrue(parsed.reason, name)
+                self.assertIsNone(parsed.ledger_digest, name)
+                record = parsed.to_record(recorded_at=EXPLICIT_TS)
+                self.assertEqual(record.precision, "unavailable", name)
+                for dimension in usage.USAGE_DIMENSIONS:
+                    self.assertIsNone(getattr(record, dimension),
+                                      f"{name}:{dimension}")
+        # The missing-field reason names the field (stable, no content leak).
+        lines = _standard_lines()
+        lines[3]["payload"]["usage"].pop("cache_write_input_tokens")
+        path = self._write("rollout-named.jsonl", lines)
+        parsed = harness_usage.parse_codex_rollout(path)
+        self.assertIn("cache_write_input_tokens", parsed.reason or "")
+
+    def test_directory_path_degrades_to_unavailable(self) -> None:
+        parsed = harness_usage.parse_codex_rollout(self.root)
+        self.assertFalse(parsed.available)
+        self.assertTrue(parsed.reason)
+
+    def test_bounds_fail_closed(self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        size = path.stat().st_size
+        under = harness_usage.parse_codex_rollout(path, max_bytes=size - 1)
+        self.assertFalse(under.available)
+        self.assertIn("bounded read limit", under.reason or "")
+        short_line = harness_usage.parse_codex_rollout(path, max_line_bytes=10)
+        self.assertFalse(short_line.available)
+        self.assertIn("bounded line size", short_line.reason or "")
+        few_lines = harness_usage.parse_codex_rollout(path, max_lines=2)
+        self.assertFalse(few_lines.available)
+        self.assertIn("bounded line count", few_lines.reason or "")
+        # A partial sum is never presented as whole: no digest, no record.
+        self.assertIsNone(under.ledger_digest)
+        # Generous explicit bounds still parse the same ledger.
+        ok = harness_usage.parse_codex_rollout(
+            path, max_bytes=size, max_lines=100, max_line_bytes=1 << 20)
+        self.assertTrue(ok.available)
+        self.assertEqual(ok.input_tokens, 3500)
+        for bound in ({"max_bytes": 0}, {"max_lines": True},
+                      {"max_line_bytes": -1}, {"max_bytes": 1.5}):
+            with self.subTest(bound=bound):
+                with self.assertRaises(ValidationError):
+                    harness_usage.parse_codex_rollout(path, **bound)
+
+    def test_parse_is_read_only(self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        before_stat = path.stat()
+        before_bytes = path.read_bytes()
+        before_dir = sorted(os.listdir(self.root))
+        harness_usage.parse_codex_rollout(path)
+        harness_usage.parse_codex_rollout(path)
+        self.assertEqual(path.stat().st_mtime_ns, before_stat.st_mtime_ns)
+        self.assertEqual(path.stat().st_size, before_stat.st_size)
+        self.assertEqual(path.read_bytes(), before_bytes)
+        self.assertEqual(sorted(os.listdir(self.root)), before_dir,
+                         "parsing must not create sibling files")
+        # A read-only ledger parses fine (read-only open only).
+        os.chmod(path, 0o444)
+        self.addCleanup(os.chmod, path, 0o644)
+        parsed = harness_usage.parse_codex_rollout(path)
+        self.assertTrue(parsed.available)
+
+    def test_credential_paths_are_refused_before_any_open(self) -> None:
+        for name in ("auth.json", "credentials.json", ".credentials.json",
+                     "tokens.json", ".env"):
+            path = self.root / name
+            path.write_text('{"api_key": "never-read"}', encoding="utf-8")
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValidationError,
+                                            "credential-shaped path"):
+                    harness_usage.parse_codex_rollout(path)
+        nested = self.root / "sessions"
+        nested.mkdir()
+        nested_auth = nested / "auth.json"
+        nested_auth.write_text("{}", encoding="utf-8")
+        with self.assertRaises(ValidationError):
+            harness_usage.parse_codex_rollout(nested_auth)
+        # No false positives: a rollout whose name merely CONTAINS "auth".
+        ok = self._write_raw("rollout-auth-note.jsonl", "")
+        parsed = harness_usage.parse_codex_rollout(ok)
+        self.assertFalse(parsed.available)
+        self.assertIn("no usage observations", parsed.reason or "")
+
+    def test_credential_shaped_ledger_facts_are_rejected(self) -> None:
+        lines = _standard_lines()
+        lines[0]["payload"]["id"] = "sk-ant0123456789abcdef"
+        lines[0]["payload"]["session_id"] = "sk-ant0123456789abcdef"
+        path = self._write("rollout-secret-session.jsonl", lines)
+        with self.assertRaisesRegex(ValidationError, "credential-shaped"):
+            harness_usage.parse_codex_rollout(path)
+        # A credential-shaped model label that survives normalization also
+        # fails closed.
+        lines = _standard_lines()
+        lines[1]["payload"]["model"] = "sk-ant0123456789abcdef"
+        path = self._write("rollout-secret-model.jsonl", lines)
+        with self.assertRaises(ValidationError):
+            harness_usage.parse_codex_rollout(path)
+
+    def test_ledger_digest_is_content_identity(self) -> None:
+        lines = _standard_lines()
+        path = self._write("rollout-std.jsonl", lines)
+        digest_a = harness_usage.parse_codex_rollout(path).ledger_digest
+        digest_b = harness_usage.parse_codex_rollout(str(path)).ledger_digest
+        self.assertEqual(digest_a, digest_b)
+        # An identical copy has the identical consumed-digest.
+        copy = self._write("rollout-copy.jsonl", lines)
+        self.assertEqual(
+            harness_usage.parse_codex_rollout(copy).ledger_digest, digest_a)
+        # Appending changes the ledger's identity.
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(_message_entry(TS_LAST)) + "\n")
+        self.assertNotEqual(
+            harness_usage.parse_codex_rollout(path).ledger_digest, digest_a)
+
+    def test_projection_is_deterministic(self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        first = harness_usage.parse_codex_rollout(path).to_record()
+        second = harness_usage.parse_codex_rollout(path).to_record()
+        self.assertEqual(first.usage_id, second.usage_id)
+        self.assertEqual(first.record_digest, second.record_digest)
+        # An explicit recorded_at override is honored (caller's clock).
+        overridden = harness_usage.parse_codex_rollout(
+            path).to_record(recorded_at=EXPLICIT_TS)
+        self.assertEqual(overridden.recorded_at, EXPLICIT_TS)
+        self.assertNotEqual(overridden.record_digest, first.record_digest)
+
+
+# -- session binding ----------------------------------------------------------
+
+class SessionBindingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="teamcraft-harness-bind-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.db = self.root / "teamcraft.db"
+        storage.migrate_to_head(self.db)
+        self.conn = storage.connect(self.db)
+        self.addCleanup(self.conn.close)
+        self.clock = FixedClock(datetime(2026, 11, 21, 9, 0,
+                                         tzinfo=timezone.utc))
+        self.project = domain.create_project(
+            self.conn, "harness-bind", str(self.root / "repo"),
+            clock=self.clock)
+        self.task = domain.create_task(
+            self.conn, self.project.id, "bound", clock=self.clock)
+        self.task = domain.apply_task_event(
+            self.conn, self.task.id, "dependencies_satisfied",
+            expected_version=self.task.version, clock=self.clock)
+        self.attempt = domain.create_attempt(
+            self.conn, self.task.id, expected_version=self.task.version,
+            clock=self.clock)
+        self.other_task = domain.create_task(
+            self.conn, self.project.id, "other", clock=self.clock)
+        self.other_task = domain.apply_task_event(
+            self.conn, self.other_task.id, "dependencies_satisfied",
+            expected_version=self.other_task.version, clock=self.clock)
+        self.other_attempt = domain.create_attempt(
+            self.conn, self.other_task.id,
+            expected_version=self.other_task.version, clock=self.clock)
+
+    def _bind(self, **overrides):
+        kwargs = dict(attempt_id=self.attempt.id,
+                      native_session_id=SESSION_ID,
+                      ledger_path=str(self.root / "rollout-1.jsonl"),
+                      ledger_digest="a" * 64,
+                      clock=self.clock)
+        kwargs.update(overrides)
+        return harness_usage.emit_session_binding(self.conn, self.project.id,
+                                                  **kwargs)
+
+    def _binding_rows(self):
+        return self.conn.execute(
+            "SELECT payload_json FROM events WHERE kind = ?",
+            (harness_usage.SESSION_BINDING_EVENT,)).fetchall()
+
+    def test_binding_event_shape(self) -> None:
+        event = self._bind(task_id=self.task.id)
+        self.assertEqual(event.kind, "usage.session_binding")
+        self.assertEqual(event.attempt_id, self.attempt.id)
+        self.assertEqual(event.task_id, self.task.id)
+        payload = json.loads(event.payload_json)
+        self.assertEqual(
+            set(payload),
+            {"schema_version", "attempt_id", "harness", "native_session_id",
+             "ledger_ref", "collected_at"})
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertEqual(payload["attempt_id"], self.attempt.id)
+        self.assertEqual(payload["harness"], "codex")
+        self.assertEqual(payload["native_session_id"], SESSION_ID)
+        self.assertEqual(payload["ledger_ref"],
+                         {"path": str(self.root / "rollout-1.jsonl"),
+                          "digest": "a" * 64})
+        self.assertEqual(payload["collected_at"],
+                         self.clock.now().isoformat())
+        self.assertEqual(len(self._binding_rows()), 1)
+
+    def test_replay_same_key_is_idempotent(self) -> None:
+        first = self._bind()
+        replay = self._bind()
+        self.assertEqual(replay.event_id, first.event_id)
+        self.assertEqual(len(self._binding_rows()), 1)
+        # Even under a LATER clock: still one row; collected_at stays the
+        # first-write provenance (the key is (attempt_id, digest), not time).
+        later = FixedClock(datetime(2027, 1, 1, tzinfo=timezone.utc))
+        again = self._bind(clock=later)
+        self.assertEqual(again.event_id, first.event_id)
+        self.assertEqual(len(self._binding_rows()), 1)
+        self.assertEqual(
+            json.loads(again.payload_json)["collected_at"],
+            json.loads(first.payload_json)["collected_at"])
+
+    def test_idempotency_key_is_attempt_plus_digest(self) -> None:
+        self._bind()  # (attempt, digest-a)
+        self._bind(ledger_digest="b" * 64)  # same attempt, new digest
+        self._bind(attempt_id=self.other_attempt.id)  # new attempt, digest-a
+        self.assertEqual(len(self._binding_rows()), 3,
+                         "each key component change is a distinct binding")
+
+    def test_same_key_naming_different_facts_fails_loudly(self) -> None:
+        self._bind()
+        with self.assertRaisesRegex(ConflictError, "different facts"):
+            self._bind(native_session_id="01a1a5af-0000-4000-8000-"
+                                       "000000000000")
+        with self.assertRaisesRegex(ConflictError, "different facts"):
+            self._bind(ledger_path=str(self.root / "other-rollout.jsonl"))
+        self.assertEqual(len(self._binding_rows()), 1,
+                         "a collision writes nothing")
+
+    def test_input_validation_writes_nothing(self) -> None:
+        before = len(self._binding_rows())
+        invalid = (
+            {"native_session_id": ""},
+            {"native_session_id": "   "},
+            {"ledger_path": ""},
+            {"ledger_digest": "xyz"},
+            {"ledger_digest": "a" * 63},
+            {"ledger_digest": "A" * 64},
+            {"native_session_id": "sk-ant0123456789abcdef"},
+            {"ledger_path": str(self.root / "auth.json")},
+        )
+        for overrides in invalid:
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(ValidationError):
+                    self._bind(**overrides)
+        self.assertEqual(len(self._binding_rows()), before)
+
+    def test_end_to_end_parse_then_bind(self) -> None:
+        path = self.root / "rollout-e2e.jsonl"
+        text = "".join(json.dumps(line) + "\n"
+                       for line in _standard_lines())
+        path.write_text(text, encoding="utf-8")
+        parsed = harness_usage.parse_codex_rollout(path)
+        self.assertTrue(parsed.available)
+        event = self._bind(native_session_id=parsed.session_id,
+                           ledger_path=str(path),
+                           ledger_digest=parsed.ledger_digest)
+        payload = json.loads(event.payload_json)
+        self.assertEqual(payload["native_session_id"], SESSION_ID)
+        self.assertEqual(payload["ledger_ref"]["digest"], parsed.ledger_digest)
+        # The same collection replays to the same event.
+        again = self._bind(native_session_id=parsed.session_id,
+                           ledger_path=str(path),
+                           ledger_digest=parsed.ledger_digest)
+        self.assertEqual(again.event_id, event.event_id)
+        # An unavailable ledger carries no digest and cannot be bound.
+        missing = harness_usage.parse_codex_rollout(self.root / "absent.jsonl")
+        self.assertIsNone(missing.ledger_digest)
+        with self.assertRaises(ValidationError):
+            self._bind(ledger_digest=missing.ledger_digest)
+
+
+# -- strict / advisory split ---------------------------------------------------
+
+class SplitStrictAdvisoryTests(unittest.TestCase):
+    def _record(self, source: str) -> usage.UsageRecord:
+        return usage.UsageRecord(
+            role="worker", source=source, precision="exact",
+            input_tokens=100, output_tokens=50, total_tokens=150,
+            recorded_at="2026-11-21T09:00:00+00:00")
+
+    def test_advisory_sources_are_demoted_everything_else_stays_strict(
+            self) -> None:
+        rows = [
+            self._record("worker_report"),
+            self._record(usage.HARNESS_SESSION_LEDGER_SOURCE),
+            self._record("provider_billing"),
+            self._record("wake_ledger"),
+            self._record("verification_run"),
+        ]
+        strict, advisory = harness_usage.split_strict_advisory(rows)
+        self.assertEqual([r.source for r in advisory], ["worker_report"])
+        self.assertEqual(len(strict), 4)
+        # The split is driven by the usage.py policy constant, not hardcoded.
+        self.assertIn("worker_report", usage.ADVISORY_USAGE_SOURCES)
+        for source in usage.ADVISORY_USAGE_SOURCES:
+            _, demoted = harness_usage.split_strict_advisory([self._record(source)])
+            self.assertEqual(len(demoted), 1)
+            strict_only, _ = harness_usage.split_strict_advisory(
+                [self._record(source)])
+            self.assertEqual(strict_only, ())
+
+    def test_advisory_never_enters_strict_totals(self) -> None:
+        rows = [
+            self._record(usage.HARNESS_SESSION_LEDGER_SOURCE),
+            self._record("provider_billing"),
+            self._record("worker_report"),
+        ]
+        strict, advisory = harness_usage.split_strict_advisory(rows)
+        strict_totals = usage.UsageTotals.compute(strict)
+        self.assertEqual(strict_totals.dimension("input_tokens").known_sum,
+                         200)  # 2 strict records; the worker report excluded
+        advisory_totals = usage.UsageTotals.compute(advisory)
+        self.assertEqual(advisory_totals.dimension("input_tokens").known_sum,
+                         100)
+        # Advisory records are RETURNED (demoted, never dropped).
+        self.assertEqual(len(advisory), 1)
+
+    def test_empty_and_invalid_inputs(self) -> None:
+        self.assertEqual(harness_usage.split_strict_advisory([]), ((), ()))
+        self.assertEqual(harness_usage.split_strict_advisory(()), ((), ()))
+        with self.assertRaises(ValidationError):
+            harness_usage.split_strict_advisory(self._record("worker_report"))
+        with self.assertRaises(ValidationError):
+            harness_usage.split_strict_advisory(["worker_report"])
+        with self.assertRaises(ValidationError):
+            harness_usage.split_strict_advisory("worker_report")
+
+
+# -- module hygiene ------------------------------------------------------------
+
+class ModuleHygieneTests(unittest.TestCase):
+    def test_public_api_surface(self) -> None:
+        for name in harness_usage.__all__:
+            self.assertTrue(hasattr(harness_usage, name), name)
+        self.assertEqual(harness_usage.SESSION_BINDING_EVENT,
+                         "usage.session_binding")
+        self.assertEqual(harness_usage.HARNESS_CODEX, "codex")
+        self.assertIn("auth.json", harness_usage.REFUSED_CREDENTIAL_BASENAMES)
+
+    def test_policy_constants_are_read_from_usage_module(self) -> None:
+        # The collector consumes the M5-04 policy constants; it never
+        # redefines them (usage.py stays the single source of truth).
+        self.assertEqual(usage.HARNESS_SESSION_LEDGER_SOURCE,
+                         "harness_session_ledger")
+        self.assertEqual(usage.ADVISORY_USAGE_SOURCES,
+                         frozenset({"worker_report"}))
+        record = harness_usage.RolloutUsage(
+            path="x", available=False, reason=None, session_id=None,
+            forked_from_id=None, model=None, provider=None,
+            input_tokens=None, output_tokens=None, total_tokens=None,
+            cached_input_tokens=None, cache_write_input_tokens=None,
+            reasoning_output_tokens=None, response_count=None,
+            ledger_digest=None, bytes_consumed=0, recorded_at=None,
+            thread_token_usage=None, token_count_totals=None,
+            cross_check_notes=())
+        projected = record.to_record(recorded_at="2026-12-01T00:00:00+00:00")
+        self.assertEqual(projected.source, usage.HARNESS_SESSION_LEDGER_SOURCE)
+
+
+if __name__ == "__main__":
+    unittest.main()

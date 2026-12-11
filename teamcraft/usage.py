@@ -110,6 +110,19 @@ _SECRET_KEY = re.compile(
 #: Sources that bill directly and therefore attest their own cost figures.
 _DIRECT_BILLING_SOURCES = frozenset({"provider_billing", "usage_api"})
 
+#: Source for usage collected from a harness CLI's own durable session
+#: ledger (codex rollout JSONL etc.; see :mod:`teamcraft.harness_usage`).
+#: For a cloud Attempt this collector is the authoritative token source.
+HARNESS_SESSION_LEDGER_SOURCE = "harness_session_ledger"
+
+#: Dedup policy (cloud Attempts): the collector is authoritative, so a
+#: worker's SELF-REPORTED usage for the same Attempt is demoted to advisory
+#: and must never enter a strict total.  Sources listed here produce
+#: advisory-only records (split via
+#: :func:`teamcraft.harness_usage.split_strict_advisory`); every other
+#: source (collector, billing, durable ledgers) stays strict.
+ADVISORY_USAGE_SOURCES = frozenset({"worker_report"})
+
 
 def _now(clock: Clock | None) -> datetime:
     source = clock if clock is not None else SystemClock()

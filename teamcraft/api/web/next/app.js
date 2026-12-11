@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
-const pages = {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑与依赖", events:"事件与通知"};
+const pages = {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本"};
 const labels = {
   active:"执行中", running:"进行中", idle:"空闲", working:"工作中", done:"已完成",
   planned:"计划中", completed:"已完成", pending:"待处理", submitted:"已提交",
@@ -241,10 +241,128 @@ function activity() {
   input.oninput=()=>{filter=input.value;apply();};apply();
   return [input,card("CEO 通知",inbox),card("最近 100 条事件",ledger)];
 }
+/* -- Usage & cost (Lane A5) -------------------------------------------------
+ * All figures come from the durable ledger endpoint (/projects/{id}/usage):
+ * exact vs estimated vs unavailable stay visibly distinct, NULL is always
+ * "未上报（非 0）".  The avoided cloud cost exists only as an estimate over
+ * registered PriceSnapshots — without a price the panel says unavailable
+ * (never a number), and no fixed percentage saving is ever rendered.
+ * Rendering stays createElement/textContent only (el/table helpers). */
+
+function usageDimText(d) {
+  if (!d || d.completeness === "unavailable") return "unavailable（未上报，非 0）";
+  if (d.completeness === "partial") return d.known_sum + "（部分 — " + d.unknown_count + " 条未知）";
+  return String(d.known_sum);
+}
+function usageQtyText(q) {
+  return q && q.available ? String(q.value) : "unavailable";
+}
+function usageCostText(totals) {
+  const by = (totals && totals.cost_by_currency) || {};
+  const keys = Object.keys(by);
+  if (!keys.length) return "unavailable";
+  return keys.map(k => {
+    const c = by[k];
+    return k + " " + c.known_sum + (c.completeness === "partial" ? "（部分）" : "");
+  }).join(" · ");
+}
+function usageTokenSideText(t) {
+  if (!t || !t.records) return "unavailable — 无记录（非 0）";
+  if (!t.known_count) return "unavailable — 未上报（非 0）";
+  const base = String(t.known_sum);
+  if (t.unknown_count) return base + "（部分 — " + t.unknown_count + "/" + t.records + " 条未知）";
+  return base + "（exact — 全部记录已上报）";
+}
+function usageGroupTable(bucket) {
+  const keys = Object.keys(bucket || {}).sort();
+  if (!keys.length) return el("p", "暂无分组记录", "empty");
+  return table(["分组", "记录数", "输入 tokens", "输出 tokens", "总 tokens", "成本（按币种）"],
+    keys.map(k => {
+      const t = bucket[k];
+      return [el("code", k), String(t.record_count),
+        usageDimText(t.dimensions.input_tokens), usageDimText(t.dimensions.output_tokens),
+        usageDimText(t.dimensions.total_tokens), usageCostText(t)];
+    }));
+}
+function usageRowsTable(items) {
+  const rows = (items || []).map(r => {
+    const q = r.quantities || {};
+    return [
+      el("span", r.role || "—", "tag muted"),
+      el("code", r.harness || "未上报"),
+      el("code", r.model || "未上报"),
+      el("span", r.locality_label || "未上报", "tag " + (r.locality ? "ok" : "muted")),
+      el("span", r.precision || "—", "tag " + (r.precision === "exact" ? "ok" : r.precision === "estimated" ? "warn" : "bad")),
+      usageQtyText(q.input_tokens), usageQtyText(q.output_tokens), usageQtyText(q.total_tokens),
+      (q.cost_microunits && q.cost_microunits.available
+        ? q.cost_microunits.value + " [" + (r.currency_label || "—") + "]"
+        : "unavailable"),
+      el("span", r.attempt_outcome || "unknown", "tag muted")
+    ];
+  });
+  return table(["角色", "harness", "model", "本地性", "精度", "输入", "输出", "总计", "成本", "尝试结果"], rows);
+}
+function usageSavingsPanel(s) {
+  if (!s) return card("节省面板（估算）", el("p", "用量数据不可用", "empty"));
+  const cost = s.avoided_cloud_cost_microunits;
+  const coverage = s.coverage || {};
+  const covText = coverage.status === "complete"
+    ? "complete · " + coverage.records + " 条本地记录 token 齐全"
+    : coverage.status === "partial"
+      ? "partial · 缺 token " + coverage.missing_token_records + " 条 · 无估价 " + coverage.unpriced_records + " 条"
+      : "unavailable — 无本地记录（非 0）";
+  const costLine = el("div", null, "row");
+  if (cost != null) {
+    costLine.append(
+      el("strong", String(cost) + " microunits"),
+      el("span", "estimated · 由注册价格快照推导，永非精确值", "tag warn"),
+      el("span", "price_version: " + (s.price_version || (s.price_versions || []).join(", ") || "—"), "tag muted"),
+      el("span", "币种 " + (s.currency || "—"), "tag muted"));
+  } else {
+    costLine.append(el("span", "unavailable — " + ((s.reasons || []).join("；") || "无注册价格"), "bad"));
+  }
+  const body = el("div", null, "block");
+  body.append(
+    fields([
+      ["本地 tokens（exact）", usageTokenSideText(s.local_tokens)],
+      ["云 tokens", usageTokenSideText(s.cloud_tokens)],
+      ["本地性未知记录", s.locality_unknown_records + " 条（可见，绝不假定）"],
+      ["覆盖度", covText],
+    ]),
+    costLine,
+    el("p", s.label || "", "muted"),
+    el("p", "节省面板只展示由注册 PriceSnapshot 推导的估算值（estimated + price_version + 覆盖度）；绝不展示无条件百分比节省。", "muted"));
+  return card("节省面板（estimated）", body);
+}
+function usageView() {
+  const u = data.usage;
+  if (!u) return [card("用量与成本", el("p", "用量数据不可用（接口未返回）", "empty"))];
+  const totals = u.totals || {};
+  const bd = u.breakdown || {};
+  const metrics = el("div", null, "metrics");
+  for (const [name, value, info] of [
+    ["用量记录", u.record_count, "durable ledger · 失败尝试已计入"],
+    ["exact", totals.exact_count, "源上报"],
+    ["estimated", totals.estimated_count, "推导"],
+    ["unavailable", totals.unavailable_count, "未上报（非 0）"]
+  ]) {
+    const m = el("div", null, "metric");
+    m.append(el("span", name), el("strong", value), el("small", info));
+    metrics.append(m);
+  }
+  const overall = el("p", "整体口径：" + (totals.total_label || "未上报") +
+    (u.corrupt_records ? " · " + u.corrupt_records + " 条损坏记录已跳过" : ""), "muted");
+  return [metrics, overall, usageSavingsPanel(u.savings),
+    card("按 harness 分组", usageGroupTable(bd.by_harness)),
+    card("按 model 分组", usageGroupTable(bd.by_model)),
+    card("按 harness / model 分组", usageGroupTable(bd.by_harness_model)),
+    card("用量明细" + (u.has_more ? "（仅第一页；分组与节省聚合覆盖全部筛选记录）" : ""),
+      usageRowsTable(u.items))];
+}
 function paint() {
   if (!data) return;
   const renderers={overview,agents:()=>[card("成员",membersTable(data.members)),window.teamRelationships(data.members,{nodes:data.nodes})],
-    milestones:plans,events:activity};
+    milestones:plans,events:activity,usage:usageView};
   $("main").replaceChildren(...renderers[view]());
 }
 function navigate(next) {
@@ -259,12 +377,13 @@ async function refresh() {
   const path="/projects/"+enc(project);
   try {
     const snapshot=await api(path+"/snapshot");
-    const [members,nodes,plan,events,wakes]=await Promise.all([
+    const [members,nodes,plan,events,wakes,usage]=await Promise.all([
       allPages(path+"/roster"),allPages(path+"/dependency-graph","nodes"),api(path+"/milestones"),
-      api("/events?newest_first=true&limit=100&project_id="+enc(project)),allPages("/wakes?project_id="+enc(project))
+      api("/events?newest_first=true&limit=100&project_id="+enc(project)),allPages("/wakes?project_id="+enc(project)),
+      api(path+"/usage?limit=200").catch(()=>null)
     ]);
     if (ticket!==version) return;
-    data={snapshot,members,nodes,stages:plan.items,events:events.items,wakes,tasks:new Map(nodes.map(t=>[t.id,t]))};
+    data={snapshot,members,nodes,stages:plan.items,events:events.items,wakes,usage,tasks:new Map(nodes.map(t=>[t.id,t]))};
     if (!$("main").contains(document.activeElement) || !document.activeElement.matches("input,select")) paint();
     $("synced").textContent="上次同步 "+new Date().toLocaleTimeString();
     error("");
