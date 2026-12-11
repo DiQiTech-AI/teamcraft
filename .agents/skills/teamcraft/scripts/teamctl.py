@@ -30,7 +30,8 @@ import sqlite3
 import subprocess
 import sys
 import time
-from typing import Any, Iterator, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Iterator, Sequence
 import uuid
 
 
@@ -74,6 +75,9 @@ from teamcraft import storage as _storage  # noqa: E402
 from teamcraft import wake as _wake  # noqa: E402
 from teamcraft.errors import TeamCraftError as _CoreError  # noqa: E402
 from teamcraft.herdr_adapter import HerdrAdapter, HerdrError  # noqa: E402
+
+if TYPE_CHECKING:  # pragma: no cover - annotation-only import
+    from teamcraft import router as _router
 
 try:  # M4-02 module; a pre-M4-02 bundled core may not carry it.
     from teamcraft import worktrees as _worktrees  # noqa: E402
@@ -1960,6 +1964,109 @@ def launch_agent_args(
     if kind == "opencode" and "--auto" not in args:
         args.append("--auto")
     return args
+
+
+@dataclass(frozen=True)
+class HarnessLaunchArgs:
+    """The exact argv/config one routed member launch hands to Herdr.
+
+    Immutable and side-effect free: building these arguments must never
+    reserve, split, start, or prompt anything.  ``agent_args`` is the atomic
+    argv passed to the Herdr adapter item by item (never through a shell);
+    ``opencode_config_content`` is only set for OpenCode launches.
+    """
+
+    kind: str
+    agent_args: tuple[str, ...]
+    opencode_config_content: str | None
+
+
+# Routed launch kinds with a documented Herdr mapping (laneB_spec.md §B2).
+_ROUTED_LAUNCH_KINDS = ("opencode", "codex", "claude")
+# Mirrors teamcraft.router._SAFE_ID: the frozen selection's model must be a
+# router-legal identifier, and a leading '-' could never be a model name.
+_ROUTED_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
+# Original private-session conflict rule: a routed OpenCode model is delivered
+# through pane-local config only, so a user argument that could re-point the
+# server, model, or session is refused.
+_OPENCODE_CONFLICTING_ARG_KEYS = frozenset({
+    "--server", "--model", "-m", "--continue", "-c", "--session", "-s",
+})
+
+
+def build_routed_launch_args(
+    root: Path, *, role: str, kind: str,
+    user_args: Sequence[str],
+    selection: _router.RouteSelection,
+) -> HarnessLaunchArgs:
+    """Resolve the per-harness launch arguments for one frozen route.
+
+    Pure builder (laneB_spec.md §B2 phase 1): no project writes, no Herdr
+    calls, no shell.  ``kind`` must equal the selection's harness, the model
+    comes only from the frozen selection (never from a caller-supplied flag),
+    and every argv item stays atomic.  Cloud kinds (codex/claude) refuse any
+    non-empty user ``--agent-arg`` in phase 1; OpenCode keeps its historical
+    compatibility rules.
+    """
+
+    if selection.harness != kind:
+        raise TeamctlError(
+            "routed harness does not match the launch kind"
+            f" ({selection.harness!r} != {kind!r})"
+        )
+    if kind not in _ROUTED_LAUNCH_KINDS:
+        raise TeamctlError(f"unknown routed launch kind: {kind!r}")
+    model = selection.model
+    if (
+        not isinstance(model, str)
+        or not _ROUTED_MODEL_RE.fullmatch(model)
+        or model.startswith("-")
+    ):
+        raise TeamctlError(
+            "routed model is not a router-legal identifier:"
+            f" {model!r}; refusing to launch"
+        )
+    if kind == "opencode":
+        args = launch_agent_args(role, kind, user_args)
+        conflicting = next(
+            (arg for arg in args
+             if arg.split("=", 1)[0] in _OPENCODE_CONFLICTING_ARG_KEYS),
+            None,
+        )
+        if conflicting is not None:
+            raise TeamctlError(
+                "a routed OpenCode launch requires a new private session;"
+                f" conflicting user --agent-arg {conflicting!r} was refused"
+            )
+        if "--standalone" not in args:
+            args.append("--standalone")
+        return HarnessLaunchArgs(
+            kind=kind,
+            agent_args=tuple(args),
+            opencode_config_content=opencode_config_content(
+                root, role, f"{selection.provider}/{selection.model}"
+            ),
+        )
+    # Cloud kinds: the route decision fixes model, provider, and session, so
+    # phase 1 refuses every non-empty user --agent-arg (including -mX,
+    # --model=X, resume/fork, config overrides, and '--') before any internal
+    # trusted parameter is generated.
+    if user_args:
+        raise TeamctlError(
+            "routed cloud launches do not accept user --agent-arg"
+            f" (refused: {list(user_args)!r}); the route decision already"
+            " fixes the model, provider, and session"
+        )
+    if kind == "codex":
+        args = [*launch_agent_args(role, kind, user_args), "-m", selection.model]
+    else:  # claude
+        args = [
+            *launch_agent_args(role, kind, user_args),
+            "--model", selection.model,
+        ]
+    return HarnessLaunchArgs(
+        kind=kind, agent_args=tuple(args), opencode_config_content=None,
+    )
 
 
 def parse_brief_values(assignments: Sequence[str] | None) -> dict[str, str]:

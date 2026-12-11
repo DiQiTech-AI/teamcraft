@@ -19,6 +19,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -1444,6 +1445,315 @@ class TeamctlResetRuntimeTests(unittest.TestCase):
         # everything reset wrote lives under the mktemp scratch root, which
         # addCleanup removes; the repository working tree is byte-identical.
         self.assertEqual(porcelain(), baseline)
+
+
+class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
+    """laneB_spec.md §B2 phase 1: the pure per-harness argv builder.
+
+    ``build_routed_launch_args`` is a pure function: these tests pin the
+    kind→argv mapping, the frozen-selection gates, and the phase-1 cloud rule
+    that refuses every non-empty user ``--agent-arg``.  A fake Herdr adapter
+    captures the exact argv ``start_agent`` would receive, and every refusal
+    is asserted to produce zero split/start/prompt effects.
+    """
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="tc-routed-args-")).resolve()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        profile_dir = self.root / ".opencode" / "agents"
+        profile_dir.mkdir(parents=True)
+        (profile_dir / "herdr-developer.md").write_text(
+            "# developer profile\n", encoding="utf-8"
+        )
+
+    # -- helpers -----------------------------------------------------------
+
+    def _selection(self, harness: str, provider: str, model: str):
+        from teamcraft import dispatch_routing
+        return dispatch_routing.router.RouteSelection(harness, provider, model)
+
+    def _unvalidated_selection(self, harness: str, provider: str, model: str):
+        """Bypass RouteSelection.__post_init__ so the builder's own model
+        identifier gate is what gets exercised (not the router constructor).
+        """
+
+        return types.SimpleNamespace(
+            harness=harness, provider=provider, model=model
+        )
+
+    def _build(self, kind: str, *, selection, user_args=(), role="developer"):
+        return TEAMCTL.build_routed_launch_args(
+            self.root, role=role, kind=kind, user_args=user_args,
+            selection=selection,
+        )
+
+    def _capture_start_agent_argv(self, launch) -> list[str]:
+        """Drive start_member with the built args and capture Herdr argv."""
+
+        member = {
+            "name": "dev1", "kind": launch.kind, "pane_id": "w1:p2",
+            "terminal_id": "term-2", "start_timeout_ms": 30_000,
+            "agent_args": list(launch.agent_args),
+        }
+        adapter = mock.Mock()
+        adapter.get_agent.return_value = {
+            "pane_id": "w1:p2", "terminal_id": "term-2", "agent_status": "idle",
+        }
+        with (
+            mock.patch.object(TEAMCTL, "_herdr_adapter", return_value=adapter),
+            mock.patch.object(TEAMCTL, "update_member"),
+        ):
+            TEAMCTL.start_member(member, mock.Mock(), {}, lease=mock.Mock())
+        self.assertEqual(adapter.start_agent.call_count, 1)
+        call = adapter.start_agent.call_args
+        # start_agent(name, kind, pane, timeout, argv)
+        self.assertEqual(call.args[1], launch.kind)
+        self.assertEqual(call.args[2], "w1:p2")
+        return list(call.args[4])
+
+    def _assert_refused_with_zero_effects(self, call, pattern: str) -> None:
+        """Refusal must raise and touch no split/start/prompt effect."""
+
+        adapter = mock.Mock()
+        with (
+            mock.patch.object(TEAMCTL, "_herdr_adapter", return_value=adapter),
+            mock.patch.object(TEAMCTL, "split_for_member") as split,
+            mock.patch.object(TEAMCTL, "start_member") as start,
+            mock.patch.object(TEAMCTL, "prompt_member") as prompt,
+        ):
+            with self.assertRaisesRegex(TEAMCTL.TeamctlError, pattern):
+                call()
+        adapter.split_pane.assert_not_called()
+        adapter.start_agent.assert_not_called()
+        split.assert_not_called()
+        start.assert_not_called()
+        prompt.assert_not_called()
+
+    # -- happy paths -------------------------------------------------------
+
+    def test_codex_routed_argv_ends_strictly_with_model_flag(self) -> None:
+        launch = self._build(
+            "codex",
+            selection=self._selection("codex", "openai", "gpt-test"),
+        )
+        self.assertEqual(launch.kind, "codex")
+        # Cloud kinds never carry OpenCode pane-local config.
+        self.assertIsNone(launch.opencode_config_content)
+        self.assertNotIn("--auto", launch.agent_args)
+        self.assertNotIn("--standalone", launch.agent_args)
+        captured = self._capture_start_agent_argv(launch)
+        self.assertEqual(captured[-2:], ["-m", "gpt-test"])
+        self.assertEqual(captured, ["-m", "gpt-test"])
+        self.assertNotIn("--auto", captured)
+        self.assertNotIn("--standalone", captured)
+
+    def test_claude_routed_argv_ends_strictly_with_model_flag(self) -> None:
+        launch = self._build(
+            "claude",
+            selection=self._selection("claude", "anthropic", "claude-test"),
+        )
+        self.assertEqual(launch.kind, "claude")
+        self.assertIsNone(launch.opencode_config_content)
+        self.assertNotIn("--auto", launch.agent_args)
+        self.assertNotIn("--standalone", launch.agent_args)
+        captured = self._capture_start_agent_argv(launch)
+        self.assertEqual(captured[-2:], ["--model", "claude-test"])
+        self.assertEqual(captured, ["--model", "claude-test"])
+        self.assertNotIn("--auto", captured)
+        self.assertNotIn("--standalone", captured)
+
+    def test_opencode_routed_config_carries_provider_model_and_single_flags(
+        self,
+    ) -> None:
+        selection = self._selection("opencode", "deepseek", "deepseek-flash")
+        with mock.patch.dict(
+            os.environ, {"OPENCODE_CONFIG_CONTENT": ""}, clear=False
+        ):
+            launch = self._build("opencode", selection=selection)
+        profile = TEAMCTL.opencode_profile("developer")
+        self.assertEqual(launch.kind, "opencode")
+        config = json.loads(launch.opencode_config_content)
+        self.assertEqual(config["default_agent"], profile)
+        self.assertEqual(config["model"], "deepseek/deepseek-flash")
+        self.assertEqual(
+            config["agents"][profile]["model"], "deepseek/deepseek-flash"
+        )
+        # The routed model rides only in the pane-local config, never as a
+        # CLI model flag; --auto/--standalone each appear exactly once.
+        self.assertNotIn("--model", launch.agent_args)
+        self.assertNotIn("-m", launch.agent_args)
+        self.assertEqual(launch.agent_args.count("--auto"), 1)
+        self.assertEqual(launch.agent_args.count("--standalone"), 1)
+        captured = self._capture_start_agent_argv(launch)
+        self.assertEqual(captured.count("--auto"), 1)
+        self.assertEqual(captured.count("--standalone"), 1)
+        self.assertNotIn("--model", captured)
+        self.assertNotIn("-m", captured)
+
+    def test_router_legal_model_identifiers_pass_the_builder(self) -> None:
+        # The gate mirrors teamcraft.router._SAFE_ID: '/' and the other
+        # router-legal punctuation stay usable; nothing stricter applies.
+        for model in ["gpt-5.1", "deepseek/deepseek-flash", "a:b+c/d.e_f"]:
+            with self.subTest(model=model):
+                launch = self._build(
+                    "codex",
+                    selection=self._unvalidated_selection(
+                        "codex", "openai", model
+                    ),
+                )
+                self.assertEqual(launch.agent_args[-2:], ("-m", model))
+
+    # -- refusals ----------------------------------------------------------
+
+    def test_kind_mismatch_is_refused_with_zero_effects(self) -> None:
+        cases = [
+            ("claude", self._selection("codex", "openai", "gpt-test")),
+            ("codex", self._selection("claude", "anthropic", "claude-test")),
+            ("opencode", self._selection("codex", "openai", "gpt-test")),
+            ("codex", self._selection("opencode", "omlx", "qwen3:8b")),
+        ]
+        for kind, selection in cases:
+            with self.subTest(kind=kind, harness=selection.harness):
+                self._assert_refused_with_zero_effects(
+                    lambda kind=kind, selection=selection: self._build(
+                        kind, selection=selection,
+                    ),
+                    "does not match the launch kind",
+                )
+
+    def test_cloud_routed_launch_refuses_every_user_agent_arg(self) -> None:
+        # Phase-1 cloud rule: model, provider, and session are fixed by the
+        # route decision, so ANY non-empty user --agent-arg is refused —
+        # including -mX, --model=X, resume/fork, config overrides, '--'.
+        cases = [
+            ("codex", ("openai", "gpt-test"), ("-mfoo",)),
+            ("codex", ("openai", "gpt-test"), ("--model=x",)),
+            ("codex", ("openai", "gpt-test"), ("--",)),
+            ("codex", ("openai", "gpt-test"), ("--continue",)),
+            ("codex", ("openai", "gpt-test"), ("--session", "s-1")),
+            ("claude", ("anthropic", "claude-test"), ("-mfoo",)),
+            ("claude", ("anthropic", "claude-test"), ("--model=x",)),
+            ("claude", ("anthropic", "claude-test"), ("--",)),
+            ("claude", ("anthropic", "claude-test"), ("--fork", "s-1")),
+        ]
+        for kind, (provider, model), user_args in cases:
+            with self.subTest(kind=kind, user_args=user_args):
+                self._assert_refused_with_zero_effects(
+                    lambda kind=kind, provider=provider, model=model,
+                           user_args=user_args: self._build(
+                        kind,
+                        selection=self._selection(kind, provider, model),
+                        user_args=user_args,
+                    ),
+                    "--agent-arg",
+                )
+
+    def test_invalid_model_identifier_is_refused_with_zero_effects(self) -> None:
+        for model in [
+            "-danger", "--model=x", "bad model", "", "bad\nmodel",
+            "semi;colon", "x" * 201,
+        ]:
+            with self.subTest(model=model):
+                self._assert_refused_with_zero_effects(
+                    lambda model=model: self._build(
+                        "codex",
+                        selection=self._unvalidated_selection(
+                            "codex", "openai", model
+                        ),
+                    ),
+                    "router-legal identifier",
+                )
+
+    def test_unknown_kind_is_refused_with_zero_effects(self) -> None:
+        self._assert_refused_with_zero_effects(
+            lambda: self._build(
+                "gemini",
+                selection=self._unvalidated_selection("gemini", "p", "m"),
+            ),
+            "unknown routed launch kind",
+        )
+        # A kind absent from the selection fails the harness gate first.
+        self._assert_refused_with_zero_effects(
+            lambda: self._build(
+                "gemini",
+                selection=self._selection("codex", "openai", "gpt-test"),
+            ),
+            "does not match the launch kind",
+        )
+
+    def test_opencode_user_args_keep_historical_compatibility(self) -> None:
+        selection = self._selection("opencode", "omlx", "qwen3:8b")
+        with mock.patch.dict(
+            os.environ, {"OPENCODE_CONFIG_CONTENT": ""}, clear=False
+        ):
+            launch = self._build(
+                "opencode", selection=selection, user_args=("--foo",)
+            )
+        self.assertEqual(
+            launch.agent_args, ("--foo", "--auto", "--standalone")
+        )
+        with mock.patch.dict(
+            os.environ, {"OPENCODE_CONFIG_CONTENT": ""}, clear=False
+        ):
+            launch = self._build(
+                "opencode", selection=selection,
+                user_args=("--auto", "--standalone"),
+            )
+        # Never duplicated: an explicit --auto/--standalone is kept as given.
+        self.assertEqual(launch.agent_args.count("--auto"), 1)
+        self.assertEqual(launch.agent_args.count("--standalone"), 1)
+        for conflicting in [
+            ("--server", "x"), ("-c", "x"), ("--continue",),
+            ("--session", "s"), ("-s", "x"), ("--model=y",),
+        ]:
+            with self.subTest(conflicting=conflicting):
+                self._assert_refused_with_zero_effects(
+                    lambda conflicting=conflicting: self._build(
+                        "opencode", selection=selection,
+                        user_args=conflicting,
+                    ),
+                    "private session",
+                )
+
+    def test_claude_with_opencode_model_is_refused_before_effects(self) -> None:
+        # --opencode-model is opencode-only; the CLI surface must refuse the
+        # claude combination before reserve/split/start/prompt.
+        base = [
+            "launch", "--role", "developer", "--kind", "claude",
+            "--name", "dev1", "--task", "routed claude",
+            "--ownership", "src/**", "--cwd", str(self.root),
+            "--opencode-model", "anthropic/claude-test",
+        ]
+        store = _RoutingFakeStore()
+        for extra, pattern in [
+            ([], "--opencode-model requires --kind opencode"),
+            (["--route"], "--route requires --kind opencode"),
+        ]:
+            with self.subTest(extra=extra):
+                args = TEAMCTL.build_parser().parse_args([*base, *extra])
+                with (
+                    mock.patch.object(TEAMCTL, "require_herdr"),
+                    mock.patch.object(TEAMCTL, "preflight_kind"),
+                    mock.patch.object(TEAMCTL, "ensure_live_name_available"),
+                    mock.patch.object(TEAMCTL, "resolve_pane",
+                                      return_value={"pane_id": "w1:p1"}),
+                    mock.patch.object(TEAMCTL, "StateStore",
+                                      return_value=store),
+                    mock.patch.object(TEAMCTL, "current_session_identity",
+                                      return_value={}),
+                    mock.patch.object(TEAMCTL, "reserve_member") as reserve,
+                    mock.patch.object(TEAMCTL, "split_for_member") as split,
+                    mock.patch.object(TEAMCTL, "start_member") as start,
+                    mock.patch.object(TEAMCTL, "prompt_member") as prompt,
+                ):
+                    with self.assertRaisesRegex(
+                        TEAMCTL.TeamctlError, pattern
+                    ):
+                        TEAMCTL._launch_operation(args)
+                reserve.assert_not_called()
+                split.assert_not_called()
+                start.assert_not_called()
+                prompt.assert_not_called()
 
 
 if __name__ == "__main__":  # pragma: no cover
