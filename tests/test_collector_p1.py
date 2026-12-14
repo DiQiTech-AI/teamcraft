@@ -240,6 +240,7 @@ class TerminalCollectionRequestTests(unittest.TestCase):
         attempt = self._attempt()
         usage.record_usage(self.conn, self.project.id, usage.UsageRecord(
             role="worker", source="worker_report", precision="exact",
+            locality="local", price_version="v1",
             task_id=attempt.task_id, attempt_id=attempt.id,
             input_tokens=10, output_tokens=5, total_tokens=15,
             cost_microunits=3, currency="USD", recorded_at=self.clock.now().isoformat(),

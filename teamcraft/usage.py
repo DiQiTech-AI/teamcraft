@@ -51,9 +51,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from . import escalation, events, storage
 from .clock import Clock, SystemClock
@@ -869,6 +869,159 @@ def estimate_cost_microunits(record: UsageRecord, snapshot: PriceSnapshot
     return -(-total // 1_000_000)
 
 
+def _sealed_record(conn, project_id, task_id, attempt_id, marker, bindings, rows):
+    """Resolve the sealed triple against original events before applying any filters."""
+    if not isinstance(marker.get("binding_event_id"), str):
+        raise ConflictError("missing terminal binding reference")
+    binding = bindings.get(marker["binding_event_id"])
+    record = next((r for r in rows if r.usage_id == marker.get("usage_id")), None)
+    ref = binding.get("ledger_ref") if binding else None
+    if (not isinstance(ref, dict) or not marker.get("ledger_digest")
+            or ref.get("digest") != marker["ledger_digest"]
+            or any(not marker.get(k) or binding.get(k) != marker[k]
+                   for k in ("attempt_id", "native_session_id", "harness"))
+            or marker["attempt_id"] != attempt_id
+            or record is None or record.source != HARNESS_SESSION_LEDGER_SOURCE
+            or record.precision != "exact" or record.harness != marker["harness"]
+            or record.task_id != task_id or record.attempt_id != attempt_id):
+        raise ConflictError("invalid terminal usage references")
+    event = conn.execute(
+        "SELECT payload_json FROM events WHERE project_id=? AND task_id=? "
+        "AND attempt_id=? AND kind=? AND event_id=?",
+        (project_id, task_id, attempt_id, USAGE_EVENT,
+         "evt-usage-" + record.record_digest[:40])).fetchone()
+    if (not event or json.loads(event[0]).get("usage_id") != record.usage_id
+            or decode_usage_event(event[0]) != record):
+        raise ConflictError("invalid sealed usage event")
+    return record
+
+
+def _with_billing(record, bills):
+    if not bills:
+        return record
+    if len(bills) != 1:
+        return replace(record, cost_microunits=None, currency=None, price_version=None)
+    bill = bills[0]
+    # Only the projection carries the billing source. Token fields stay sealed.
+    return replace(record, source=bill.source, cost_microunits=bill.cost_microunits,
+                   currency=bill.currency, price_version=bill.price_version)
+
+
+def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
+                        task_id: str, *, usage_ids: frozenset[str] | None = None,
+                        locality: str | None = None) -> tuple[UsageRecord, ...]:
+    """Read-only projection. Resolve authority per Attempt, then filter locality."""
+    from . import domain, harness_usage
+
+    if locality is not None and locality not in USAGE_LOCALITIES:
+        raise ValidationError("locality filter must be local or cloud")
+    require_entity_id(task_id)
+    attempts = conn.execute(
+        "SELECT a.id,a.status,a.finished_at,t.created_at,"
+        "(SELECT role FROM members WHERE attempt_id=a.id LIMIT 1) "
+        "FROM attempts a JOIN tasks t ON t.id=a.task_id "
+        "WHERE t.project_id=? AND t.id=? ORDER BY a.attempt_no",
+        (project_id, task_id)).fetchall()
+    groups = {a[0]: [] for a in attempts}
+    independent = []
+
+    def selected(row):
+        return usage_ids is None or row.usage_id in usage_ids
+
+    for row in list_usage(conn, project_id):
+        if row.attempt_id in groups:
+            groups[row.attempt_id].append(row)
+        elif row.attempt_id is None and (row.task_id == task_id or
+                (row.task_id is None and usage_ids is not None)) and selected(row):
+            independent.append(row)
+    result = list(harness_usage.split_strict_advisory(independent)[0])
+    for aid, status, finished, created, member_role in attempts:
+        rows = groups[aid]
+        strict, reports = harness_usage.split_strict_advisory(rows)
+        bindings = {}
+        marker = None
+        requested = cloud = local = False
+        for eid, kind, owner, raw in conn.execute(
+                "SELECT event_id,kind,task_id,payload_json FROM events "
+                "WHERE project_id=? AND attempt_id=? AND kind IN "
+                "('scheduler.cloud_reserved','route.decided','usage.session_binding',"
+                "'usage.collection_requested','usage.collection_finalized')",
+                (project_id, aid)):
+            try:
+                data = json.loads(raw)
+            except (TypeError, ValueError) as exc:
+                raise ConflictError("malformed usage evidence") from exc
+            if (not isinstance(data, dict) or owner not in (None, task_id)
+                    or data.get("attempt_id", aid) != aid):
+                raise ConflictError("invalid usage evidence scope")
+            if kind == "usage.session_binding":
+                bindings[eid] = data
+            elif kind == "usage.collection_finalized":
+                if marker is not None or data.get("attempt_id") != aid or owner != task_id:
+                    raise ConflictError("inconsistent terminal marker")
+                marker = data
+            elif kind == "usage.collection_requested":
+                requested = True
+            elif kind == "scheduler.cloud_reserved" or data.get("locality") == "cloud":
+                cloud = True
+            elif data.get("catalog_digest") and data.get("locality") == "local":
+                local = True
+        state = marker.get("status") if marker is not None else None
+        sealed = (_sealed_record(conn, project_id, task_id, aid, marker, bindings, rows)
+                  if state == "exact" else None)
+        ledgers = [r for r in strict if r.source == HARNESS_SESSION_LEDGER_SOURCE]
+        required = (cloud or bindings or ledgers or
+                    ((requested or marker is not None) and state != "not_applicable"))
+        if not required:
+            result.extend(r for r in strict if selected(r))
+            result.extend(r if r.locality else replace(r, locality="local")
+                          for r in reports if selected(r) and
+                          (r.locality == "local" or (local and r.locality is None)))
+            continue
+
+        role = sealed.role if sealed else ("ceo" if member_role == "ceo" else "worker")
+        bills = []
+        for row in strict:
+            if not selected(row):
+                continue
+            if row.role != role or row.source == "wake_ledger":
+                result.append(row)
+            elif row.source_attests_cost:
+                bills.append(row)
+        place = "cloud" if cloud else "local" if local else None
+        if sealed and not place:
+            place = sealed.locality
+        if sealed and selected(sealed):
+            result.append(_with_billing(replace(sealed, locality=place), bills))
+        elif status in domain.TERMINAL_ATTEMPT_STATUSES or requested or marker is not None:
+            result.append(UsageRecord(
+                role=role, source=HARNESS_SESSION_LEDGER_SOURCE, precision="unavailable",
+                locality=place, task_id=task_id, attempt_id=aid, recorded_at=finished or created))
+    return tuple(r for r in result if locality is None or r.locality == locality)
+
+
+def strict_token_total(records: Sequence[UsageRecord]) -> DimensionTotal:
+    """Use directions when complete across the group, otherwise reported totals."""
+    if all(r.input_tokens is not None and r.output_tokens is not None for r in records):
+        amounts = [r.input_tokens + r.output_tokens for r in records]
+    else:
+        amounts = [r.total_tokens for r in records if r.total_tokens is not None]
+    return DimensionTotal(known_sum=sum(amounts) if amounts else None,
+                          known_count=len(amounts), unknown_count=len(records) - len(amounts))
+
+
+def strict_usage_totals(records: Sequence[UsageRecord]) -> UsageTotals:
+    """Keep per-currency audit detail while refusing unproven aggregate costs."""
+    totals = UsageTotals.compute(tuple(records))
+    dimensions = dict(totals.dimensions)
+    dimensions["total_tokens"] = strict_token_total(records)
+    unversioned = sum(r.cost_microunits is not None and not r.source_attests_cost
+                      and not r.price_version for r in records)
+    if totals.mixed_currencies or totals.unattributed_cost_count or unversioned:
+        dimensions["cost_microunits"] = DimensionTotal(None, 0, len(records))
+    return replace(totals, dimensions=dimensions, missing_price_version_cost_count=unversioned)
+
+
 def task_token_usage(conn: storage.TeamCraftConnection, project_id: str,
                      task_id: str, *, locality: str | None = None
                      ) -> escalation.TokenUsage:
@@ -883,67 +1036,13 @@ def task_token_usage(conn: storage.TeamCraftConnection, project_id: str,
     expected.
     """
 
-    records = list_usage(conn, project_id, task_id=task_id, locality=locality)
-
-    if not records:
-        return escalation.TokenUsage()
-
-    # A terminal harness collection request is an accounting contributor in
-    # its own right.  Until it has sealed an exact record, its token values
-    # are unknown.  In particular, do not let an earlier worker-reported
-    # figure make the scheduler budget look complete while the authoritative
-    # harness ledger is still pending or was unavailable.
-    collection_rows = conn.execute(
-        """SELECT f.payload_json
-           FROM events AS q
-           LEFT JOIN events AS f
-             ON f.project_id=q.project_id
-            AND f.attempt_id=q.attempt_id
-            AND f.kind='usage.collection_finalized'
-          WHERE q.project_id=? AND q.task_id=?
-            AND q.kind='usage.collection_requested'""",
-        (project_id, task_id),
-    )
-    collection_unknown = False
-    for (payload_json,) in collection_rows:
-        if payload_json is None:
-            collection_unknown = True
-            break
-        try:
-            payload = json.loads(payload_json)
-        except (TypeError, json.JSONDecodeError):
-            collection_unknown = True
-            break
-        if not isinstance(payload, dict) or payload.get("status") not in ("exact", "not_applicable"):
-            collection_unknown = True
-            break
-
-    def _dimension(name: str) -> int | None:
-        amounts = [getattr(record, name) for record in records]
-        if any(amount is None for amount in amounts):
-            return None
-        return int(sum(amount for amount in amounts if amount is not None))
-
-    used_input = _dimension("input_tokens")
-    used_output = _dimension("output_tokens")
-    cost = _dimension("cost_microunits")
-    if collection_unknown:
-        used_input = used_output = cost = None
-    if cost is not None:
-        currencies = {record.currency for record in records
-                      if record.cost_microunits is not None}
-        # One honest currency or nothing: a mix, or an unattributed cost,
-        # never collapses into a budget number.
-        if len(currencies) > 1 or currencies == {None}:
-            cost = None
-    total: int | None = None
-    if used_input is not None and used_output is not None:
-        total = used_input + used_output
-    else:
-        total = _dimension("total_tokens")
+    records = strict_task_records(conn, project_id, task_id, locality=locality)
+    totals = strict_usage_totals(records)
     return escalation.TokenUsage(
-        input_tokens=used_input, output_tokens=used_output,
-        total_tokens=total, cost_microunits=cost)
+        input_tokens=totals.dimension("input_tokens").strict_total,
+        output_tokens=totals.dimension("output_tokens").strict_total,
+        total_tokens=totals.dimension("total_tokens").strict_total,
+        cost_microunits=totals.dimension("cost_microunits").strict_total)
 
 
 # ---------------------------------------------------------------------------
@@ -1020,6 +1119,9 @@ __all__ = [
     "list_usage_lenient",
     "record_price_snapshot",
     "record_usage",
+    "strict_task_records",
+    "strict_token_total",
+    "strict_usage_totals",
     "task_token_usage",
     "usage_totals",
 ]

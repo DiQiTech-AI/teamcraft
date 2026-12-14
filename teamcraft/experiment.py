@@ -1258,36 +1258,11 @@ def _dimension_over(records: Sequence[usage.UsageRecord], name: str) -> usage.Di
     )
 
 
-def _record_token_total(record: usage.UsageRecord) -> int | None:
-    """Best defensible per-record token total — never a guess.
-
-    A reported ``total_tokens`` wins; otherwise input+output when both are
-    known; cache is excluded because it may already be inside the input count,
-    and anything else stays unknown.
-    """
-
-    if record.total_tokens is not None:
-        return record.total_tokens
-    if record.input_tokens is not None and record.output_tokens is not None:
-        return record.input_tokens + record.output_tokens
-    return None
-
-
-def _token_total_over(records: Sequence[usage.UsageRecord]) -> usage.DimensionTotal:
-    values = [_record_token_total(record) for record in records]
-    known = [value for value in values if value is not None]
-    return usage.DimensionTotal(
-        known_sum=sum(known) if known else None,
-        known_count=len(known),
-        unknown_count=len(values) - len(known),
-    )
-
-
 def _cost_value(records: Sequence[usage.UsageRecord]) -> MetricValue:
     """Strict cloud spend over ``records``, only if it is fully attributable.
 
     Requires: at least one costed record, a cost (or an explicit unknown) on
-    every record, one single currency, and a price version on every costed
+    every record, one single currency, and a price version on every indirectly costed
     record.  Anything less returns None plus the reason codes, because a
     partially priced total is exactly the "50 % saving" mirage the roadmap
     warns about.
@@ -1308,7 +1283,7 @@ def _cost_value(records: Sequence[usage.UsageRecord]) -> MetricValue:
             reasons.append(BLOCKER_COST_UNATTRIBUTED)
         else:
             currencies.add(record.currency)
-        if record.price_version is None:
+        if record.price_version is None and not record.source_attests_cost:
             reasons.append(BLOCKER_COST_PRICE_VERSION)
     if unknown:
         reasons.append(BLOCKER_USAGE_PARTIAL)
@@ -1393,15 +1368,32 @@ def _summarize_arm(conn: storage.TeamCraftConnection, project_id: str,
 
     usage_ids = sorted({usage_id for observation in observations
                         for usage_id in observation.usage_ids})
-    records = [usage.get_usage(conn, project_id, usage_id) for usage_id in usage_ids]
-    totals = usage.UsageTotals.compute(records)
+    records = []
+    seen_unbound = set()
+    for observation in observations:
+        # Other arms can have separate terminal Attempts on this same Task.
+        # Only this observation's Attempts can contribute missing-ledger gaps.
+        observed_attempts = {a.attempt_id for a in observation.attempts}
+        ids = frozenset(observation.usage_ids)
+        for record in usage.strict_task_records(
+                conn, project_id, observation.task_id, usage_ids=ids):
+            if (record.source == usage.HARNESS_SESSION_LEDGER_SOURCE
+                    and record.precision == "unavailable" and observed_attempts
+                    and record.attempt_id not in observed_attempts):
+                continue
+            if record.task_id is None and record.attempt_id is None:
+                if record.usage_id in seen_unbound:
+                    continue
+                seen_unbound.add(record.usage_id)
+            records.append(record)
+    totals = usage.strict_usage_totals(records)
 
     counts, unattributed_locality = _locality_counts(observations, records)
     violations = _locality_violations(arm, counts)
     cloud_records = [record for record in records if record.locality == "cloud"]
     local_records = [record for record in records if record.locality == "local"]
-    cloud_total = _token_total_over(cloud_records)
-    local_total = _token_total_over(local_records)
+    cloud_total = usage.strict_token_total(cloud_records)
+    local_total = usage.strict_token_total(local_records)
     # An arm that demonstrably used no local capacity has a local share of 0.0,
     # not an unknown: "nothing local" is a reported fact once every piece of
     # evidence in the arm carries a locality.  Without that proof the share

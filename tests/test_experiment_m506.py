@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from teamcraft import (commands, domain, experiment, providers, scheduler,
+from teamcraft import (commands, domain, experiment, harness_usage, providers, scheduler,
                       storage, usage)
 from teamcraft.errors import ConflictError, NotFoundError, ValidationError
 
@@ -97,6 +97,12 @@ class ExperimentM506Tests(unittest.TestCase):
                                     clock=self.clock)
         else:
             domain.transition_attempt(self.conn, attempt.id, "finish", clock=self.clock)
+        # This fixture has an independent meter and no registered session reader.
+        identity = harness_usage._Identity("opencode", reason="reader_unavailable",
+                                           applicable=False)
+        with mock.patch.object(harness_usage, "_identity", return_value=identity):
+            harness_usage.drain_terminal_usage(
+                self.conn, self.project.id, sessions_root=self.root, clock=self.clock)
         return domain.get_attempt(self.conn, attempt.id)
 
     def _pinned(self, index: int, **overrides) -> experiment.PinnedTask:
@@ -131,7 +137,7 @@ class ExperimentM506Tests(unittest.TestCase):
                       role="worker", precision="exact", model="cloud-model",
                       provider="example-cloud"):
         record = usage.UsageRecord(
-            role=role, source="worker_report", precision=precision,
+            role=role, source="fixture_meter", precision=precision,
             harness="opencode", provider=provider, model=model, locality=locality,
             input_tokens=tokens_in, output_tokens=tokens_out,
             total_tokens=None if tokens_in is None or tokens_out is None

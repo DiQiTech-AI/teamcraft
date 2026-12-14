@@ -576,14 +576,11 @@ class WorkerReportUsageM504Tests(unittest.TestCase):
             clock=self.clock)
         used = scheduler._durable_token_usage(self.conn, self.project.id,
                                              self.task.id)
-        self.assertEqual(used.total_tokens, 5000)
-        self.assertIsNone(used.input_tokens)  # not reported -> stays unknown
-        # Total alone never proves a budget dimension (escalation.TokenUsage:
-        # is_known covers the directional/cost dimensions) — carrying it is
-        # audit evidence, not headroom.
+        # No local evidence. The self-report stays visible only in the raw ledger.
+        self.assertEqual(self._ledger()[0].total_tokens, 5000)
+        self.assertIsNone(used.total_tokens)
+        self.assertIsNone(used.input_tokens)
         self.assertFalse(used.is_known)
-        # Budget layer: unknown directional dimensions keep the gate
-        # conservative even though total tokens are known.
         evaluation = escalation.evaluate_budget(
             escalation.BudgetLimits(max_input_tokens=10_000,
                                    max_cost_microunits=10_000), used)
