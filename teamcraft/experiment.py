@@ -167,7 +167,7 @@ REQUIREMENT_KINDS = frozenset({
     "cloud_authorization",
 })
 REQUIREMENT_STATUSES = frozenset({
-    "satisfied", "missing", "unknown", "unhealthy", "stale", "not_required",
+    "satisfied", "missing", "unknown", "unhealthy", "stale", "unsupported", "not_required",
 })
 
 _UNHEALTHY_HEALTH = frozenset({"unhealthy", "unknown", "unsupported"})
@@ -1898,9 +1898,8 @@ def _probe_status(existing: providers.CapabilitySnapshot | None, now: datetime) 
         return "missing"
     if existing.health in _UNHEALTHY_HEALTH:
         return existing.health if existing.health in REQUIREMENT_STATUSES else "unknown"
-    if _parse_time(existing.valid_until, "valid_until") <= now:
-        return "stale"
-    return "satisfied"
+    health = existing.effective_health(now=now)
+    return "satisfied" if health["healthy"] else health["status"]
 
 
 def live_requirements(conn: storage.TeamCraftConnection, project_id: str,
@@ -1932,20 +1931,37 @@ def live_requirements(conn: storage.TeamCraftConnection, project_id: str,
                     else f"run a live '{spec.harness}' capability probe against the real"
                         f" harness (providers.probe_harness) for arm {arm}")))
 
+        local_providers = {"omlx", "omlx-inference"} if arm == "mixed" else set()
+        if not set(spec.providers).difference(local_providers):
+            requirements.append(Requirement(
+                kind="provider_adapter", arm=arm, subject="cloud",
+                status="missing", authorization_required=True, blocking=True,
+                action="declare a cloud provider and attest its local harness session ledger"))
         for provider_name in spec.providers:
-            status = _probe_status(probes.get(("provider", provider_name)), now)
-            needs_auth = spec.wants_cloud
+            snapshot = probes.get(("provider", provider_name))
+            status = _probe_status(snapshot, now)
+            # ArmSpec declares sets of providers and models, without a pairing.
+            # Only oMLX in a mixed arm has an established local adapter.
+            cloud = provider_name not in local_providers
+            if cloud:
+                if not providers.has_attestation_reader(spec.harness, provider_name):
+                    status = "unsupported"
+                elif snapshot is None or not any(
+                    providers.matches_cloud_attestation(
+                        snapshot, harness=spec.harness, provider=provider_name, model=model)
+                    for model in spec.models
+                ):
+                    status = "missing"
+                action = (f"run the local {spec.harness} harness probe and attest a session"
+                          f" ledger for {provider_name} (providers.probe_attested_provider)")
+            else:
+                action = "run the local oMLX provider probe"
             requirements.append(Requirement(
                 kind="provider_adapter", arm=arm, subject=provider_name,
-                status=status, authorization_required=needs_auth,
+                status=status, authorization_required=cloud,
                 blocking=status != "satisfied",
                 action=(f"provider {provider_name} reported healthy"
-                       if status == "satisfied" else
-                       f"a live {provider_name} provider adapter plus reachable"
-                       " endpoint and health evidence are required"
-                       + (" (cloud credentials must be authorized by the operator;"
-                          " this layer never reads or stores keys)"
-                          if needs_auth else ""))))
+                        if status == "satisfied" else action)))
 
         for model in spec.models:
             priced = usage.latest_price_snapshot(conn, project_id, model) is not None

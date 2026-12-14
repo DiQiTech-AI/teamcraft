@@ -166,6 +166,7 @@ class RouteOutcome:
     catalog_digest: str = ""
     missing: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()
+    locality: str | None = None
 
     @property
     def opencode_model(self) -> str:
@@ -260,6 +261,12 @@ def decide(
     missing: set[str] = set()
     skipped: list[str] = []
     for entry in entries:
+        # The registered cloud pairs are never a local-route alias.  This is a
+        # catalog error, rather than a route miss, because accepting it would
+        # let an attestation be relabelled after it was observed.
+        if entry.locality == "local" and providers.is_reserved_pair(
+                entry.harness, entry.provider):
+            raise ValidationError("reserved cloud harness/provider pair cannot be local")
         harness = snapshots.get(("harness", entry.harness))
         provider = snapshots.get(("provider", entry.provider))
         if harness is None:
@@ -269,6 +276,14 @@ def decide(
         if harness is None or provider is None:
             # A catalog route without BOTH durable snapshots does not participate;
             # it is surfaced in the failure payload instead of being guessed.
+            skipped.append(_route_label(entry))
+            continue
+        if entry.locality == "local" and provider.source.startswith("harness_ledger/"):
+            skipped.append(_route_label(entry))
+            continue
+        if entry.locality == "cloud" and not providers.matches_cloud_attestation(
+                provider, harness=entry.harness, provider=entry.provider,
+                model=entry.model):
             skipped.append(_route_label(entry))
             continue
         candidates.append(router.RouteCandidate(
@@ -323,13 +338,22 @@ def decide(
         catalog_digest=dig,
         missing=missing_list,
         skipped=skipped_list,
+        locality=selected.locality,
     )
 
 
 @contextlib.contextmanager
 def _tx(conn: storage.TeamCraftConnection) -> Iterator[storage.TeamCraftConnection]:
     if conn.in_transaction:
-        yield conn
+        # A scheduler may catch a route failure and continue its outer transaction.
+        conn.execute("SAVEPOINT route_commit")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK TO route_commit")
+            raise
+        finally:
+            conn.execute("RELEASE route_commit")
     else:
         with storage.transaction(conn) as gated:
             yield gated
@@ -381,9 +405,6 @@ def commit(
         raise NotFoundError(f"attempt not found: {attempt_id}")
     task_id, project_id = str(row[0]), str(row[1])
     digest = outcome.decision_digest
-    if not outcome.catalog_digest:
-        raise ValidationError("route outcome is missing its catalog digest")
-
     with _tx(conn):
         existing_rows = conn.execute(
             "SELECT seq, event_id, kind, project_id, task_id, attempt_id,"
@@ -399,17 +420,59 @@ def commit(
                 raise ConflictError(
                     "stored route decision audit is malformed"
                 ) from exc
-            if payload.get("decision_digest") == digest:
+            if (not isinstance(payload, dict)
+                    or _digest(payload.get("decision")) != payload.get("decision_digest")):
+                raise ConflictError("stored route decision audit is malformed")
+            expected = {
+                "selection": asdict(outcome.decision.selection),
+                "decision_digest": digest,
+                "harness_digest": outcome.harness.snapshot_digest,
+                "provider_digest": outcome.provider.snapshot_digest,
+                "catalog_digest": outcome.catalog_digest,
+                "locality": outcome.locality,
+            }
+            if (all(key in payload and payload[key] == value for key, value in expected.items())
+                    and outcome.model == outcome.decision.selection.model):
                 return existing
+            # Pre-B1 events have no locality or probe digests.  They can only
+            # be replayed for a local result when their bound provider record
+            # independently proves it was a non-ledger local snapshot.
+            if (outcome.locality == "local"
+                    and outcome.model == outcome.decision.selection.model
+                    and not {"locality", "harness_digest", "provider_digest"}.intersection(payload)
+                    and not providers.is_reserved_pair(outcome.harness.name, outcome.provider.name)
+                    and (outcome.decision.reason_code == "selected_local_first"
+                         or outcome.provider.name in {"omlx", "omlx-inference"})
+                    and payload.get("selection") == expected["selection"]
+                    and payload.get("decision_digest") == digest
+                    and payload.get("catalog_digest") == outcome.catalog_digest):
+                bound = providers.get_attempt_capabilities(conn, attempt_id)
+                if (bound is not None
+                        and bound.get("harness_digest") == expected["harness_digest"]
+                        and bound.get("provider_digest") == expected["provider_digest"]
+                        and not str(bound["provider_snapshot"].get("source", "")).startswith(
+                            "harness_ledger/")):
+                    return existing
             raise ConflictError(
                 "route decision is immutable for this Attempt"
             )
+
+        if not outcome.catalog_digest:
+            raise ValidationError("route outcome is missing its catalog digest")
+        selection_value = outcome.decision.selection
+        if (selection_value.harness != outcome.harness.name
+                or selection_value.provider != outcome.provider.name
+                or selection_value.model != outcome.model):
+            raise ValidationError("route outcome selection does not match capability snapshots")
+        if outcome.locality not in {"local", "cloud"}:
+            raise ValidationError("route outcome is missing its locality")
 
         # Validate the durable snapshots and model membership BEFORE writing
         # any audit event.  If this raises, the transaction leaves no trace.
         providers.bind_attempt_capabilities(
             conn, attempt_id, harness=outcome.harness,
             provider=outcome.provider, model=outcome.model, clock=clock,
+            locality=outcome.locality,
         )
         selection = asdict(outcome.decision.selection)
         payload = {
@@ -419,6 +482,9 @@ def commit(
             "decision": outcome.decision.payload(),
             "decision_digest": digest,
             "catalog_digest": outcome.catalog_digest,
+            "harness_digest": outcome.harness.snapshot_digest,
+            "provider_digest": outcome.provider.snapshot_digest,
+            "locality": outcome.locality,
         }
         providers._reject_secrets(payload, "route.decided")
         event_id = _route_event_id(attempt_id, digest)

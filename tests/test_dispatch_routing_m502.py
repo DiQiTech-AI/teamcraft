@@ -272,36 +272,36 @@ class DispatchRoutingM502Tests(unittest.TestCase):
     def test_override_is_applied_only_after_gates(self) -> None:
         self.harness()
         self.provider()
-        self.provider(name="cloud", models=("cloud-model",))
-        cloud = self.entry(provider="cloud", model="cloud-model",
-                           locality="cloud", assurance=3, cost_rank=0)
+        self.provider(name="second", models=("second-model",))
+        second = self.entry(provider="second", model="second-model",
+                           locality="local", assurance=3, cost_rank=0)
         override = router.ManualOverride(
-            router.RouteSelection("opencode", "cloud", "cloud-model"),
-            "alice", "pin the cloud route",
+            router.RouteSelection("opencode", "second", "second-model"),
+            "alice", "pin the second route",
         )
-        outcome = self.decide(catalog=[self.entry(), cloud], override=override)
+        outcome = self.decide(catalog=[self.entry(), second], override=override)
         self.assertEqual(outcome.decision.reason_code,
                          "selected_manual_override")
-        self.assertEqual(outcome.opencode_model, "cloud/cloud-model")
+        self.assertEqual(outcome.opencode_model, "second/second-model")
         audit = outcome.decision.override_audit
         self.assertIsNotNone(audit)
         self.assertTrue(audit.applied)
         self.assertEqual((audit.actor, audit.reason),
-                         ("alice", "pin the cloud route"))
+                         ("alice", "pin the second route"))
 
     def test_override_rejected_by_gate_fails_closed(self) -> None:
         self.harness()
         self.provider()
-        self.provider(name="cloud", models=("cloud-model",))
-        cloud = self.entry(provider="cloud", model="cloud-model",
-                           locality="cloud", assurance=2, cost_rank=0)
+        self.provider(name="second", models=("second-model",))
+        second = self.entry(provider="second", model="second-model",
+                           locality="local", assurance=2, cost_rank=0)
         override = router.ManualOverride(
             router.RouteSelection("opencode", "omlx", "qwen3:8b"),
             "alice", "force weak local",
         )
         with self.assertRaises(dispatch_routing.RouteUnavailable) as ctx:
             self.decide(
-                catalog=[self.entry(assurance=1), cloud],
+                catalog=[self.entry(assurance=1), second],
                 risk="high", override=override,
             )
         self.assertEqual(ctx.exception.reason_code, "override_target_ineligible")
@@ -351,13 +351,13 @@ class DispatchRoutingM502Tests(unittest.TestCase):
     def test_different_decision_on_same_attempt_conflicts(self) -> None:
         self.harness()
         self.provider()
-        self.provider(name="cloud", models=("cloud-model",))
+        self.provider(name="second", models=("second-model",))
         first = self.decide()
         dispatch_routing.commit(
             self.conn, self.attempt.id, first, clock=self.clock,
         )
         second = self.decide(catalog=[self.entry(
-            provider="cloud", model="cloud-model", locality="cloud",
+            provider="second", model="second-model", locality="local",
             assurance=3,
         )])
         self.assertNotEqual(first.decision_digest, second.decision_digest)

@@ -69,7 +69,10 @@ HttpPoster = Callable[[str, bytes, float], tuple[int, bytes]]
 
 def _now(clock: Clock | None) -> datetime:
     source = clock if clock is not None else SystemClock()
-    return source.now().astimezone(timezone.utc)
+    now = source.now()
+    if now.utcoffset() is None:
+        raise ValidationError("clock must include a timezone")
+    return now.astimezone(timezone.utc)
 
 
 def _iso(value: datetime) -> str:
@@ -178,6 +181,8 @@ class CapabilitySnapshot:
 
     def effective_health(self, *, now: datetime | None = None) -> dict[str, Any]:
         current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        if current < _parse_time(self.observed_at):
+            return {"status": "unknown", "healthy": False, "reason_code": "probe_future"}
         stale = current > _parse_time(self.valid_until)
         if stale:
             return {"status": "stale", "healthy": False, "reason_code": "probe_stale"}
@@ -601,6 +606,82 @@ def probe_omlx_inference(base_url: str = "http://127.0.0.1:8000/v1", *, model: s
         _iso(observed), _iso(observed + timedelta(seconds=ttl_seconds)))
 
 
+_RESERVED_PAIRS = {("codex", "openai"), ("claude", "anthropic")}
+_LEDGER_DISCOVERY = {"model_catalog": "unknown", "session_ledger": "supported"}
+_LEDGER_CAPABILITIES = {"inference_request": "supported", "event_stream": "unknown",
+                        "prompt_ack": "unknown"}
+
+
+def is_reserved_pair(harness: str, provider: str) -> bool:
+    return (harness, provider) in _RESERVED_PAIRS
+
+
+def has_attestation_reader(harness: str, provider: str) -> bool:
+    return (harness, provider) == ("codex", "openai")
+
+
+def probe_attested_provider(harness: str, provider_name: str, *,
+                            ledger_path: Path | None, sessions_root: Path,
+                            clock: Clock | None = None,
+                            ttl_seconds: int = DEFAULT_TTL_SECONDS) -> CapabilitySnapshot:
+    """Project a complete local response without refreshing its timestamp."""
+    _safe_name(harness, "harness")
+    _safe_name(provider_name, "provider")
+    if (provider_name.lower() in {"omlx", "omlx-inference"} or
+            (harness != "opencode" and not is_reserved_pair(harness, provider_name))):
+        raise ValidationError("unregistered cloud harness/provider pair")
+    if type(ttl_seconds) is not int or not 1 <= ttl_seconds <= DEFAULT_TTL_SECONDS:
+        raise ValidationError("ledger TTL must be an integer from 1 to 300")
+    now = _now(clock)
+    supported = has_attestation_reader(harness, provider_name)
+    ledger = None
+    if supported and ledger_path is not None:
+        from .harness_usage import read_session_ledger
+        ledger = read_session_ledger(harness, ledger_path, sessions_root=sessions_root)
+
+    digest = "unavailable"
+    observed = valid = now
+    models = ()
+    health, reason = "unknown", "ledger_unavailable"
+    if not supported:
+        health, reason = "unsupported", "reader_unavailable"
+    elif ledger is not None:
+        if ledger.available or ledger.reason in ("ledger carries no usage observations",
+                                                "invalid fork identity"):
+            reason = "ledger_unattributed"
+        if ledger.ledger_digest and re.fullmatch(r"[0-9a-f]{64}", ledger.ledger_digest):
+            digest = ledger.ledger_digest
+            if (ledger.available and ledger.response_count and ledger.attested_model
+                    and ledger.attested_response_at):
+                response = _parse_time(ledger.attested_response_at)
+                if response > now:
+                    reason = "ledger_future"
+                else:
+                    health, reason = "healthy", "ledger_attested"
+                    observed, valid = response, response + timedelta(seconds=ttl_seconds)
+                    models = (ledger.attested_model,)
+    return CapabilitySnapshot(
+        "provider", provider_name, None, provider_name, models,
+        {**_LEDGER_DISCOVERY, "session_ledger": "supported" if supported else "unsupported"},
+        {**_LEDGER_CAPABILITIES, "inference_request": "supported" if models else "unknown"},
+        health, reason, f"harness_ledger/{harness}/{digest}", _iso(observed), _iso(valid))
+
+
+def matches_cloud_attestation(snapshot: CapabilitySnapshot, *,
+                              harness: str, provider: str, model: str) -> bool:
+    """Validate evidence shape. Callers separately check health at decision time."""
+    if not has_attestation_reader(harness, provider):
+        return False
+    ttl = (_parse_time(snapshot.valid_until) - _parse_time(snapshot.observed_at)).total_seconds()
+    return (snapshot.entity_type == "provider" and snapshot.name == snapshot.provider == provider
+            and snapshot.version is None and snapshot.models == (model,)
+            and snapshot.health == "healthy" and snapshot.reason_code == "ledger_attested"
+            and snapshot.discovery == _LEDGER_DISCOVERY
+            and snapshot.capabilities == _LEDGER_CAPABILITIES
+            and ttl.is_integer() and 1 <= ttl <= DEFAULT_TTL_SECONDS
+            and re.fullmatch(r"harness_ledger/codex/[0-9a-f]{64}", snapshot.source) is not None)
+
+
 def record_capability_probe(conn: storage.TeamCraftConnection, project_id: str,
                             snapshot: CapabilitySnapshot) -> events.Event:
     if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
@@ -627,8 +708,12 @@ def latest_capability_probes(conn: storage.TeamCraftConnection, project_id: str)
     latest: dict[tuple[str, str], CapabilitySnapshot] = {}
     for row in rows:
         try:
-            snapshot = CapabilitySnapshot.from_payload(json.loads(str(row[0]))["snapshot"])
-        except (json.JSONDecodeError, KeyError, ValidationError) as exc:
+            payload = json.loads(str(row[0]))
+            snapshot = CapabilitySnapshot.from_payload(payload["snapshot"])
+            if (payload["snapshot_digest"] != snapshot.snapshot_digest
+                    or payload["snapshot"] != snapshot.payload()):
+                raise ConflictError("stored capability probe digest mismatch")
+        except (json.JSONDecodeError, KeyError, TypeError, ValidationError) as exc:
             raise ConflictError("stored capability probe is malformed") from exc
         latest.setdefault((snapshot.entity_type, snapshot.name), snapshot)
     return tuple(latest[key] for key in sorted(latest))
@@ -636,7 +721,8 @@ def latest_capability_probes(conn: storage.TeamCraftConnection, project_id: str)
 
 def bind_attempt_capabilities(conn: storage.TeamCraftConnection, attempt_id: str, *,
                               harness: CapabilitySnapshot, provider: CapabilitySnapshot,
-                              model: str, clock: Clock | None = None) -> events.Event:
+                              model: str, clock: Clock | None = None,
+                              locality: str | None = None) -> events.Event:
     model = str(_safe_name(model, "model"))
     if harness.entity_type != "harness" or provider.entity_type != "provider":
         raise ValidationError("Attempt selection requires one harness and one provider snapshot")
@@ -644,17 +730,21 @@ def bind_attempt_capabilities(conn: storage.TeamCraftConnection, attempt_id: str
                        (attempt_id,)).fetchone()
     if row is None:
         raise NotFoundError(f"attempt not found: {attempt_id}")
+    if locality not in (None, "cloud", "local"):
+        raise ValidationError("invalid selection locality")
+    cloud = (locality == "cloud" or is_reserved_pair(harness.name, provider.name)
+             or provider.source.startswith("harness_ledger/"))
+    if cloud and (locality == "local" or not matches_cloud_attestation(
+            provider, harness=harness.name, provider=provider.name, model=model)):
+        raise ValidationError("selection requires matching cloud evidence")
+    now = _now(clock)
+    registered = {item.snapshot_digest for item in latest_capability_probes(conn, str(row[1]))}
     for label, snapshot in (("harness", harness), ("provider", provider)):
-        durable = conn.execute(
-            "SELECT 1 FROM events WHERE project_id=? AND kind=?"
-            " AND json_extract(payload_json, '$.snapshot_digest')=? LIMIT 1",
-            (str(row[1]), CAPABILITY_PROBE_EVENT, snapshot.snapshot_digest),
-        ).fetchone()
-        if durable is None:
+        if snapshot.snapshot_digest not in registered:
             raise ValidationError(
                 f"selected {label} capability snapshot is not durably registered"
             )
-        health = snapshot.effective_health(now=_now(clock))
+        health = snapshot.effective_health(now=now)
         if not health["healthy"]:
             raise ValidationError(
                 f"selected {label} capability snapshot is not currently healthy"
@@ -684,7 +774,7 @@ def get_attempt_capabilities(conn: storage.TeamCraftConnection, attempt_id: str)
         payload = json.loads(str(row[0]))
         harness = CapabilitySnapshot.from_payload(payload["harness_snapshot"])
         provider = CapabilitySnapshot.from_payload(payload["provider_snapshot"])
-    except (json.JSONDecodeError, KeyError, ValidationError) as exc:
+    except (json.JSONDecodeError, KeyError, TypeError, ValidationError) as exc:
         raise ConflictError("stored Attempt capability snapshot is malformed") from exc
     if payload.get("harness_digest") != harness.snapshot_digest or payload.get("provider_digest") != provider.snapshot_digest:
         raise ConflictError("stored Attempt capability snapshot digest mismatch")
@@ -700,4 +790,5 @@ __all__ = ["ATTEMPT_CAPABILITY_EVENT", "CAPABILITY_PROBE_EVENT", "CapabilitySnap
            "CLAUDE_COMPATIBLE_VERSIONS", "CLAUDE_CONTRACT_REQUIRES_SKILL",
            "INFERENCE_PROBE_MAX_TOKENS", "INFERENCE_PROBE_TIMEOUT_SECONDS",
            "bind_attempt_capabilities", "get_attempt_capabilities", "latest_capability_probes",
+           "probe_attested_provider", "matches_cloud_attestation",
            "probe_harness", "probe_omlx", "probe_omlx_inference", "record_capability_probe"]

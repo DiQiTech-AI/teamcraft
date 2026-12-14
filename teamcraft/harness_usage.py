@@ -154,7 +154,7 @@ def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
-def _normalize_ledger_timestamp(value: Any) -> str | None:
+def _normalize_ledger_timestamp(value: Any, *, require_zone: bool = False) -> str | None:
     """Normalize a rollout ``timestamp`` to UTC ISO-8601, or None if unusable.
 
     Rollout timestamps are UTC with a trailing ``Z``; a naive timestamp is
@@ -172,6 +172,8 @@ def _normalize_ledger_timestamp(value: Any) -> str | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
+        if require_zone:
+            return None
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc).isoformat()
 
@@ -279,6 +281,10 @@ class RolloutUsage:
     thread_token_usage: Mapping[str, Any] | None
     token_count_totals: Mapping[str, Any] | None
     cross_check_notes: tuple[str, ...]
+    # These are deliberately trailing, optional facts.  They support the
+    # provider-attestation probe and do not change the usage projection.
+    attested_model: str | None = None
+    attested_response_at: str | None = None
 
     def to_record(self, *, role: str = "worker", task_id: str | None = None,
                   attempt_id: str | None = None,
@@ -336,7 +342,7 @@ def _unavailable(path_text: str, reason: str, *,
         reasoning_output_tokens=None, response_count=None,
         ledger_digest=None, bytes_consumed=bytes_consumed,
         recorded_at=None, thread_token_usage=None, token_count_totals=None,
-        cross_check_notes=())
+        cross_check_notes=(), attested_model=None, attested_response_at=None)
 
 
 def parse_codex_rollout(path: str | os.PathLike[str], *,
@@ -398,6 +404,11 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
     session_meta_seen = False
     failure: str | None = None
     buffer = b""
+    # Keep attestation stricter than the descriptive usage projection.
+    filename_match = _ROLLOUT.fullmatch(Path(path_text).name)
+    attestation_valid = filename_match is not None
+    attested_model: str | None = None
+    last_response: datetime | None = None
 
     def _overflow(reason: str) -> None:
         nonlocal failure
@@ -409,6 +420,7 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
         nonlocal thread_usage, token_count_totals, token_count_seen
         nonlocal compacted_seen, total_sum, total_seen, responses
         nonlocal session_meta_seen
+        nonlocal attestation_valid, attested_model, last_response
         line = raw.rstrip(b"\r")
         if not line.strip():
             return
@@ -435,6 +447,14 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
             return  # already failed: stop interpreting, keep the first reason
         if kind == "token_usage_record":
             _consume_usage_record(payload, line_no)
+            response = _normalize_ledger_timestamp(entry.get("timestamp"), require_zone=True)
+            if not response or not attested_model:
+                attestation_valid = False
+            else:
+                instant = datetime.fromisoformat(response)
+                if last_response is not None and instant < last_response:
+                    attestation_valid = False
+                last_response = instant
         elif kind == "session_meta":
             # The FIRST session_meta describes this file's OWN session (its id
             # matches the rollout filename); later session_meta entries are
@@ -456,10 +476,21 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
                 label = _safe_optional_name(payload.get("model_provider"))
                 if label is not None:
                     provider = label
+                if (not filename_match or payload.get("id") != filename_match[1]
+                        or payload.get("model_provider") != "openai"
+                        or forked not in (None, "")):
+                    attestation_valid = False
+            else:
+                # Later metadata can introduce parent or resumed session history.
+                attestation_valid = False
         elif kind == "turn_context":
             label = _safe_optional_name(payload.get("model"))
             if label is not None:
                 model = label
+            if (not session_meta_seen or not label or label != payload.get("model")
+                    or attested_model not in (None, label)):
+                attestation_valid = False
+            attested_model = label
         elif kind == "event_msg":
             # token_count events are CROSS-CHECK references only: they never
             # enter a token dimension (the per-response usage records do).
@@ -592,6 +623,10 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
             f"{compacted_seen} compacted entr(ies) carrying a replayed usage record: "
             "excluded from token dimensions to avoid double counting")
 
+    if not attestation_valid or last_response is None:
+        attested_model = None
+        last_response = None
+
     return RolloutUsage(
         path=path_text, available=True, reason=None,
         session_id=session_id, forked_from_id=forked_from_id,
@@ -608,7 +643,8 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
         ledger_digest=ledger_hash.hexdigest(),
         bytes_consumed=consumed, recorded_at=recorded_at,
         thread_token_usage=thread_usage, token_count_totals=token_count_totals,
-        cross_check_notes=tuple(notes))
+        cross_check_notes=tuple(notes), attested_model=attested_model,
+        attested_response_at=_iso(last_response) if last_response else None)
 
 
 # ---------------------------------------------------------------------------

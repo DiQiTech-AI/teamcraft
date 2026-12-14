@@ -814,7 +814,7 @@ class ExperimentM506Tests(unittest.TestCase):
         kinds = {(item.kind, item.arm, item.status) for item in report.requirements}
         self.assertIn(("harness_adapter", "cloud_only", "missing"), kinds)
         self.assertIn(("harness_adapter", "mixed", "missing"), kinds)
-        self.assertIn(("provider_adapter", "cloud_only", "missing"), kinds)
+        self.assertIn(("provider_adapter", "cloud_only", "unsupported"), kinds)
         self.assertIn(("price_provenance", "mixed", "missing"), kinds)
         self.assertIn(("cloud_authorization", "cloud_only", "missing"), kinds)
         # Both arms need cloud, so both need an authorization a human grants.
@@ -838,14 +838,20 @@ class ExperimentM506Tests(unittest.TestCase):
                                             clock=self.clock)
         self.assertFalse(report.live_ready)
         self.assertEqual({item.kind for item in report.pending()},
-                         {"cloud_authorization"})
+                         {"provider_adapter", "cloud_authorization"})
         for task in self.tasks:
             self._grant_cloud_approval(task.id)
-        ready = experiment.live_requirements(self.conn, self.project.id, plan,
-                                           clock=self.clock)
-        self.assertTrue(ready.live_ready)
-        self.assertEqual(ready.pending(), ())
-        self.assertTrue(all(item.status == "satisfied" for item in ready.requirements))
+        approved = experiment.live_requirements(self.conn, self.project.id, plan,
+                                              clock=self.clock)
+        # Neither a healthy fixture nor approval supplies a ledger attestation.
+        self.assertFalse(approved.live_ready)
+        self.assertCountEqual(
+            [(item.kind, item.arm, item.subject, item.status) for item in approved.pending()],
+            [("provider_adapter", arm, "example-cloud", "unsupported")
+             for arm in ("cloud_only", "mixed")])
+        for item in approved.requirements:
+            if not item.blocking:
+                self.assertEqual(item.status, "satisfied")
 
     def test_stale_or_unhealthy_probe_is_not_healthy(self) -> None:
         plan = self._pin()
@@ -876,7 +882,7 @@ class ExperimentM506Tests(unittest.TestCase):
                                            clock=self.clock)
         statuses = {(item.kind, item.subject): item.status
                     for item in after.requirements}
-        self.assertEqual(statuses[("provider_adapter", "example-cloud")], "unhealthy")
+        self.assertEqual(statuses[("provider_adapter", "example-cloud")], "unsupported")
         self.assertFalse(after.live_ready)
 
     def test_no_live_call_is_made_and_no_credential_is_read(self) -> None:
