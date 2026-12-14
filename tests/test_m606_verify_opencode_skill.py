@@ -235,7 +235,7 @@ class LiveProbeTests(unittest.TestCase):
 
     def test_exit_zero_without_hash_is_fail(self):
         result, _ = self.run_live(
-            probe.ProbeOutcome(0, "protocol_version: 1.0.0\n", ""))
+            probe.ProbeOutcome(0, f"protocol_version: {probe.PINNED_PROTOCOL_VERSION}\n", ""))
         self.assertEqual(result["status"], "fail")
         self.assertEqual(result["script_exit_code"], 1)
         self.assertEqual(result["exit_code"], 0)

@@ -70,7 +70,7 @@ class InstallerCompatContractTests(unittest.TestCase):
         (ceo_skill / "references" / "CEO_PROTOCOL.md").write_bytes(protocol_bytes)
         (ceo_skill / "references" / "protocol.manifest.json").write_text(
             json.dumps({
-                "protocol_version": "1.0.0",
+                "protocol_version": "1.1.0",
                 "sha256": hashlib.sha256(protocol_bytes).hexdigest(),
             }, indent=2) + "\n",
             encoding="utf-8",

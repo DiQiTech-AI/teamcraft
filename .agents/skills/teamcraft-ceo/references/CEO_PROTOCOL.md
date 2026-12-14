@@ -1,5 +1,5 @@
 ---
-protocol_version: 1.0.0
+protocol_version: 1.1.0
 ---
 
 # TeamCraft CEO Protocol
@@ -67,7 +67,17 @@ On interruption, timeout, lost lease, or conflicting state, inspect persisted co
 
 ## Version and recovery policy
 
-The initial protocol version is `1.0.0`. Versions use `MAJOR.MINOR.PATCH`. For a pinned Attempt, the exact version and SHA-256 are immutable. A patch or minor update may be adopted only by a newly initialized Attempt; it never changes an active Attempt's pin. A major version is incompatible and requires explicit reinitialization. If the exact pinned bytes cannot be restored or verified, enter `NEEDS_HUMAN`; do not reconstruct an old protocol from memory or substitute the current file. Persist protocol version/hash and the reason for any reinitialization in the audit record when the runtime supports it.
+The current protocol version is `1.1.0`. Versions use `MAJOR.MINOR.PATCH`. For a pinned Attempt, the exact version and SHA-256 are immutable. A patch or minor update may be adopted only by a newly initialized Attempt; it never changes an active Attempt's pin. A major version is incompatible and requires explicit reinitialization. If the exact pinned bytes cannot be restored or verified, enter `NEEDS_HUMAN`; do not reconstruct an old protocol from memory or substitute the current file. Persist protocol version/hash and the reason for any reinitialization in the audit record when the runtime supports it.
+
+## Cloud escalation decisions
+
+Before approving a cloud escalation, use the current initialized CEO identity and review the task, its current version, the selected catalog entry, projected usage, budget caps, tags, and required capabilities.
+
+- Approve only a computable ordinary or high-risk decision whose model and projected capped dimensions are known and remain within the configured budget. Use `teamctl cloud-decide --task-id TASK_ID --task-version VERSION --decision approve --harness HARNESS --provider PROVIDER --model MODEL --projected-input N --projected-output N --projected-cost-microunits N --require-capability CAPABILITY --reason REASON --idempotency-key KEY`, repeating `--tag` and `--require-capability` as needed.
+- Choose `teamctl cloud-decide --task-id TASK_ID --task-version VERSION --decision needs-human --reason REASON --idempotency-key KEY` when the assessment is subjective or uncertain. Do not turn uncertainty into an approval.
+- A critical or unknown-risk escalation requires human review. If an approval request is refused for that reason, the CLI records the corresponding `needs-human` decision in the same call.
+
+The command is executed from the initialized CEO pane. It derives the actor from that verified pane and does not accept an actor or pane override. An approval records intent for the Task's next Attempt only. A later task change, recovery, cancellation, or failed launch requires a current approval again.
 
 ## Harness entry contract
 

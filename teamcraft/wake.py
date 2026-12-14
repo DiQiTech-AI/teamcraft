@@ -51,6 +51,7 @@ _DEDUPE_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:/@+-]{0,191}\Z")
 # High priority events keep their relative order when coalesced with normal
 # activity.  Unknown domain events remain eligible at ordinary priority.
 _PRIORITY_BY_KIND = {
+    "escalation.cloud_needs_human": 100,
     "recovery.escalated": 100,
     "recovery.attempts_exhausted": 100,
     "watch.deadline_exceeded": 100,

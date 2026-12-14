@@ -312,6 +312,9 @@ _TASK_TRANSITIONS: dict[tuple[str, str], tuple[str, ...]] = {
     ("pending", "dependencies_satisfied"): ("ready",),
     ("ready", "dispatch_reserved"): ("running",),
     ("running", "worker_reported_done"): ("verifying",),
+    ("ready", "cloud_review_requested"): ("needs_human",),
+    ("running", "cloud_review_requested"): ("needs_human",),
+    ("verifying", "cloud_review_requested"): ("needs_human",),
     ("running", "runtime_unknown"): ("needs_human", "blocked"),
     ("running", "recovery_escalated"): ("needs_human",),
     ("running", "attempts_exhausted"): ("needs_human",),
@@ -1794,6 +1797,11 @@ def apply_task_event(
             legacy_disposition = _legacy_disposition_command(conn, task)
         targets = task_transition_targets(task.status, event, task.kind)
         resolved = _resolve_target("task", task.status, event, targets, target)
+        if event == "cloud_review_requested" and conn.execute(
+            "SELECT 1 FROM attempts WHERE task_id=? AND status IN ('created','starting','active')",
+            (task.id,),
+        ).fetchone():
+            raise ConflictError("cloud review requires runtime disposition first")
         if event in _FACT_GUARDED_TASK_EVENTS:
             _require_deps_done(conn, task, event)
         if event == _WORKER_DONE_EVENT or resolved in TERMINAL_TASK_STATUSES:

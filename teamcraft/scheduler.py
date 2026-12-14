@@ -28,10 +28,10 @@ from datetime import timezone
 from pathlib import PurePosixPath
 import unicodedata
 
-from . import (ceo_initialization, commands, domain, escalation, events, harness_usage, leader,
+from . import (ceo_initialization, commands, dispatch_routing, domain, escalation, events, harness_usage, leader,
                recovery, router, usage, wake)
 from .clock import Clock, SystemClock
-from .errors import NotFoundError, ValidationError
+from .errors import ConflictError, NotFoundError, ValidationError
 from .ids import require_entity_id
 from .storage import TeamCraftConnection, transaction
 
@@ -668,6 +668,140 @@ def _sha256(value: dict) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
 
 
+CLOUD_REVIEW_COMMAND_KIND = "cloud.review_requested"
+CLOUD_REVIEW_EVENT = "escalation.cloud_needs_human"
+
+
+def _cloud_actor(conn, project_id, session_id, version):
+    if type(version) is not int or version < 0:
+        raise ValidationError("invalid task version")
+    record = ceo_initialization.require_initialized(conn, project_id)
+    if (not session_id or record.teamcraft_session_id != session_id
+            or record.protocol_version != "1.1.0"):
+        raise ValidationError("cloud decision requires current initialized CEO")
+    return f"ceo:{session_id}"
+
+
+def _cloud_replay(conn, key, kind, request):
+    """Compare caller inputs before inspecting mutable task/attempt facts."""
+    if not isinstance(key, str) or not key.strip():
+        raise ValidationError("invalid idempotency key")
+    row = conn.execute("SELECT id FROM commands WHERE idempotency_key=?",
+                       (key.strip(),)).fetchone()
+    if not row:
+        return None
+    command = commands.get_command(conn, row[0])
+    if command.state != "confirmed" or command.kind not in (
+            CLOUD_APPROVAL_COMMAND_KIND, CLOUD_REVIEW_COMMAND_KIND):
+        raise ConflictError("cloud decision key already bound")
+    payload = json.loads(command.payload_json)
+    if (kind == CLOUD_APPROVAL_COMMAND_KIND and command.kind == CLOUD_REVIEW_COMMAND_KIND
+            and payload.get("reason_code") == "human_review_required"
+            and payload.get("from_version") == request["task_version"]
+            and all(payload.get(k) == request[k] for k in (
+                "project_id", "task_id", "actor", "reason", "ceo_session_id"))):
+        # CLI retries the same automatic review through the review replay gate.
+        raise ValidationError("human_review_required")
+    if command.kind != kind or any(payload.get(k) != v for k, v in request.items()):
+        raise ConflictError("cloud decision key already bound")
+    return command
+
+
+def escalate_cloud_to_human(
+    conn: TeamCraftConnection, project_id: str, task_id: str, *,
+    expected_version: int, ceo_session_id: str, reason: str,
+    idempotency_key: str, lease: leader.Lease, reason_code: str = "ceo_uncertain",
+    clock: Clock | None = None,
+) -> tuple[commands.Command, bool]:
+    """Record one review request without disposing any unresolved Attempt."""
+    def _review():
+        leader.require_project_lease(conn, lease, project_id, clock=clock)
+        actor = _cloud_actor(conn, project_id, ceo_session_id, expected_version)
+        if reason_code not in ("ceo_uncertain", "human_review_required"):
+            raise ValidationError("invalid cloud review reason code")
+        _config_audit_text(reason, "reason", limit=512)
+        task = domain.get_task(conn, task_id)
+        if task.project_id != project_id:
+            raise ValidationError("review task does not belong to this project")
+        request = dict(schema_version=1, project_id=project_id, task_id=task.id,
+                       from_version=expected_version, ceo_session_id=ceo_session_id,
+                       actor=actor, reason=reason, reason_code=reason_code)
+        previous = _cloud_replay(conn, idempotency_key, CLOUD_REVIEW_COMMAND_KIND, request)
+        if previous:
+            return previous, True
+        if task.version != expected_version or task.status not in (
+                "ready", "running", "verifying", "needs_human"):
+            raise ConflictError("task unavailable for cloud review")
+        occupying = domain.occupying_attempt(conn, task.id)
+        if occupying and occupying.status != "unknown":
+            raise ConflictError("cloud review requires runtime disposition first")
+        command = commands.submit_command(
+            conn, kind=CLOUD_REVIEW_COMMAND_KIND, idempotency_key=idempotency_key,
+            payload_json=_canonical_json(request),
+            evidence_json=_canonical_json(dict(project_id=project_id, task_id=task.id,
+                                               task_version=expected_version)),
+            clock=clock).command
+        commands.claim_command(conn, command.id, clock=clock)
+        if task.status != "needs_human":
+            task = domain.apply_task_event(conn, task.id, "cloud_review_requested",
+                                           expected_version=expected_version, clock=clock)
+        result = dict(task_version=task.version, status=task.status)
+        events.append_event(
+            conn, CLOUD_REVIEW_EVENT, project_id=project_id, task_id=task.id,
+            payload_json=_canonical_json({**request, **result, "command_id": command.id,
+                                          "dedupe_key": "cloud-review:" + task.id}),
+            clock=clock)
+        commands.confirm_command(conn, command.id, result_json=_canonical_json(result), clock=clock)
+        return commands.get_command(conn, command.id), False
+
+    if conn.in_transaction:
+        return _review()
+    with transaction(conn):
+        return _review()
+
+
+def _cloud_identifiers(values, field):
+    if not isinstance(values, tuple):
+        raise ValidationError(f"{field} must be a tuple")
+    return sorted({dispatch_routing._safe_identifier(v, field) for v in values})
+
+
+def _validate_cloud_target(conn, task, approval, limits, projected, catalog, binding, clock):
+    if task.version != binding["task_version"]:
+        raise ConflictError("cloud approval task version changed")
+    if task.risk not in ("normal", "high"):
+        raise ValidationError("human_review_required")
+    if not any(t.id == task.id for t in domain.ready_queue(conn, task.project_id)):
+        raise ConflictError("cloud approval requires a dispatchable READY task")
+    count = conn.execute("SELECT COUNT(*) FROM attempts WHERE task_id=?", (task.id,)).fetchone()[0]
+    allowed, decision = _retry_reservation_allowed(conn, task, count)
+    if not allowed:
+        raise ConflictError(decision.reason_code)
+    config = get_cloud_budget(conn, task.project_id)
+    if not config or not config.enabled or limits != config.limits:
+        raise ValidationError("approval_limits_mismatch")
+    capped = [d for d in escalation.BUDGET_DIMENSIONS if limits.cap(d) is not None]
+    if not capped or any(projected.amount(d) is None for d in capped):
+        raise ValidationError("configured cap and capped projections required")
+    target = approval.selection
+    matches = [entry for entry in catalog if (entry.harness, entry.provider, entry.model)
+               == (target.harness, target.provider, target.model)]
+    if len(matches) != 1 or matches[0].locality != "cloud":
+        raise ValidationError("cloud_catalog_mismatch")
+    try:
+        outcome = dispatch_routing.decide(
+            conn, task.project_id, catalog=catalog, risk=task.risk,
+            tags=binding["tags"], required_capabilities=binding["required_capabilities"],
+            override=router.ManualOverride(target, approval.actor, approval.reason),
+            now=(clock or SystemClock()).now())
+    except dispatch_routing.RouteUnavailable as exc:
+        raise ValidationError("cloud_route_unavailable") from exc
+    if (outcome.decision.selection != target or outcome.locality != "cloud"
+            or not outcome.decision.override_audit or not outcome.decision.override_audit.applied):
+        raise ValidationError("approval_target_mismatch")
+    return count + 1
+
+
 def approve_cloud_escalation(
     conn: TeamCraftConnection,
     project_id: str,
@@ -680,6 +814,12 @@ def approve_cloud_escalation(
     idempotency_key: str,
     lease: leader.Lease,
     clock: Clock | None = None,
+    ceo_session_id: str | None = None,
+    expected_version: int | None = None,
+    projected: escalation.TokenUsage | None = None,
+    catalog: tuple[dispatch_routing.CatalogEntry, ...] = (),
+    tags: tuple[str, ...] = (),
+    required_capabilities: tuple[str, ...] = (),
 ) -> tuple[commands.Command, bool]:
     """Durable, human, route-bound cloud-escalation approval.
 
@@ -690,6 +830,8 @@ def approve_cloud_escalation(
     This records authorization evidence ONLY — it never dispatches, never
     creates an Attempt, and calls no provider.
     """
+    if not isinstance(selection, router.RouteSelection):
+        raise ValidationError("selection must be a RouteSelection")
     approval = escalation.CloudApproval(selection=selection, actor=actor,
                                        reason=reason)
     project_id = require_entity_id(project_id)
@@ -706,8 +848,30 @@ def approve_cloud_escalation(
             "project_id": project_id, "task_id": task.id,
             "selection": asdict(selection), "limits": limits.payload(),
         }
-        digest = _sha256({"contract": "cloud-escalation-approval-v1",
-                          **binding})
+        if ceo_session_id is None:
+            if expected_version is not None or projected is not None or catalog or tags or required_capabilities:
+                raise ValidationError("missing CEO session")
+            digest = _sha256({"contract": "cloud-escalation-approval-v1", **binding})
+        else:
+            if actor != _cloud_actor(conn, project_id, ceo_session_id, expected_version):
+                raise ValidationError("cloud actor mismatch")
+            if not isinstance(projected, escalation.TokenUsage):
+                raise ValidationError("missing cloud projection")
+            if not isinstance(catalog, tuple) or not all(
+                    isinstance(e, dispatch_routing.CatalogEntry) for e in catalog):
+                raise ValidationError("invalid cloud catalog")
+            binding.update(schema_version=2, task_version=expected_version,
+                           ceo_session_id=ceo_session_id, actor=actor, reason=reason,
+                           catalog_digest=dispatch_routing.catalog_digest(catalog),
+                           tags=_cloud_identifiers(tags, "tag"),
+                           required_capabilities=_cloud_identifiers(required_capabilities, "capability"),
+                           projected=projected.payload())
+            previous = _cloud_replay(conn, idempotency_key, CLOUD_APPROVAL_COMMAND_KIND, binding)
+            if previous:
+                return previous, True
+            binding["next_attempt_no"] = _validate_cloud_target(
+                conn, task, approval, limits, projected, catalog, binding, clock)
+            digest = _sha256({"contract": "cloud-escalation-approval-v2", **binding})
         submission = commands.submit_command(
             conn, idempotency_key=idempotency_key,
             kind=CLOUD_APPROVAL_COMMAND_KIND,
@@ -753,45 +917,62 @@ def approve_cloud_escalation(
         return _grant()
 
 
-def _durable_cloud_approval(
-    conn: TeamCraftConnection, project_id: str, task_id: str,
-) -> tuple[escalation.CloudApproval | None, dict | None, str | None]:
-    """Latest confirmed approval Command for (project, task).
+@dataclass(frozen=True)
+class _CloudGrant:
+    approval: escalation.CloudApproval
+    limits: dict
+    requested_at: str
+    binding: dict
+    projected: escalation.TokenUsage | None
 
-    Returns ``(approval, stored_limits, requested_at)``;
-    ``(None, None, None)`` when no usable durable approval exists (missing,
-    unconfirmed, or corrupt -> fail closed).
-    """
-    rows = conn.execute(
-        "SELECT payload_json, result_json, requested_at FROM commands WHERE kind = ?"
-        " AND state = 'confirmed' ORDER BY requested_at, id",
-        (CLOUD_APPROVAL_COMMAND_KIND,),
-    ).fetchall()
-    latest: dict | None = None
-    latest_at: str | None = None
-    for payload_json, result_json, requested_at in rows:
-        try:
-            payload = json.loads(str(payload_json))
-            result = json.loads(str(result_json or "{}"))
-        except (TypeError, json.JSONDecodeError):
-            continue
-        if (isinstance(payload, dict) and payload.get("project_id") == project_id
-                and payload.get("task_id") == task_id
-                and isinstance(result, dict) and result.get("approved") is True
-                and result.get("binding_digest") == payload.get("binding_digest")):
-            latest = payload
-            latest_at = str(requested_at)
-    if latest is None:
-        return None, None, None
+
+def _latest_cloud_grant(conn, project_id, task_id) -> _CloudGrant | None:
+    """Order replacements by event sequence. Never fall back past broken evidence."""
+    row = conn.execute(
+        "SELECT payload_json FROM events WHERE project_id=? AND task_id=? AND kind=?"
+        " ORDER BY seq DESC LIMIT 1", (project_id, task_id, CLOUD_APPROVAL_EVENT),
+    ).fetchone()
+    if row is None:
+        return None
     try:
-        selection = router.RouteSelection(**latest["selection"])
+        payload = json.loads(row[0])
+        command = commands.get_command(conn, payload.pop("command_id"))
+        result = json.loads(command.result_json or "{}")
+        if (command.kind != CLOUD_APPROVAL_COMMAND_KIND or command.state != "confirmed"
+                or payload["project_id"] != project_id or payload["task_id"] != task_id
+                or command.payload_json != _canonical_json(payload)
+                or result["approved"] is not True or result["task_id"] != task_id
+                or result["binding_digest"] != payload["binding_digest"]):
+            raise ConflictError("inconsistent cloud approval evidence")
+        digest = payload.pop("binding_digest")
         approval = escalation.CloudApproval(
-            selection=selection, actor=str(latest["actor"]),
-            reason=str(latest["reason"]))
-    except (KeyError, TypeError, ValidationError):
+            selection=router.RouteSelection(**payload["selection"]),
+            actor=payload["actor"], reason=payload["reason"])
+        projected = None
+        if payload.get("schema_version") == 2:
+            raw = payload["projected"]
+            projected = escalation.TokenUsage(**{k: raw[k] for k in (
+                "input_tokens", "output_tokens", "total_tokens", "cost_microunits")})
+            if (raw["known"] is not projected.is_known
+                    or payload["actor"] != "ceo:" + payload["ceo_session_id"]):
+                raise ConflictError("invalid CEO approval binding")
+            expected = _sha256({"contract": "cloud-escalation-approval-v2", **payload})
+        else:
+            expected = _sha256({"contract": "cloud-escalation-approval-v1",
+                                **{k: payload[k] for k in (
+                                    "project_id", "task_id", "selection", "limits")}})
+        if digest != expected:
+            raise ConflictError("cloud approval digest mismatch")
+        return _CloudGrant(approval, payload["limits"], command.requested_at, payload, projected)
+    except (KeyError, AttributeError, TypeError, ValueError, NotFoundError, ValidationError) as exc:
+        raise ConflictError("invalid cloud approval evidence") from exc
+
+
+def _durable_cloud_approval(conn, project_id, task_id):
+    grant = _latest_cloud_grant(conn, project_id, task_id)
+    if grant is None:
         return None, None, None
-    stored_limits = latest.get("limits")
-    return approval, (stored_limits if isinstance(stored_limits, dict) else {}), latest_at
+    return grant.approval, grant.limits, grant.requested_at
 
 
 def _last_cloud_decision_digest(conn: TeamCraftConnection,
@@ -1116,20 +1297,29 @@ def _cloud_reservation_gate(
     config = get_cloud_budget(conn, project_id)
     if config is None or not config.enabled:
         return True, None
-    approval, stored_limits, requested_at = _durable_cloud_approval(
-        conn, project_id, task_id)
-    if approval is None:
+    grant = _latest_cloud_grant(conn, project_id, task_id)
+    if grant is None:
         return True, None
+    approval, stored_limits, requested_at = grant.approval, grant.limits, grant.requested_at
     local_at = _latest_retry_approval_requested_at(conn, task_id)
     if local_at is not None and requested_at is not None \
             and local_at > requested_at:
         return True, None
+    if grant.projected is not None:
+        task = domain.get_task(conn, task_id)
+        count = conn.execute("SELECT COUNT(*) FROM attempts WHERE task_id=?", (task_id,)).fetchone()[0]
+        if (grant.binding["task_version"] != task.version
+                or grant.binding["next_attempt_no"] != count + 1):
+            return False, escalation.CloudDecision(
+                action="denied", reason_code="cloud_approval_stale",
+                budget=escalation.evaluate_budget(config.limits, escalation.TokenUsage()),
+                approval_applied=False, usage_known=False)
     decision = escalation.authorize_cloud_escalation(
         escalation.CloudEscalationRequest(
             selection=approval.selection, locality="cloud",
             limits=config.limits,
             used=_durable_token_usage(conn, project_id, task_id),
-            approval=approval,
+            approval=approval, projected=grant.projected,
             latest=_latest_failure_fact(conn, task_id),
         ),
         policy=escalation.EscalationPolicy(

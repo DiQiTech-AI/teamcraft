@@ -24,7 +24,7 @@ class CEOProtocolTests(unittest.TestCase):
 
     def test_committed_protocol_matches_detached_manifest(self):
         snapshot = verify_protocol(ARTIFACTS)
-        self.assertEqual(snapshot.version, "1.0.0")
+        self.assertEqual(snapshot.version, "1.1.0")
         self.assertEqual(len(snapshot.sha256), 64)
         self.assertEqual(verify_protocol(ARTIFACTS, expected_version=snapshot.version,
                                          expected_sha256=snapshot.sha256), snapshot)
@@ -44,7 +44,7 @@ class CEOProtocolTests(unittest.TestCase):
             for name in ("CEO_PROTOCOL.md", "protocol.manifest.json"):
                 (root / name).write_bytes((ARTIFACTS / name).read_bytes())
             with self.assertRaisesRegex(ProtocolError, "pinned protocol version"):
-                verify_protocol(root, expected_version="1.1.0")
+                verify_protocol(root, expected_version="1.2.0")
             manifest = json.loads((root / "protocol.manifest.json").read_text())
             manifest["protocol_version"] = "2.0.0"
             (root / "protocol.manifest.json").write_text(json.dumps(manifest))
@@ -93,13 +93,13 @@ class CEOProtocolTests(unittest.TestCase):
             self.assertEqual(attempt.protocol_hash, snapshot.sha256)
             # An upgraded protocol copy must not retarget an already-created
             # Attempt; its exact old bytes are still required to resume it.
-            upgraded = snapshot.content.replace(b"protocol_version: 1.0.0",
-                                                b"protocol_version: 1.1.0", 1)
+            upgraded = snapshot.content.replace(b"protocol_version: 1.1.0",
+                                                b"protocol_version: 1.2.0", 1)
             refs = Path(temp) / "upgraded-refs"
             refs.mkdir()
             (refs / "CEO_PROTOCOL.md").write_bytes(upgraded)
             (refs / "protocol.manifest.json").write_text(json.dumps({
-                "protocol_version": "1.1.0",
+                "protocol_version": "1.2.0",
                 "sha256": hashlib.sha256(upgraded).hexdigest(),
             }))
             with self.assertRaisesRegex(ProtocolError, "pinned protocol version"):
@@ -109,7 +109,7 @@ class CEOProtocolTests(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 with storage.transaction(conn):
                     conn.execute("UPDATE attempts SET protocol_version = ? WHERE id = ?",
-                                 ("1.1.0", attempt.id))
+                                 ("1.2.0", attempt.id))
             self.assertEqual(domain.occupying_attempt(conn, task.id), attempt)
 
     def test_v4_database_upgrades_additively_and_keeps_old_attempts_unpinned(self):
@@ -216,12 +216,12 @@ class CEOProtocolTests(unittest.TestCase):
             self.assertEqual((attempt.protocol_version, attempt.protocol_hash),
                              (snapshot.version, snapshot.sha256))
 
-            changed = snapshot.content.replace(b"protocol_version: 1.0.0",
-                                               b"protocol_version: 1.1.0", 1)
+            changed = snapshot.content.replace(b"protocol_version: 1.1.0",
+                                               b"protocol_version: 1.2.0", 1)
             refs = project / ".agents/skills/teamcraft-ceo/references"
             (refs / "CEO_PROTOCOL.md").write_bytes(changed)
             (refs / "protocol.manifest.json").write_text(json.dumps({
-                "protocol_version": "1.1.0",
+                "protocol_version": "1.2.0",
                 "sha256": hashlib.sha256(changed).hexdigest(),
             }))
             with self.assertRaisesRegex(runtime_adapter.RuntimeAdapterError,

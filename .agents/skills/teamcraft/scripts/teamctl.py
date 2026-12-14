@@ -31,7 +31,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterator, Sequence
+from typing import Any, Iterator, Sequence
 import uuid
 
 
@@ -68,6 +68,8 @@ from teamcraft import leader as _leader  # noqa: E402
 from teamcraft import recovery as _recovery  # noqa: E402
 from teamcraft import runtime_adapter as _adapter  # noqa: E402
 from teamcraft import scheduler as _scheduler  # noqa: E402
+from teamcraft import escalation as _escalation  # noqa: E402
+from teamcraft import router as _router  # noqa: E402
 from teamcraft import verification as _verification  # noqa: E402
 from teamcraft import ceo_initialization as _ceo_initialization  # noqa: E402
 from teamcraft import fresh_start as _fresh_start  # noqa: E402
@@ -75,9 +77,6 @@ from teamcraft import storage as _storage  # noqa: E402
 from teamcraft import wake as _wake  # noqa: E402
 from teamcraft.errors import TeamCraftError as _CoreError  # noqa: E402
 from teamcraft.herdr_adapter import HerdrAdapter, HerdrError  # noqa: E402
-
-if TYPE_CHECKING:  # pragma: no cover - annotation-only import
-    from teamcraft import router as _router
 
 try:  # M4-02 module; a pre-M4-02 bundled core may not carry it.
     from teamcraft import worktrees as _worktrees  # noqa: E402
@@ -4215,6 +4214,117 @@ def remove_dependency(args: argparse.Namespace) -> int:
     return _dependency_change(args, add=False)
 
 
+def _cloud_decide_ceo_identity(store: StateStore) -> tuple[str, Any]:
+    """Return the initialized CEO identity after binding it to this pane."""
+    require_herdr()
+    initialization = store.require_ceo_initialized()
+    state = store.read_unlocked()
+    member = (state or {}).get("members", {}).get(initialization.canonical_ceo_name)
+    if (not isinstance(member, dict) or member.get("role") != "ceo"
+            or member.get("name") != initialization.canonical_ceo_name
+            or member.get("session_id") != initialization.teamcraft_session_id
+            or member.get("terminal_id") != initialization.terminal_id):
+        raise TeamctlError("recorded CEO identity differs from initialization")
+    if resolve_pane(None).get("pane_id") != member.get("pane_id"):
+        raise TeamctlError("cloud decisions must be made from the initialized CEO pane")
+    if initialization.identity_mode != "native":
+        raise TeamctlError("cloud decisions require a native CEO Session binding")
+    # This also compares the inherited Herdr socket identity, native Session,
+    # terminal, pane, live Agent, and canonical member against initialization.
+    _live_agent, observed = _observe_native_session_identity(member, initialization)
+    if (observed["native_session_id"] != initialization.native_session_id
+            or _native_session(member) != initialization.native_session_id):
+        raise TeamctlError("live CEO native Session differs from initialization")
+    return f"ceo:{initialization.teamcraft_session_id}", initialization
+
+
+def _cloud_projected(args: argparse.Namespace) -> Any:
+    fields = ("projected_input", "projected_output", "projected_cost_microunits")
+    values = [getattr(args, field) for field in fields]
+    for value in values:
+        if isinstance(value, bool) or (value is not None and value < 0):
+            raise TeamctlError("projected budgets must be non-negative integers")
+    return _escalation.TokenUsage(
+        input_tokens=args.projected_input, output_tokens=args.projected_output,
+        cost_microunits=args.projected_cost_microunits)
+
+
+def cloud_decide(args: argparse.Namespace) -> int:
+    """Record the initialized CEO's bounded cloud decision."""
+    if not isinstance(args.reason, str) or not args.reason.strip():
+        raise TeamctlError("--reason must not be blank")
+    if isinstance(args.task_version, bool) or args.task_version < 0:
+        raise TeamctlError("--task-version must be a non-negative integer")
+    model_fields = (args.harness, args.provider, args.model)
+    budget_fields = (args.projected_input, args.projected_output,
+                     args.projected_cost_microunits)
+    if args.decision == "approve" and any(value is None for value in model_fields):
+        raise TeamctlError("approve requires --harness, --provider, and --model")
+    if args.decision == "needs-human" and (
+            any(value is not None for value in model_fields + budget_fields)
+            or args.tag or args.require_capability):
+        raise TeamctlError(
+            "needs-human does not accept model, budget, tag, or capability arguments")
+    store = StateStore(resolve_project_root(args.cwd))
+    project_id = store.ensure_project()
+    actor, initialization = _cloud_decide_ceo_identity(store)
+    lease = store.acquire_lease("cloud-decide", 60)
+    try:
+        conn = store._connect()
+        try:
+            if args.decision == "needs-human":
+                command, replayed = _scheduler.escalate_cloud_to_human(
+                    conn, project_id, args.task_id,
+                    expected_version=args.task_version,
+                    ceo_session_id=initialization.teamcraft_session_id,
+                    reason=args.reason, idempotency_key=args.idempotency_key,
+                    lease=lease, reason_code="ceo_uncertain")
+            else:
+                if _dispatch_routing is None:
+                    raise TeamctlError("cloud routing core is unavailable")
+                catalog = _dispatch_routing.load_catalog(_route_catalog_path(args, store.project_root))
+                selected = _router.RouteSelection(args.harness, args.provider, args.model)
+                budget = _scheduler.get_cloud_budget(conn, project_id)
+                if budget is None or not budget.enabled:
+                    raise TeamctlError("active cloud budget is required")
+                projected = _cloud_projected(args)
+                capped = [d for d in _escalation.BUDGET_DIMENSIONS
+                          if budget.limits.cap(d) is not None]
+                if not capped:
+                    raise TeamctlError("at least one cloud budget cap must be configured")
+                for dimension in capped:
+                    if projected.amount(dimension) is None:
+                        raise TeamctlError(f"{dimension} requires a projected value")
+                try:
+                    command, replayed = _scheduler.approve_cloud_escalation(
+                        conn, project_id, args.task_id, selection=selected,
+                        limits=budget.limits, actor=actor, reason=args.reason,
+                        idempotency_key=args.idempotency_key, lease=lease,
+                        ceo_session_id=initialization.teamcraft_session_id,
+                        expected_version=args.task_version, projected=projected,
+                        catalog=catalog, tags=tuple(args.tag),
+                        required_capabilities=tuple(args.require_capability))
+                except _CoreError as exc:
+                    if str(exc) != "human_review_required":
+                        raise
+                    command, replayed = _scheduler.escalate_cloud_to_human(
+                        conn, project_id, args.task_id,
+                        expected_version=args.task_version,
+                        ceo_session_id=initialization.teamcraft_session_id,
+                        reason=args.reason, idempotency_key=args.idempotency_key,
+                        lease=lease, reason_code="human_review_required")
+        except _CoreError as exc:
+            raise _core_refusal(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps({"project_id": project_id, "task_id": args.task_id,
+        "command_id": command.id, "kind": command.kind,
+        "state": command.state, "replayed": replayed}, sort_keys=True))
+    return 0
+
+
 def wake_request(args: argparse.Namespace) -> int:
     """wake-request: same conversion as POST /api/v1/ceo/commands (recorded).
 
@@ -5765,6 +5875,26 @@ def build_parser() -> argparse.ArgumentParser:
     legacy_parser.add_argument("--reason", required=True)
     legacy_parser.add_argument("--idempotency-key", required=True)
     legacy_parser.set_defaults(handler=recovery_legacy_incomplete)
+
+    cloud_decide_parser = commands.add_parser(
+        "cloud-decide", help="record an initialized CEO cloud decision")
+    add_cwd(cloud_decide_parser)
+    cloud_decide_parser.add_argument("--task-id", required=True)
+    cloud_decide_parser.add_argument("--task-version", required=True, type=int)
+    cloud_decide_parser.add_argument("--decision", required=True,
+        choices=("approve", "needs-human"))
+    cloud_decide_parser.add_argument("--harness", choices=("codex", "claude"))
+    cloud_decide_parser.add_argument("--provider")
+    cloud_decide_parser.add_argument("--model")
+    cloud_decide_parser.add_argument("--projected-input", type=int)
+    cloud_decide_parser.add_argument("--projected-output", type=int)
+    cloud_decide_parser.add_argument("--projected-cost-microunits", type=int)
+    cloud_decide_parser.add_argument("--tag", action="append", default=[])
+    cloud_decide_parser.add_argument("--require-capability", action="append",
+        default=[])
+    cloud_decide_parser.add_argument("--reason", required=True)
+    cloud_decide_parser.add_argument("--idempotency-key", required=True)
+    cloud_decide_parser.set_defaults(handler=cloud_decide)
 
     # M3-04 CLI/API parity: task lifecycle + policy + dispatch gate, routed
     # through the same Core transitions the /api/v1 routes apply.
