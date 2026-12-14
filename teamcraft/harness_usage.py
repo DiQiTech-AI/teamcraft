@@ -45,7 +45,8 @@ Discipline (mirrors :mod:`teamcraft.usage`):
   module never reads ``auth.json`` or any other credential store;
 * idempotent binding: :func:`emit_session_binding` keys its event on
   ``(attempt_id, ledger digest)``, so replaying the same collection is a
-  no-op while the same key naming different facts fails loudly.
+  no-op while the same key naming different facts (project, task, native
+  session, harness, path, digest) fails loudly.
 """
 
 from __future__ import annotations
@@ -56,15 +57,22 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Mapping
 
-from . import events, usage
+from . import domain, events, usage
 from .clock import Clock, SystemClock
 from .errors import ConflictError, NotFoundError, ValidationError
 from .ids import require_entity_id
 
-#: The harness whose session ledger this module parses.
+#: Harness names this module may bind and read ledgers for (Lane B P2).
 HARNESS_CODEX = "codex"
+HARNESS_OPENCODE = "opencode"
+HARNESS_CLAUDE = "claude"
+
+#: The complete harness set allowed at the binding/reader boundaries.
+SUPPORTED_HARNESSES = frozenset(
+    {HARNESS_CODEX, HARNESS_OPENCODE, HARNESS_CLAUDE})
 
 #: Event kind of the session-binding record: ties one Attempt to one native
 #: harness session and one consumed ledger digest.
@@ -198,6 +206,15 @@ def _require_digest(value: Any, name: str) -> str:
     return value
 
 
+def _require_harness(value: Any) -> str:
+    """Only the registered harnesses may bind or read ledgers (Lane B P2)."""
+
+    if not isinstance(value, str) or value not in SUPPORTED_HARNESSES:
+        raise ValidationError(
+            "harness must be one of: " + ", ".join(sorted(SUPPORTED_HARNESSES)))
+    return value
+
+
 def _validate_bound(name: str, value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValidationError(f"{name} must be a positive integer")
@@ -263,14 +280,17 @@ class RolloutUsage:
 
     def to_record(self, *, role: str = "worker", task_id: str | None = None,
                   attempt_id: str | None = None,
-                  recorded_at: str | None = None) -> usage.UsageRecord:
+                  recorded_at: str | None = None,
+                  harness: str = HARNESS_CODEX) -> usage.UsageRecord:
         """Project onto the M5-04 record shape (source = harness ledger).
 
         An unavailable ledger projects an ``unavailable`` record with every
         quantity NULL.  ``recorded_at`` defaults to the ledger's own last
         timestamp (keeping the projection deterministic); when the ledger
         carries none, the caller must pass one explicitly — the collector
-        never invents a clock of its own.
+        never invents a clock of its own.  ``harness`` names the harness
+        whose ledger was parsed and is carried onto BOTH the exact and the
+        unavailable projection (default ``codex``).
         """
 
         effective = recorded_at if recorded_at is not None else self.recorded_at
@@ -280,7 +300,7 @@ class RolloutUsage:
         if not self.available:
             return usage.UsageRecord(
                 role=role, source=usage.HARNESS_SESSION_LEDGER_SOURCE,
-                precision="unavailable", harness=HARNESS_CODEX,
+                precision="unavailable", harness=harness,
                 provider=None, model=None, locality=None,
                 input_tokens=None, output_tokens=None, total_tokens=None,
                 cache_tokens=None, response_count=None, wake_count=None,
@@ -289,7 +309,7 @@ class RolloutUsage:
                 recorded_at=effective)
         return usage.UsageRecord(
             role=role, source=usage.HARNESS_SESSION_LEDGER_SOURCE,
-            precision="exact", harness=HARNESS_CODEX,
+            precision="exact", harness=harness,
             provider=self.provider, model=self.model,
             # Locality is never inferred from a ledger file: unknown stays NULL.
             locality=None,
@@ -583,22 +603,63 @@ def parse_codex_rollout(path: str | os.PathLike[str], *,
 
 
 # ---------------------------------------------------------------------------
+# Harness-aware ledger reading (Lane B P2 parameterization)
+# ---------------------------------------------------------------------------
+
+def read_session_ledger(harness: str, path: str | os.PathLike[str], *,
+                        sessions_root: Path) -> RolloutUsage | None:
+    """Read ONE harness session ledger through its harness-appropriate reader.
+
+    ``codex`` parses with the SAME bounded, read-only parser
+    (:func:`parse_codex_rollout`) — including its hard byte/line/line-length
+    limits and the credential-path refusal.  ``opencode`` and ``claude`` have
+    no registered reader yet: they return ``None`` with ZERO file reads (the
+    path is never opened, stat'ed or otherwise touched).  An unknown harness
+    raises :class:`ValidationError`.
+
+    ``sessions_root`` is the trusted sessions tree the ledger is expected to
+    live under; it is part of the collection contract (the terminal collector
+    enforces the safe-open constraints against it) and is deliberately NOT
+    used here to guess or redirect to a different file.
+    """
+
+    harness = _require_harness(harness)
+    if harness == HARNESS_CODEX:
+        return parse_codex_rollout(path)
+    # opencode / claude: no reader registered — None without any file read.
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Session binding (Attempt <-> native session <-> consumed ledger digest)
 # ---------------------------------------------------------------------------
 
 def emit_session_binding(conn, project_id: str, *, attempt_id: str,
                          native_session_id: str, ledger_path: str,
-                         ledger_digest: str, task_id: str | None = None,
+                         ledger_digest: str, harness: str = HARNESS_CODEX,
+                         task_id: str | None = None,
                          clock: Clock | None = None) -> events.Event:
     """Append the ``usage.session_binding`` event for one collected ledger.
 
-    Payload: ``{attempt_id, harness="codex", native_session_id,
-    ledger_ref{path, digest}, collected_at}``.  The IDEMPOTENCY KEY is
-    ``(attempt_id, consumed ledger digest)``: replaying the same collection
-    returns the original event (``collected_at`` stays the first-write
-    provenance even under a later clock), while the same key naming different
-    facts fails loudly with :class:`ConflictError`.  An unavailable ledger has
-    no digest and therefore cannot be bound.
+    Payload: ``{attempt_id, harness, native_session_id, ledger_ref{path,
+    digest}, collected_at}`` (``schema_version=1``).  ``payload.harness`` is
+    the caller's ``harness`` argument (one of codex/opencode/claude; anything
+    else is a :class:`ValidationError`); the event-id algorithm and the
+    IDEMPOTENCY KEY are unchanged: ``(attempt_id, consumed ledger digest)``.
+    Replaying the same collection returns the original event (``collected_at``
+    stays the first-write provenance even under a later clock), while the same
+    key naming different facts — project, task, native session, harness, path
+    or digest — fails loudly with :class:`ConflictError`.  An unavailable
+    ledger has no digest and therefore cannot be bound.
+
+    The Attempt -> Task -> Project chain is validated BEFORE anything is
+    written (replays included): an unknown Attempt or Task is a
+    :class:`NotFoundError`, an Attempt outside ``project_id`` is not found in
+    the project, and an explicit ``task_id`` that is not the Attempt's own
+    Task is rejected.  When ``task_id`` is omitted the binding takes the
+    Attempt's REAL Task; legacy bindings whose envelope ``task_id`` is NULL
+    still replay as long as the reverse lookup resolves to that same Task,
+    but a stored envelope naming a DIFFERENT task is a different fact.
     """
 
     project_id = require_entity_id(project_id)
@@ -606,13 +667,25 @@ def emit_session_binding(conn, project_id: str, *, attempt_id: str,
     native_session_id = _require_text(native_session_id, "native_session_id")
     ledger_path = _require_text(ledger_path, "ledger_path")
     ledger_digest = _require_digest(ledger_digest, "ledger_digest")
+    harness = _require_harness(harness)
     if task_id is not None:
         task_id = require_entity_id(task_id)
     _refuse_credential_path(ledger_path)
+
+    # Attempt -> Task -> Project, verified before any write or replay: the
+    # binding may only attach to an Attempt that really lives in this project.
+    attempt = domain.get_attempt(conn, attempt_id)
+    task = domain.get_task(conn, attempt.task_id)
+    if task.project_id != project_id:
+        raise NotFoundError(f"attempt not found in project: {attempt_id}")
+    if task_id is not None and task_id != task.id:
+        raise ValidationError("attempt_id does not belong to task_id")
+    bound_task_id = task.id
+
     payload = {
         "schema_version": 1,
         "attempt_id": attempt_id,
-        "harness": HARNESS_CODEX,
+        "harness": harness,
         "native_session_id": native_session_id,
         "ledger_ref": {"path": ledger_path, "digest": ledger_digest},
         "collected_at": _iso(_now(clock)),
@@ -628,6 +701,17 @@ def emit_session_binding(conn, project_id: str, *, attempt_id: str,
         if existing.kind != SESSION_BINDING_EVENT:
             raise ConflictError(
                 "session binding event id collides with a different event kind")
+        if existing.project_id != project_id:
+            raise ConflictError(
+                "session binding idempotency key (attempt_id, ledger digest) "
+                "already names different facts")
+        # A legacy envelope may carry a NULL task_id: the reverse lookup above
+        # resolves the Attempt's REAL Task, so NULL replays.  A stored
+        # envelope naming a DIFFERENT task is a different fact.
+        if existing.task_id is not None and existing.task_id != bound_task_id:
+            raise ConflictError(
+                "session binding idempotency key (attempt_id, ledger digest) "
+                "already names different facts")
         try:
             stored = json.loads(existing.payload_json)
         except (json.JSONDecodeError, ValueError) as exc:
@@ -636,7 +720,7 @@ def emit_session_binding(conn, project_id: str, *, attempt_id: str,
         same_identity = (
             isinstance(stored, dict)
             and stored.get("attempt_id") == attempt_id
-            and stored.get("harness") == HARNESS_CODEX
+            and stored.get("harness") == harness
             and stored.get("native_session_id") == native_session_id
             and isinstance(stored_ref, dict)
             and stored_ref.get("path") == ledger_path
@@ -648,7 +732,8 @@ def emit_session_binding(conn, project_id: str, *, attempt_id: str,
         # Replay: the key IS the identity; collected_at is first-write provenance.
         return existing
     event, _inserted = events.append_event_idempotent(
-        conn, SESSION_BINDING_EVENT, project_id=project_id, task_id=task_id,
+        conn, SESSION_BINDING_EVENT, project_id=project_id,
+        task_id=bound_task_id,
         attempt_id=attempt_id, payload_json=_canonical(payload),
         event_id=event_id, clock=clock)
     return event
@@ -689,11 +774,15 @@ __all__ = [
     "DEFAULT_MAX_LINE_BYTES",
     "DEFAULT_MAX_ROLLOUT_BYTES",
     "DEFAULT_MAX_ROLLOUT_LINES",
+    "HARNESS_CLAUDE",
     "HARNESS_CODEX",
+    "HARNESS_OPENCODE",
     "REFUSED_CREDENTIAL_BASENAMES",
     "SESSION_BINDING_EVENT",
+    "SUPPORTED_HARNESSES",
     "RolloutUsage",
     "emit_session_binding",
     "parse_codex_rollout",
+    "read_session_ledger",
     "split_strict_advisory",
 ]

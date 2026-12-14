@@ -11,6 +11,12 @@ exactly like real codex rollout ledgers (``session_meta`` / ``turn_context`` /
 * the first ``session_meta`` is the file's own session identity;
 * ``usage.session_binding`` events with idempotency key
   ``(attempt_id, consumed ledger digest)``;
+* Lane B P2 parameterization: ``harness`` is carried onto binding payloads
+  and record projections (codex/opencode/claude allowed, anything else
+  rejected), ``read_session_ledger`` routes per harness (codex through the
+  SAME parser; opencode/claude ``None`` with ZERO file reads), and binding
+  validates the Attempt -> Task -> Project chain (omitted task_id binds the
+  Attempt's REAL Task; legacy NULL-task envelopes replay);
 * ``split_strict_advisory`` demotes ``ADVISORY_USAGE_SOURCES`` (worker
   self-reports) out of strict totals;
 * malformed / missing-field / absent ledgers degrade to ``unavailable``
@@ -27,9 +33,10 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
-from teamcraft import domain, harness_usage, storage, usage
-from teamcraft.errors import ConflictError, ValidationError
+from teamcraft import domain, events, harness_usage, storage, usage
+from teamcraft.errors import ConflictError, NotFoundError, ValidationError
 
 SESSION_ID = "01a1a5af-37f7-7dd3-943e-e1957340ad82"
 PARENT_ID = "01a1a471-124d-7b73-8796-2b9c15e336f6"
@@ -529,6 +536,27 @@ class ParseCodexRolloutTests(RolloutFixtureMixin, unittest.TestCase):
         self.assertEqual(overridden.recorded_at, EXPLICIT_TS)
         self.assertNotEqual(overridden.record_digest, first.record_digest)
 
+    def test_to_record_carries_harness_on_both_branches(self) -> None:
+        # Lane B P2: keyword-only ``harness`` defaults to codex (the
+        # historical call shape) and is carried onto BOTH projections.
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        parsed = harness_usage.parse_codex_rollout(path)
+        self.assertEqual(parsed.to_record().harness, "codex")
+        exact = parsed.to_record(harness="claude")
+        self.assertEqual(exact.precision, "exact")
+        self.assertEqual(exact.harness, "claude")
+        self.assertEqual((exact.input_tokens, exact.output_tokens,
+                          exact.total_tokens), (3500, 850, 4350))
+        # The unavailable branch carries the harness too — all quantities
+        # stay NULL (unknown is never zero).
+        missing = harness_usage.parse_codex_rollout(self.root / "absent.jsonl")
+        record = missing.to_record(recorded_at=EXPLICIT_TS,
+                                   harness="opencode")
+        self.assertEqual(record.precision, "unavailable")
+        self.assertEqual(record.harness, "opencode")
+        for dimension in usage.USAGE_DIMENSIONS:
+            self.assertIsNone(getattr(record, dimension))
+
 
 # -- session binding ----------------------------------------------------------
 
@@ -673,6 +701,189 @@ class SessionBindingTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self._bind(ledger_digest=missing.ledger_digest)
 
+    # -- Lane B P2: harness parameterization ---------------------------------
+
+    def test_payload_harness_is_the_argument(self) -> None:
+        # All three registered harnesses bind; payload.harness is the
+        # caller's argument (schema_version and the key stay unchanged).
+        self.assertEqual(harness_usage.SUPPORTED_HARNESSES,
+                         frozenset({"codex", "opencode", "claude"}))
+        digests = {name: hashlib.sha256(name.encode("utf-8")).hexdigest()
+                   for name in ("codex", "opencode", "claude")}
+        for harness in ("codex", "opencode", "claude"):
+            with self.subTest(harness=harness):
+                event = self._bind(harness=harness,
+                                   ledger_digest=digests[harness])
+                payload = json.loads(event.payload_json)
+                self.assertEqual(payload["harness"], harness)
+                self.assertEqual(payload["schema_version"], 1)
+                self.assertEqual(payload["attempt_id"], self.attempt.id)
+        self.assertEqual(len(self._binding_rows()), 3,
+                         "distinct digests are distinct bindings")
+
+    def test_unknown_harness_is_rejected_before_anything_is_written(
+            self) -> None:
+        before = len(self._binding_rows())
+        for bad in ("gemini", "", "  ", "Codex", "CODEX", None, 3,
+                    ["codex"]):
+            with self.subTest(harness=bad):
+                with self.assertRaises(ValidationError):
+                    self._bind(harness=bad)
+        self.assertEqual(len(self._binding_rows()), before,
+                         "a rejected harness writes nothing")
+
+    def test_same_key_different_harness_is_a_conflict(self) -> None:
+        # The idempotency key stays (attempt_id, digest); harness is one of
+        # the facts it protects — the same key naming another harness is a
+        # different fact and must fail loudly.
+        self._bind(harness="codex")
+        with self.assertRaisesRegex(ConflictError, "different facts"):
+            self._bind(harness="claude")
+        with self.assertRaisesRegex(ConflictError, "different facts"):
+            self._bind(harness="opencode")
+        self.assertEqual(len(self._binding_rows()), 1,
+                         "a harness collision writes nothing")
+
+    def test_binding_without_a_digest_is_refused(self) -> None:
+        before = len(self._binding_rows())
+        for bad in (None, "", "not-a-digest", "a" * 63, "A" * 64):
+            with self.subTest(digest=bad):
+                with self.assertRaises(ValidationError):
+                    self._bind(ledger_digest=bad)
+        self.assertEqual(len(self._binding_rows()), before)
+
+    # -- Lane B P2: Attempt -> Task -> Project chain -------------------------
+
+    def test_task_id_omitted_binds_the_real_task(self) -> None:
+        event = self._bind()  # task_id omitted
+        self.assertEqual(event.task_id, self.task.id,
+                         "omitted task_id binds the Attempt's REAL Task")
+        replay = self._bind()
+        self.assertEqual(replay.event_id, event.event_id)
+        self.assertEqual(len(self._binding_rows()), 1)
+
+    def test_explicit_task_id_must_be_the_attempts_own_task(self) -> None:
+        with self.assertRaises(ValidationError):
+            self._bind(task_id=self.other_task.id)
+        self.assertEqual(len(self._binding_rows()), 0,
+                         "a foreign task_id writes nothing")
+        event = self._bind(task_id=self.task.id)
+        self.assertEqual(event.task_id, self.task.id)
+
+    def test_unknown_attempt_or_foreign_project_is_not_found(self) -> None:
+        # Attempt -> Task -> Project is verified BEFORE any write or replay.
+        with self.assertRaises(NotFoundError):
+            self._bind(attempt_id="att-does-not-exist")
+        other_project = domain.create_project(
+            self.conn, "harness-bind-other", str(self.root / "repo-2"),
+            clock=self.clock)
+        with self.assertRaises(NotFoundError):
+            harness_usage.emit_session_binding(
+                self.conn, other_project.id,
+                attempt_id=self.attempt.id, native_session_id=SESSION_ID,
+                ledger_path=str(self.root / "rollout-1.jsonl"),
+                ledger_digest="a" * 64, clock=self.clock)
+        self.assertEqual(len(self._binding_rows()), 0)
+
+    def _insert_legacy_binding(self, *, task_id, digest) -> str:
+        """Store a binding event directly, as a pre-P2 writer would have."""
+
+        key_digest = harness_usage._digest(
+            {"attempt_id": self.attempt.id, "ledger_digest": digest})
+        event_id = "evt-session-binding-" + key_digest[:40]
+        payload = {
+            "schema_version": 1,
+            "attempt_id": self.attempt.id,
+            "harness": "codex",
+            "native_session_id": SESSION_ID,
+            "ledger_ref": {"path": str(self.root / "rollout-1.jsonl"),
+                           "digest": digest},
+            "collected_at": "2026-11-21T09:00:00+00:00",
+        }
+        events.append_event(
+            self.conn, harness_usage.SESSION_BINDING_EVENT,
+            project_id=self.project.id, task_id=task_id,
+            attempt_id=self.attempt.id,
+            payload_json=harness_usage._canonical(payload),
+            event_id=event_id, clock=self.clock)
+        return event_id
+
+    def test_legacy_null_task_id_envelope_replays_into_same_task(self) -> None:
+        # A legacy envelope with task_id NULL replays: the reverse lookup
+        # resolves the Attempt's REAL Task, and the envelope stays untouched.
+        digest = "c" * 64
+        event_id = self._insert_legacy_binding(task_id=None, digest=digest)
+        replayed = self._bind(ledger_digest=digest)
+        self.assertEqual(replayed.event_id, event_id)
+        self.assertIsNone(replayed.task_id,
+                          "the legacy envelope is not rewritten")
+        self.assertEqual(len(self._binding_rows()), 1)
+
+    def test_stored_envelope_naming_another_task_is_a_conflict(self) -> None:
+        # A stored envelope naming a DIFFERENT task is a different fact —
+        # the NULL exemption is only for envelopes that carry no task.
+        digest = "d" * 64
+        self._insert_legacy_binding(task_id=self.other_task.id,
+                                    digest=digest)
+        with self.assertRaisesRegex(ConflictError, "different facts"):
+            self._bind(ledger_digest=digest)
+        self.assertEqual(len(self._binding_rows()), 1,
+                         "a task conflict writes nothing")
+
+
+# -- harness-aware ledger reading (Lane B P2) --------------------------------
+
+class ReadSessionLedgerTests(RolloutFixtureMixin, unittest.TestCase):
+    def test_codex_reads_through_the_same_parser(self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        via_reader = harness_usage.read_session_ledger(
+            "codex", path, sessions_root=self.root)
+        direct = harness_usage.parse_codex_rollout(path)
+        self.assertEqual(via_reader, direct,
+                         "codex must use the SAME parser, bounds included")
+        self.assertTrue(via_reader.available)
+        self.assertEqual(via_reader.input_tokens, 3500)
+        # A missing ledger still degrades THROUGH the parser (unavailable,
+        # never None): None is reserved for harnesses without a reader.
+        missing = harness_usage.read_session_ledger(
+            "codex", self.root / "absent.jsonl", sessions_root=self.root)
+        self.assertIsNotNone(missing)
+        self.assertFalse(missing.available)
+        self.assertTrue(missing.reason)
+
+    def test_non_codex_harnesses_return_none_with_zero_file_reads(self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        for harness in ("opencode", "claude"):
+            for target in (path, self.root / "absent.jsonl"):
+                with self.subTest(harness=harness, path=str(target)):
+                    # Any open() attempt would trip the patched builtin:
+                    # opencode/claude must return None WITHOUT touching it.
+                    with mock.patch(
+                            "builtins.open",
+                            side_effect=AssertionError("file read")):
+                        result = harness_usage.read_session_ledger(
+                            harness, target, sessions_root=self.root)
+                    self.assertIsNone(result)
+
+    def test_unknown_harness_is_rejected(self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        for bad in ("gemini", "", "Codex", None, 7):
+            with self.subTest(harness=bad):
+                with self.assertRaises(ValidationError):
+                    harness_usage.read_session_ledger(
+                        bad, path, sessions_root=self.root)
+
+    def test_sessions_root_is_keyword_only_and_never_redirects(self) -> None:
+        path = self._write("rollout-std.jsonl", _standard_lines())
+        with self.assertRaises(TypeError):
+            harness_usage.read_session_ledger("codex", path)
+        # sessions_root is part of the collection contract but is not used
+        # to guess or redirect to a different file.
+        result = harness_usage.read_session_ledger(
+            "codex", path, sessions_root=self.root / "elsewhere")
+        self.assertTrue(result.available)
+        self.assertEqual(result.input_tokens, 3500)
+
 
 # -- strict / advisory split ---------------------------------------------------
 
@@ -740,6 +951,12 @@ class ModuleHygieneTests(unittest.TestCase):
         self.assertEqual(harness_usage.SESSION_BINDING_EVENT,
                          "usage.session_binding")
         self.assertEqual(harness_usage.HARNESS_CODEX, "codex")
+        # Lane B P2: the registered harness set and the reader seam.
+        self.assertEqual(harness_usage.HARNESS_OPENCODE, "opencode")
+        self.assertEqual(harness_usage.HARNESS_CLAUDE, "claude")
+        self.assertEqual(harness_usage.SUPPORTED_HARNESSES,
+                         frozenset({"codex", "opencode", "claude"}))
+        self.assertIn("read_session_ledger", harness_usage.__all__)
         self.assertIn("auth.json", harness_usage.REFUSED_CREDENTIAL_BASENAMES)
 
     def test_policy_constants_are_read_from_usage_module(self) -> None:
