@@ -28,7 +28,7 @@ from datetime import timezone
 from pathlib import PurePosixPath
 import unicodedata
 
-from . import (ceo_initialization, commands, domain, escalation, events, leader,
+from . import (ceo_initialization, commands, domain, escalation, events, harness_usage, leader,
                recovery, router, usage, wake)
 from .clock import Clock, SystemClock
 from .errors import NotFoundError, ValidationError
@@ -532,6 +532,10 @@ class Scheduler:
         # rest of the tick.
         commands.sweep_stale_commands(self.conn, clock=self.clock)
         wake.ingest_events(self.conn, self.project_id, lease, clock=self.clock)
+        harness_usage.drain_terminal_usage(
+            self.conn, self.project_id, sessions_root=harness_usage.default_sessions_root(),
+            clock=self.clock,
+        )
         return dispatch_ready(
             self.conn, self.project_id, lease,
             concurrency_limit=self.concurrency_limit, clock=self.clock,

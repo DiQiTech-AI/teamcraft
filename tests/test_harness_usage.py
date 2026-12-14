@@ -31,11 +31,13 @@ import json
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from teamcraft import domain, events, harness_usage, storage, usage
+from teamcraft import commands, domain, events, harness_usage, storage, usage
 from teamcraft.errors import ConflictError, NotFoundError, ValidationError
 
 SESSION_ID = "01a1a5af-37f7-7dd3-943e-e1957340ad82"
@@ -199,7 +201,7 @@ class RolloutFixtureMixin:
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="teamcraft-harness-usage-")
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
 
     def _write(self, name: str, lines) -> Path:
         path = self.root / name
@@ -560,7 +562,7 @@ class ParseCodexRolloutTests(RolloutFixtureMixin, unittest.TestCase):
 
 # -- session binding ----------------------------------------------------------
 
-class SessionBindingTests(unittest.TestCase):
+class BindingFixture(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="teamcraft-harness-bind-")
         self.addCleanup(self.tmp.cleanup)
@@ -606,6 +608,8 @@ class SessionBindingTests(unittest.TestCase):
             "SELECT payload_json FROM events WHERE kind = ?",
             (harness_usage.SESSION_BINDING_EVENT,)).fetchall()
 
+
+class SessionBindingTests(BindingFixture):
     def test_binding_event_shape(self) -> None:
         event = self._bind(task_id=self.task.id)
         self.assertEqual(event.kind, "usage.session_binding")
@@ -835,7 +839,9 @@ class SessionBindingTests(unittest.TestCase):
 
 class ReadSessionLedgerTests(RolloutFixtureMixin, unittest.TestCase):
     def test_codex_reads_through_the_same_parser(self) -> None:
-        path = self._write("rollout-std.jsonl", _standard_lines())
+        day = self.root / "2026/12/14"
+        day.mkdir(parents=True)
+        path = self._write(f"2026/12/14/rollout-std-{SESSION_ID}.jsonl", _standard_lines())
         via_reader = harness_usage.read_session_ledger(
             "codex", path, sessions_root=self.root)
         direct = harness_usage.parse_codex_rollout(path)
@@ -846,7 +852,7 @@ class ReadSessionLedgerTests(RolloutFixtureMixin, unittest.TestCase):
         # A missing ledger still degrades THROUGH the parser (unavailable,
         # never None): None is reserved for harnesses without a reader.
         missing = harness_usage.read_session_ledger(
-            "codex", self.root / "absent.jsonl", sessions_root=self.root)
+            "codex", day / f"rollout-absent-{SESSION_ID}.jsonl", sessions_root=self.root)
         self.assertIsNotNone(missing)
         self.assertFalse(missing.available)
         self.assertTrue(missing.reason)
@@ -877,12 +883,9 @@ class ReadSessionLedgerTests(RolloutFixtureMixin, unittest.TestCase):
         path = self._write("rollout-std.jsonl", _standard_lines())
         with self.assertRaises(TypeError):
             harness_usage.read_session_ledger("codex", path)
-        # sessions_root is part of the collection contract but is not used
-        # to guess or redirect to a different file.
-        result = harness_usage.read_session_ledger(
-            "codex", path, sessions_root=self.root / "elsewhere")
-        self.assertTrue(result.available)
-        self.assertEqual(result.input_tokens, 3500)
+        with self.assertRaises(ValidationError):
+            harness_usage.read_session_ledger(
+                "codex", path, sessions_root=self.root / "elsewhere")
 
 
 # -- strict / advisory split ---------------------------------------------------
@@ -977,6 +980,232 @@ class ModuleHygieneTests(unittest.TestCase):
             cross_check_notes=())
         projected = record.to_record(recorded_at="2026-12-01T00:00:00+00:00")
         self.assertEqual(projected.source, usage.HARNESS_SESSION_LEDGER_SOURCE)
+
+
+class TerminalLedgerTests(BindingFixture):
+    def setUp(self):
+        super().setUp()
+        self.root = self.root.resolve() / "sessions"
+        self.day = self.root / "2026/11/04"
+        self.day.mkdir(parents=True)
+        self.path = self.day / f"rollout-test-{SESSION_ID}.jsonl"
+
+    def _confirmed(self, harness="codex", prompt=None):
+        session = domain.register_session(
+            self.conn, self.attempt.id, harness, pane_id="pane", clock=self.clock)
+        with storage.transaction(self.conn):
+            self.conn.execute(
+                """INSERT INTO members(name,role,responsibility,kind,task,cwd,pane_id,
+                   terminal_id,phase,task_id,attempt_id,session_id,created_at,updated_at)
+                   VALUES ('dev','developer','test',?,'work','.','pane','term',
+                           'completed',?,?,?,1,1)""",
+                (harness, self.task.id, self.attempt.id, session.id))
+        for stage, native in (("agent.start", SESSION_ID), ("agent.prompt", prompt)):
+            if not native:
+                continue
+            evidence = dict(task_id=self.task.id,
+                            task_version=domain.get_task(self.conn, self.task.id).version,
+                            attempt_id=self.attempt.id, attempt_no=self.attempt.attempt_no)
+            command = commands.submit_command(
+                self.conn, idempotency_key=stage, kind=stage, clock=self.clock,
+                payload_json=json.dumps({"member": "dev"}),
+                evidence_json=json.dumps(evidence)).command
+            commands.claim_command(self.conn, command.id, clock=self.clock)
+            commands.confirm_command(
+                self.conn, command.id, clock=self.clock,
+                result_json=json.dumps({"evidence": {
+                    "terminal_id": "term", "pane_id": "pane",
+                    "agent_session": {"value": native}}}))
+        for event in ("start", "activated", "finish"):
+            domain.transition_attempt(self.conn, self.attempt.id, event, clock=self.clock)
+
+    def _write_count(self, count, **meta):
+        lines = [_session_meta(**meta), _usage_record(
+            count, 0, 0, 0, 0, ts=TS_R1, turn="one", response="one")]
+        self.path.write_text("".join(json.dumps(row) + "\n" for row in lines))
+
+    def _collect(self, conn=None):
+        return harness_usage.collect_terminal_usage(
+            conn or self.conn, self.project.id, self.attempt.id,
+            sessions_root=self.root, clock=self.clock)
+
+    def _reason(self, reason):
+        final = json.loads(self._collect().payload_json)
+        self.assertEqual(final["reason_code"], reason)
+        self.assertEqual(final["status"], "unavailable")
+        for key in ("usage_id", "binding_event_id", "ledger_digest"):
+            self.assertIsNone(final[key])
+
+    def test_concurrent_collection_commits_only_one_group(self):
+        self._confirmed()
+        self._write_count(70)
+        barrier = Barrier(2)
+        original = harness_usage.read_session_ledger
+
+        def read(*args, **kwargs):
+            barrier.wait(timeout=5)
+            return original(*args, **kwargs)
+
+        def collect():
+            conn = storage.connect(self.db)
+            try:
+                return self._collect(conn)
+            finally:
+                conn.close()
+
+        with mock.patch.object(harness_usage, "read_session_ledger", side_effect=read):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first, second = [pool.submit(collect) for _ in range(2)]
+                self.assertEqual(first.result(), second.result())
+        self.assertEqual(len(self._binding_rows()), 1)
+        self.assertEqual(len(usage.list_usage(self.conn, self.project.id)), 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM events WHERE kind='usage.collection_finalized'"
+        ).fetchone()[0], 1)
+
+    def test_failure_after_binding_rolls_back_and_drain_recovers(self):
+        self._confirmed()
+        self._write_count(70)
+        with mock.patch.object(usage, "record_usage", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self._collect()
+        self.assertEqual(self._binding_rows(), [])
+        self.assertEqual(usage.list_usage(self.conn, self.project.id), ())
+        drain = harness_usage.drain_terminal_usage
+        finals = drain(self.conn, self.project.id, sessions_root=self.root)
+        self.assertEqual(json.loads(finals[0].payload_json)["status"], "exact")
+        self.assertEqual(drain(self.conn, self.project.id, sessions_root=self.root), ())
+
+    def test_history_and_advisory_are_preserved_but_marker_pins_d2(self):
+        self._confirmed()
+        self._write_count(40)
+        old = harness_usage.parse_codex_rollout(self.path)
+        self._bind(ledger_path=str(self.path), ledger_digest=old.ledger_digest)
+        usage.record_usage(self.conn, self.project.id, old.to_record(
+            task_id=self.task.id, attempt_id=self.attempt.id))
+        usage.record_usage(self.conn, self.project.id, usage.UsageRecord(
+            role="worker", source="worker_report", precision="exact", total_tokens=99,
+            task_id=self.task.id, attempt_id=self.attempt.id, recorded_at=TS_LAST_ISO))
+        self._write_count(70)
+        marker = self._collect()
+        final = json.loads(marker.payload_json)
+        self.assertEqual(final["ledger_digest"], hashlib.sha256(self.path.read_bytes()).hexdigest())
+        records = usage.list_usage(self.conn, self.project.id)
+        self.assertEqual([r.total_tokens for r in records], [40, 99, 70])
+        self.assertIsNone(records[-1].model)
+        self.assertEqual(records[-1].usage_id, final["usage_id"])
+        self._write_count(80)
+        with mock.patch.object(os, "scandir", side_effect=AssertionError):
+            self.assertEqual(self._collect(), marker)
+
+    def test_two_candidates_rejected_before_read(self):
+        self._confirmed()
+        self._write_count(70)
+        (self.day / f"rollout-other-{SESSION_ID}.jsonl").touch()
+        with mock.patch.object(os, "fdopen", side_effect=AssertionError):
+            self._reason("ambiguous_session")
+
+    def test_conflicting_prompt(self):
+        self._confirmed(prompt=PARENT_ID)
+        self._reason("ambiguous_session")
+
+    def test_parent(self):
+        self._confirmed()
+        self._write_count(70, session_id=PARENT_ID)
+        self._reason("ambiguous_session")
+
+    def test_fork(self):
+        self._confirmed()
+        self._write_count(70, forked_from=PARENT_ID)
+        self._reason("ambiguous_session")
+
+    def test_unrelated_binding(self):
+        self._confirmed()
+        self._write_count(70)
+        self._bind(native_session_id=PARENT_ID)
+        self._reason("binding_conflict")
+
+    def test_shared_native_is_refused_before_read(self):
+        self._confirmed()
+        domain.register_session(self.conn, self.other_attempt.id, "codex",
+                                native_session_id=SESSION_ID, pane_id="other")
+        with mock.patch.object(os, "scandir", side_effect=AssertionError):
+            self._reason("ambiguous_session")
+
+    def test_missing_rollout(self):
+        self._confirmed()
+        self._reason("ledger_missing")
+
+    def test_unsupported_cloud_reader(self):
+        self._confirmed("claude")
+        events.append_event(
+            self.conn, "scheduler.cloud_reserved", project_id=self.project.id,
+            task_id=self.task.id, attempt_id=self.attempt.id,
+            payload_json=json.dumps({"attempt_id": self.attempt.id,
+                                     "selection": {"harness": "claude"}}))
+        with mock.patch.object(os, "scandir", side_effect=AssertionError):
+            self._reason("reader_unavailable")
+
+    def test_role_locality_and_frozen_fallback_time(self):
+        self._confirmed()
+        with storage.transaction(self.conn):
+            self.conn.execute("UPDATE members SET role='ceo' WHERE name='dev'")
+        events.append_event(
+            self.conn, "route.decided", project_id=self.project.id,
+            task_id=self.task.id, attempt_id=self.attempt.id,
+            payload_json=json.dumps({"attempt_id": self.attempt.id,
+                                     "catalog_digest": "a" * 64, "locality": "cloud",
+                                     "selection": {"harness": "codex"}}))
+        self._write_count(70)
+        lines = [json.loads(line) for line in self.path.read_text().splitlines()]
+        for line in lines:
+            del line["timestamp"]
+        self.path.write_text("\n".join(json.dumps(line) for line in lines))
+        self._collect()
+        record, = usage.list_usage(self.conn, self.project.id)
+        self.assertEqual((record.role, record.locality), ("ceo", "cloud"))
+        self.assertEqual(record.recorded_at, self.clock.now().isoformat())
+
+    def test_bad_line(self):
+        self._confirmed()
+        self.path.write_text("bad")
+        self._reason("ledger_invalid")
+
+    def test_unsupported_local_reader(self):
+        self._confirmed("claude")
+        with mock.patch.object(os, "scandir", side_effect=AssertionError):
+            final = json.loads(self._collect().payload_json)
+        self.assertEqual(final["status"], "not_applicable")
+        self.assertEqual(final["reason_code"], "reader_unavailable")
+
+    def test_credential_and_links_rejected_before_open(self):
+        self._confirmed()
+        auth = self.day / "auth.json"
+        auth.touch()
+        with mock.patch.object(os, "fdopen", side_effect=AssertionError):
+            for path in (auth, self.day / ".." / "04" / self.path.name):
+                with self.assertRaises(ValidationError):
+                    harness_usage.read_session_ledger("codex", path, sessions_root=self.root)
+            os.link(auth, self.path)
+            with self.assertRaises(ValidationError):
+                harness_usage.read_session_ledger("codex", self.path, sessions_root=self.root)
+            self.path.unlink()
+            self.path.symlink_to(auth)
+            self._reason("ledger_refused")
+
+    def test_change_during_parse(self):
+        self._confirmed()
+        self._write_count(70)
+        parse = harness_usage._parse_handle
+
+        def changing(*args, **kwargs):
+            result = parse(*args, **kwargs)
+            with self.path.open("a") as stream:
+                stream.write("\n")
+            return result
+
+        with mock.patch.object(harness_usage, "_parse_handle", side_effect=changing):
+            self._reason("ledger_changed")
 
 
 if __name__ == "__main__":

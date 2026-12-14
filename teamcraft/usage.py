@@ -884,8 +884,40 @@ def task_token_usage(conn: storage.TeamCraftConnection, project_id: str,
     """
 
     records = list_usage(conn, project_id, task_id=task_id, locality=locality)
+
     if not records:
         return escalation.TokenUsage()
+
+    # A terminal harness collection request is an accounting contributor in
+    # its own right.  Until it has sealed an exact record, its token values
+    # are unknown.  In particular, do not let an earlier worker-reported
+    # figure make the scheduler budget look complete while the authoritative
+    # harness ledger is still pending or was unavailable.
+    collection_rows = conn.execute(
+        """SELECT f.payload_json
+           FROM events AS q
+           LEFT JOIN events AS f
+             ON f.project_id=q.project_id
+            AND f.attempt_id=q.attempt_id
+            AND f.kind='usage.collection_finalized'
+          WHERE q.project_id=? AND q.task_id=?
+            AND q.kind='usage.collection_requested'""",
+        (project_id, task_id),
+    )
+    collection_unknown = False
+    for (payload_json,) in collection_rows:
+        if payload_json is None:
+            collection_unknown = True
+            break
+        try:
+            payload = json.loads(payload_json)
+        except (TypeError, json.JSONDecodeError):
+            collection_unknown = True
+            break
+        if not isinstance(payload, dict) or payload.get("status") not in ("exact", "not_applicable"):
+            collection_unknown = True
+            break
+
     def _dimension(name: str) -> int | None:
         amounts = [getattr(record, name) for record in records]
         if any(amount is None for amount in amounts):
@@ -895,6 +927,8 @@ def task_token_usage(conn: storage.TeamCraftConnection, project_id: str,
     used_input = _dimension("input_tokens")
     used_output = _dimension("output_tokens")
     cost = _dimension("cost_microunits")
+    if collection_unknown:
+        used_input = used_output = cost = None
     if cost is not None:
         currencies = {record.currency for record in records
                       if record.cost_microunits is not None}

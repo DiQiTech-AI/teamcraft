@@ -345,6 +345,17 @@ class WakeBudgetM503Tests(unittest.TestCase):
         self.assertEqual(result.created_wakes, 0)
         self.assertEqual(result.merged_events, 0)
 
+    def test_usage_collection_events_never_become_wake_candidates(self) -> None:
+        for kind in ("usage.collection_requested", "usage.collection_finalized"):
+            events.append_event(
+                self.conn, kind, project_id=self.project_id,
+                payload_json=json.dumps({"dedupe_key": f"usage:{kind}"}),
+                clock=self.clock)
+        result = wake.ingest_events(self.conn, self.project_id, self.lease,
+                                    clock=self.clock)
+        self.assertEqual(result.created_wakes, 0)
+        self.assertEqual(result.merged_events, 0)
+
     # -- urgency rules -----------------------------------------------------
 
     def test_urgent_bypass_requires_persisted_opt_in_and_budget(self) -> None:

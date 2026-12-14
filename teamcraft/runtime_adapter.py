@@ -48,7 +48,7 @@ from . import domain
 from . import fresh_start
 from . import leader
 from . import providers
-from . import storage
+from . import harness_usage, storage as _storage
 from . import verification
 from . import worktrees
 from . import delivery
@@ -57,6 +57,35 @@ from .events import append_event
 from .fresh_start import FreshStartReport
 from .storage import TeamCraftConnection
 
+
+class _RuntimeStorage:
+    """Keep teamctl's adapter.storage.transaction boundary local to runtime."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(_storage, name)
+
+    @contextlib.contextmanager
+    def transaction(self, conn: TeamCraftConnection, *, immediate: bool = True,
+                    clock: Any = None) -> Iterator[TeamCraftConnection]:
+        # teamctl bundles sync_state with lease checks and command confirmation.
+        # Capture only projects enqueued by this write, then release the lock
+        # before opening any ledger. Rollback skips the drain entirely.
+        with _storage.transaction(conn, immediate=immediate) as gated:
+            start = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+            yield gated
+            projects = conn.execute(
+                "SELECT DISTINCT project_id FROM events WHERE seq > ? "
+                "AND kind='usage.collection_requested' AND project_id IS NOT NULL",
+                (start,),
+            ).fetchall()
+        for (project_id,) in projects:
+            harness_usage.drain_terminal_usage(
+                conn, project_id, sessions_root=harness_usage.default_sessions_root(),
+                clock=clock,
+            )
+
+
+storage = _RuntimeStorage()
 RUNTIME_DIRNAME = fresh_start.RUNTIME_DIRNAME
 DATABASE_FILENAME = storage.DEFAULT_DATABASE_FILENAME
 STATE_VERSION = 1
@@ -167,7 +196,7 @@ def _tx(conn: TeamCraftConnection) -> Iterator[TeamCraftConnection]:
     if conn.in_transaction:
         yield conn
     else:
-        with storage.transaction(conn) as gated:
+        with _storage.transaction(conn) as gated:
             yield gated
 
 
@@ -425,7 +454,7 @@ def sync_state(conn: TeamCraftConnection, state: dict[str, Any],
         raise RuntimeAdapterError(
             f"a project may have only one canonical CEO; found {ceo_names!r}"
         )
-    with _tx(conn):
+    with _tx(conn) if conn.in_transaction else storage.transaction(conn, clock=clock):
         meta = conn.execute(
             "SELECT team_id, herdr_session_json FROM runtime_meta WHERE id = 1"
         ).fetchone()

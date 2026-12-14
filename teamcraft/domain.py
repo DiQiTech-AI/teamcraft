@@ -2090,7 +2090,7 @@ def ready_queue(conn: TeamCraftConnection, project_id: str | None = None) -> lis
 # ---------------------------------------------------------------------------
 
 
-def _canonical_json(value: dict) -> str:
+def _canonical_json(value: dict | str) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True,
                      separators=(",", ":"))
 
@@ -2452,6 +2452,31 @@ def transition_attempt(
         if cursor.rowcount != 1:
             current = get_attempt(conn, attempt_id)
             raise _illegal("attempt", current.status, event, reason="RACE_RETRY")
+        # Finalization is deliberately a durable request, rather than file I/O
+        # on this state-machine path.  The deterministic key makes the request
+        # idempotent across every terminal entrance (worker report, runtime
+        # abandonment, and recovery reconciliation) while preserving the
+        # terminal transition and request in one SQLite transaction.
+        if resolved in TERMINAL_ATTEMPT_STATUSES:
+            task = _fetch_task(conn, attempt.task_id)
+            request_id = "evt-ucq-" + hashlib.sha256(
+                _canonical_json(attempt.id).encode("utf-8")
+            ).hexdigest()[:40]
+            events.append_event_idempotent(
+                conn,
+                "usage.collection_requested",
+                project_id=task.project_id,
+                task_id=task.id,
+                attempt_id=attempt.id,
+                payload_json=_canonical_json({
+                    "schema_version": 1,
+                    "attempt_id": attempt.id,
+                    "status": resolved,
+                    "finished_at": now,
+                }),
+                event_id=request_id,
+                clock=clock,
+            )
     return get_attempt(conn, attempt_id)
 
 

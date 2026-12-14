@@ -55,12 +55,14 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
+import stat
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from . import domain, events, usage
+from . import domain, events, storage, usage
 from .clock import Clock, SystemClock
 from .errors import ConflictError, NotFoundError, ValidationError
 from .ids import require_entity_id
@@ -370,6 +372,11 @@ def parse_codex_rollout(path: str | os.PathLike[str], *,
     except OSError:
         return _unavailable(path_text, "ledger file does not exist or is not readable")
 
+    with handle:
+        return _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes)
+
+
+def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, strict=False):
     totals = {name: 0 for name in _USAGE_REQUIRED_FIELDS}
     total_sum: int | None = 0
     total_seen = 0
@@ -415,6 +422,9 @@ def parse_codex_rollout(path: str | os.PathLike[str], *,
             return
         kind = entry.get("type")
         payload = entry.get("payload")
+        if not isinstance(kind, str) and (strict or isinstance(kind, (list, dict))):
+            _overflow(f"line {line_no} has no valid type")
+            return
         if kind in _KNOWN_ENTRY_TYPES and not isinstance(payload, dict):
             _overflow(f"line {line_no} ({kind}) carries a malformed payload")
             return
@@ -434,13 +444,15 @@ def parse_codex_rollout(path: str | os.PathLike[str], *,
             if not session_meta_seen:
                 session_meta_seen = True
                 candidate = payload.get("id")
-                if not isinstance(candidate, str) or not candidate.strip():
+                if not strict and (not isinstance(candidate, str) or not candidate.strip()):
                     candidate = payload.get("session_id")
                 if isinstance(candidate, str) and candidate.strip():
-                    session_id = candidate.strip()
+                    session_id = candidate if strict else candidate.strip()
                 forked = payload.get("forked_from_id")
                 if isinstance(forked, str) and forked.strip():
                     forked_from_id = forked.strip()
+                elif strict and forked not in (None, ""):
+                    _overflow("invalid fork identity")
                 label = _safe_optional_name(payload.get("model_provider"))
                 if label is not None:
                     provider = label
@@ -492,39 +504,36 @@ def parse_codex_rollout(path: str | os.PathLike[str], *,
             # Cross-check reference only — never merged into the sums.
             thread_usage = dict(reference)
 
-    try:
-        while failure is None:
-            chunk = handle.read(1 << 16)
-            if not chunk:
-                break
-            consumed += len(chunk)
-            ledger_hash.update(chunk)
-            if consumed > max_bytes:
-                _overflow(f"ledger exceeds the bounded read limit of {max_bytes} bytes")
-                break
-            buffer += chunk
-            while b"\n" in buffer:
-                raw, buffer = buffer.split(b"\n", 1)
-                line_no += 1
-                if line_no > max_lines:
-                    _overflow(f"ledger exceeds the bounded line count of {max_lines}")
-                    break
-                if len(raw) > max_line_bytes:
-                    _overflow(f"line {line_no} exceeds the bounded line size of {max_line_bytes} bytes")
-                    break
-                _process(raw)
-            if len(buffer) > max_line_bytes:
-                _overflow(f"line {line_no + 1} exceeds the bounded line size of {max_line_bytes} bytes")
-        if failure is None and buffer:
+    while failure is None:
+        chunk = handle.read(1 << 16)
+        if not chunk:
+            break
+        consumed += len(chunk)
+        ledger_hash.update(chunk)
+        if consumed > max_bytes:
+            _overflow(f"ledger exceeds the bounded read limit of {max_bytes} bytes")
+            break
+        buffer += chunk
+        while b"\n" in buffer:
+            raw, buffer = buffer.split(b"\n", 1)
             line_no += 1
             if line_no > max_lines:
                 _overflow(f"ledger exceeds the bounded line count of {max_lines}")
-            elif len(buffer) > max_line_bytes:
+                break
+            if len(raw) > max_line_bytes:
                 _overflow(f"line {line_no} exceeds the bounded line size of {max_line_bytes} bytes")
-            else:
-                _process(buffer)
-    finally:
-        handle.close()
+                break
+            _process(raw)
+        if len(buffer) > max_line_bytes:
+            _overflow(f"line {line_no + 1} exceeds the bounded line size of {max_line_bytes} bytes")
+    if failure is None and buffer:
+        line_no += 1
+        if line_no > max_lines:
+            _overflow(f"ledger exceeds the bounded line count of {max_lines}")
+        elif len(buffer) > max_line_bytes:
+            _overflow(f"line {line_no} exceeds the bounded line size of {max_line_bytes} bytes")
+        else:
+            _process(buffer)
 
     if failure is not None:
         return _unavailable(path_text, failure, bytes_consumed=consumed)
@@ -606,28 +615,112 @@ def parse_codex_rollout(path: str | os.PathLike[str], *,
 # Harness-aware ledger reading (Lane B P2 parameterization)
 # ---------------------------------------------------------------------------
 
+_UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+_ROLLOUT = re.compile(r"rollout-.+-(" + _UUID + r")\.jsonl")
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def default_sessions_root() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+
+
+def _check_path(path: Path) -> None:
+    _refuse_credential_path(str(path).casefold())
+    if ".." in path.parts or "\x00" in str(path):
+        raise ValidationError("ledger_refused")
+
+
+@contextmanager
+def _directory(path: Path):
+    """Pin every component, including those leading to the sessions root."""
+    _check_path(path)
+    fd = os.open(path.anchor or ".", _DIR_FLAGS)
+    try:
+        for part in path.parts[int(bool(path.anchor)):]:
+            child = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _discover(root: Path, native: str) -> Path:
+    matches = []
+    remaining = 50_000
+
+    def visit(fd, parent, depth):
+        nonlocal remaining
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                remaining -= 1
+                if remaining < 0:
+                    raise ValidationError("ledger_refused")
+                name = entry.name
+                if depth == 3:
+                    match = _ROLLOUT.fullmatch(name)
+                    if match and match[1] == native:
+                        matches.append(parent / name)
+                        if len(matches) > 1:
+                            raise ValidationError("ambiguous_session")
+                elif re.fullmatch(r"[0-9]{4}" if depth == 0 else r"[0-9]{2}", name):
+                    child = os.open(name, _DIR_FLAGS, dir_fd=fd)
+                    try:
+                        visit(child, parent / name, depth + 1)
+                    finally:
+                        os.close(child)
+
+    with _directory(root) as fd:
+        visit(fd, root, 0)
+    if not matches:
+        raise FileNotFoundError
+    return matches[0]
+
+
+def _regular(info):
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValidationError("ledger_refused")
+    return info.st_size, info.st_mtime_ns, info.st_ino
+
+
 def read_session_ledger(harness: str, path: str | os.PathLike[str], *,
                         sessions_root: Path) -> RolloutUsage | None:
-    """Read ONE harness session ledger through its harness-appropriate reader.
-
-    ``codex`` parses with the SAME bounded, read-only parser
-    (:func:`parse_codex_rollout`) — including its hard byte/line/line-length
-    limits and the credential-path refusal.  ``opencode`` and ``claude`` have
-    no registered reader yet: they return ``None`` with ZERO file reads (the
-    path is never opened, stat'ed or otherwise touched).  An unknown harness
-    raises :class:`ValidationError`.
-
-    ``sessions_root`` is the trusted sessions tree the ledger is expected to
-    live under; it is part of the collection contract (the terminal collector
-    enforces the safe-open constraints against it) and is deliberately NOT
-    used here to guess or redirect to a different file.
-    """
-
-    harness = _require_harness(harness)
-    if harness == HARNESS_CODEX:
-        return parse_codex_rollout(path)
-    # opencode / claude: no reader registered — None without any file read.
-    return None
+    """Read a dated rollout through one pinned descriptor, or skip unsupported readers."""
+    if _require_harness(harness) != HARNESS_CODEX:
+        return None
+    path = Path(path)
+    root = Path(sessions_root)
+    _check_path(path)
+    _check_path(root)
+    if not path.is_relative_to(root):
+        raise ValidationError("ledger_refused")
+    parts = path.relative_to(root).parts
+    if (len(parts) != 4 or not _ROLLOUT.fullmatch(path.name)
+            or not re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}", "/".join(parts[:3]))):
+        raise ValidationError("ledger_refused")
+    _reject_secrets(_require_text(str(path), "ledger_path"))
+    try:
+        with _directory(path.parent) as parent:
+            _regular(os.stat(path.name, dir_fd=parent, follow_symlinks=False))
+            fd = os.open(path.name, os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK,
+                         dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            before = _regular(os.fstat(fd))
+            if before[0] > DEFAULT_MAX_ROLLOUT_BYTES:
+                return _unavailable(str(path), "ledger_invalid")
+            try:
+                result = _parse_handle(stream, str(path),
+                                       DEFAULT_MAX_ROLLOUT_BYTES, DEFAULT_MAX_ROLLOUT_LINES,
+                                       DEFAULT_MAX_LINE_BYTES, strict=True)
+            except (RecursionError, OverflowError, ValidationError, UnicodeError):
+                result = _unavailable(str(path), "ledger_invalid")
+            if before != _regular(os.fstat(stream.fileno())):
+                return _unavailable(str(path), "ledger_changed")
+            return result
+    except FileNotFoundError:
+        return _unavailable(str(path), "ledger_missing")
+    except OSError as exc:
+        raise ValidationError("ledger_refused") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -770,6 +863,265 @@ def split_strict_advisory(
     return tuple(strict), tuple(advisory)
 
 
+@dataclass(frozen=True)
+class _Identity:
+    harness: str | None
+    native: str | None = None
+    role: str = "worker"
+    locality: str | None = None
+    reason: str | None = None
+    applicable: bool = True
+    session: str | None = None
+    terminal: str | None = None
+    pane: str | None = None
+
+
+def _native(agent):
+    if isinstance(agent, dict) and isinstance(agent.get("value"), str):
+        return agent["value"] or None
+    return None
+
+
+def _identity(conn, project_id, attempt):
+    rows = conn.execute(
+        "SELECT m.name,m.kind,m.role,m.terminal_id,m.pane_id,m.agent_session_json,"
+        "m.task_id,m.session_id,s.attempt_id,s.backend,s.pane_id,s.native_session_id "
+        "FROM members m LEFT JOIN sessions s ON s.id=m.session_id WHERE m.attempt_id=?",
+        (attempt.id,)).fetchall()
+    if len(rows) != 1:
+        return _Identity(None, reason="ambiguous_session" if rows else "identity_missing")
+    (name, kind, role, terminal, pane, agent_json, task, session,
+     owner, backend, session_pane, stored) = rows[0]
+    harness = kind if kind in SUPPORTED_HARNESSES else None
+    ambiguous = _Identity(harness, reason="ambiguous_session")
+    missing = _Identity(harness, reason="identity_missing")
+    routes = conn.execute(
+        "SELECT kind,project_id,task_id,payload_json FROM events WHERE attempt_id=? "
+        "AND kind IN ('scheduler.cloud_reserved','route.decided')", (attempt.id,)).fetchall()
+    cloud = False
+    locality = None
+    frozen = None
+    for event_kind, project, route_task, raw in routes:
+        route = json.loads(raw)
+        if not isinstance(route, dict):
+            return ambiguous
+        selection = route.get("selection")
+        if (project != project_id or route_task != attempt.task_id
+                or not isinstance(selection, dict) or selection.get("harness") != kind
+                or route.get("attempt_id") != attempt.id):
+            return ambiguous
+        if frozen and frozen != selection:
+            return ambiguous
+        frozen = selection
+        cloud |= event_kind == "scheduler.cloud_reserved" or route.get("locality") == "cloud"
+        if (event_kind == "route.decided" and route.get("catalog_digest")
+                and route.get("locality") in ("cloud", "local")):
+            if locality and locality != route["locality"]:
+                return ambiguous
+            locality = route["locality"]
+    if cloud and locality == "local":
+        return ambiguous
+    if kind != HARNESS_CODEX:
+        return _Identity(harness, reason="reader_unavailable", applicable=cloud)
+    if not all((terminal, pane, session, owner, session_pane)):
+        return missing
+    if (task, owner, backend, session_pane) != (attempt.task_id, attempt.id, kind, pane):
+        return ambiguous
+    confirmed = conn.execute(
+        "SELECT c.kind,json_extract(c.payload_json,'$.member'),"
+        "json_extract(c.evidence_json,'$.task_id'),c.result_json,p.session_id,p.attempt_id "
+        "FROM commands c LEFT JOIN prompt_deliveries p ON p.command_id=c.id "
+        "WHERE c.state='confirmed' AND c.kind IN ('agent.start','agent.prompt') "
+        "AND json_extract(c.evidence_json,'$.attempt_id')=?", (attempt.id,))
+    ids = set()
+    for _, member, command_task, raw, delivery_session, delivery_attempt in confirmed:
+        result = json.loads(raw or "{}")
+        evidence = result.get("evidence") if isinstance(result, dict) else None
+        if not isinstance(evidence, dict):
+            continue
+        native = _native(evidence.get("agent_session"))
+        if not native or not re.fullmatch(_UUID, native):
+            continue
+        if ((member, command_task, evidence.get("terminal_id"), evidence.get("pane_id"))
+                != (name, task, terminal, pane)
+                or (delivery_attempt and delivery_attempt != owner)
+                or (delivery_session and delivery_session != session)):
+            return ambiguous
+        ids.add(native)
+    if not ids:
+        return missing
+    native = next(iter(ids))
+    member_native = _native(json.loads(agent_json or "null"))
+    if len(ids) != 1 or native == session or any(
+            value and value != native for value in (stored, member_native)):
+        return ambiguous
+    shared = conn.execute(
+        """SELECT 1 FROM sessions WHERE id=? OR
+             (backend=? AND native_session_id=? AND id<>?)
+           UNION ALL SELECT 1 FROM members WHERE session_id=? AND attempt_id IS NOT ?
+           UNION ALL SELECT 1 FROM members WHERE kind=? AND attempt_id IS NOT ?
+             AND json_extract(agent_session_json,'$.value')=?
+           UNION ALL SELECT 1 FROM commands WHERE state='confirmed'
+             AND kind IN ('agent.start','agent.prompt')
+             AND json_extract(evidence_json,'$.attempt_id') IS NOT ?
+             AND json_extract(result_json,'$.evidence.agent_session.value')=?
+           UNION ALL SELECT 1 FROM events WHERE kind='usage.session_binding'
+             AND attempt_id IS NOT ? AND json_extract(payload_json,'$.harness')=?
+             AND json_extract(payload_json,'$.native_session_id')=? LIMIT 1""",
+        (native, kind, native, session, session, owner, kind, owner, native,
+         owner, native, owner, kind, native)
+    ).fetchone()
+    if shared:
+        return ambiguous
+    return _Identity(kind, native, role if role in ("ceo", "verifier") else "worker",
+                     locality, session=session, terminal=terminal, pane=pane)
+
+
+def _request(conn, project_id, attempt_id):
+    attempt = domain.get_attempt(conn, attempt_id)
+    if domain.get_task(conn, attempt.task_id).project_id != project_id:
+        raise NotFoundError("attempt not found in project")
+    if attempt.status not in domain.TERMINAL_ATTEMPT_STATUSES:
+        raise ValidationError("terminal attempt required")
+    try:
+        event = events.get_event(conn, "evt-ucq-" + _digest(attempt_id)[:40])
+    except NotFoundError as exc:
+        raise ValidationError("collection request required") from exc
+    if ((event.project_id, event.task_id, event.attempt_id, event.kind)
+            != (project_id, attempt.task_id, attempt.id, "usage.collection_requested")
+            or json.loads(event.payload_json) != {
+                "schema_version": 1, "attempt_id": attempt.id, "status": attempt.status,
+                "finished_at": attempt.finished_at}):
+        raise ConflictError("inconsistent collection request")
+    return attempt
+
+
+def _final(conn, project_id, attempt, key):
+    try:
+        event = events.get_event(conn, key)
+    except NotFoundError:
+        return None
+    if ((event.project_id, event.task_id, event.attempt_id, event.kind)
+            != (project_id, attempt.task_id, attempt.id, "usage.collection_finalized")):
+        raise ConflictError("inconsistent collection marker")
+    return event
+
+
+def _observe(identity, root):
+    if identity.reason:
+        return None, identity.reason
+    try:
+        path = _discover(root, identity.native)
+        ledger = read_session_ledger(identity.harness, path, sessions_root=root)
+    except FileNotFoundError:
+        return None, "ledger_missing"
+    except (OSError, ValidationError) as exc:
+        return None, "ambiguous_session" if str(exc) == "ambiguous_session" else "ledger_refused"
+    if ledger is None:
+        return None, "reader_unavailable"
+    if not ledger.available:
+        return None, ledger.reason if ledger.reason in (
+            "ledger_missing", "ledger_changed") else "ledger_invalid"
+    if ledger.forked_from_id or ledger.session_id != identity.native:
+        return None, "ambiguous_session"
+    return ledger, None
+
+
+def _binding_conflict(conn, project, attempt, identity, ledger):
+    for scope, task, raw in conn.execute(
+            "SELECT project_id,task_id,payload_json FROM events "
+            "WHERE kind=? AND attempt_id=?", (SESSION_BINDING_EVENT, attempt.id)):
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return True
+        ref = payload.get("ledger_ref")
+        if (scope != project or task not in (None, attempt.task_id)
+                or payload.get("attempt_id") != attempt.id
+                or payload.get("native_session_id") != identity.native
+                or payload.get("harness") != identity.harness
+                or not isinstance(ref, dict) or ref.get("path") != ledger.path):
+            return True
+    return False
+
+
+def collect_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
+                           attempt_id: str, *, sessions_root: Path,
+                           clock: Clock | None = None) -> events.Event:
+    """Seal one committed terminal request. Never hold a write lock across file I/O."""
+    if conn.in_transaction:
+        raise ValidationError("collector requires a committed request")
+    attempt = _request(conn, project_id, attempt_id)
+    key = "evt-ucf-" + _digest(attempt_id)[:40]
+    prior = _final(conn, project_id, attempt, key)
+    if prior:
+        return prior
+    identity = _identity(conn, project_id, attempt)
+    ledger, reason = _observe(identity, Path(sessions_root))
+    record = None
+    if ledger:
+        try:
+            record = replace(ledger.to_record(
+                role=identity.role, task_id=attempt.task_id, attempt_id=attempt_id,
+                harness=identity.harness, recorded_at=ledger.recorded_at or attempt.finished_at),
+                locality=identity.locality)
+        except ValidationError:
+            reason = "ledger_invalid"
+    with storage.transaction(conn):
+        attempt = _request(conn, project_id, attempt_id)
+        prior = _final(conn, project_id, attempt, key)
+        if prior:
+            return prior
+        if identity != _identity(conn, project_id, attempt):
+            identity = _Identity(identity.harness, reason="ambiguous_session")
+            reason = identity.reason
+        binding = None
+        if not reason:
+            if _binding_conflict(conn, project_id, attempt, identity, ledger):
+                reason = "binding_conflict"
+            else:
+                try:
+                    binding = emit_session_binding(
+                        conn, project_id, attempt_id=attempt_id, task_id=attempt.task_id,
+                        native_session_id=identity.native, harness=identity.harness,
+                        ledger_path=ledger.path, ledger_digest=ledger.ledger_digest, clock=clock)
+                except ConflictError:
+                    reason = "binding_conflict"
+                else:
+                    usage.record_usage(conn, project_id, record)
+        status = "unavailable" if identity.applicable else "not_applicable"
+        payload = {
+            "schema_version": 1, "attempt_id": attempt_id, "harness": identity.harness,
+            "native_session_id": identity.native, "status": "exact" if binding else status,
+            "reason_code": reason or "collected",
+            "binding_event_id": binding.event_id if binding else None,
+            "ledger_digest": ledger.ledger_digest if binding else None,
+            "usage_id": record.usage_id if binding else None,
+        }
+        return events.append_event_idempotent(
+            conn, "usage.collection_finalized", project_id=project_id,
+            task_id=attempt.task_id, attempt_id=attempt_id, event_id=key,
+            payload_json=_canonical(payload), clock=clock)[0]
+
+
+def drain_terminal_usage(conn: storage.TeamCraftConnection, project_id: str, *,
+                         sessions_root: Path, limit: int = 32,
+                         clock: Clock | None = None) -> tuple[events.Event, ...]:
+    """Consume a bounded page of pending requests in durable sequence order."""
+    if conn.in_transaction:
+        raise ValidationError("drain requires committed requests")
+    _validate_bound("limit", limit)
+    domain.get_project(conn, project_id)
+    rows = conn.execute(
+        """SELECT q.attempt_id FROM events q
+           WHERE q.project_id=? AND q.kind='usage.collection_requested'
+           AND NOT EXISTS (SELECT 1 FROM events f WHERE f.project_id=q.project_id
+             AND f.attempt_id=q.attempt_id AND f.kind='usage.collection_finalized')
+           ORDER BY q.seq LIMIT ?""", (project_id, min(limit, 2**63 - 1))).fetchall()
+    return tuple(collect_terminal_usage(conn, project_id, row[0],
+                                       sessions_root=sessions_root, clock=clock)
+                 for row in rows)
+
+
 __all__ = [
     "DEFAULT_MAX_LINE_BYTES",
     "DEFAULT_MAX_ROLLOUT_BYTES",
@@ -781,6 +1133,9 @@ __all__ = [
     "SESSION_BINDING_EVENT",
     "SUPPORTED_HARNESSES",
     "RolloutUsage",
+    "collect_terminal_usage",
+    "drain_terminal_usage",
+    "default_sessions_root",
     "emit_session_binding",
     "parse_codex_rollout",
     "read_session_ledger",

@@ -67,6 +67,12 @@ _PRIORITY_BY_KIND = {
 _IGNORED_EVENT_PREFIXES = (
     "wake.", "command.", "leader.", "ceo.initialization.", "scheduler.", "project.", "member."
 )
+# These events coordinate terminal usage collection.  They are bookkeeping
+# records, not work requiring the CEO's attention.
+_IGNORED_EVENT_KINDS = frozenset({
+    "usage.collection_requested",
+    "usage.collection_finalized",
+})
 
 _WAKE_COLUMNS = (
     "id, project_id, target_ceo_name, target_session_id, dedupe_key, window_start, "
@@ -660,7 +666,9 @@ def _event_digest(previous_digest: str | None, event: events.Event) -> str:
 
 
 def _candidate(event: events.Event, window_seconds: int) -> tuple[str, int, str] | None:
-    if event.project_id is None or event.kind.startswith(_IGNORED_EVENT_PREFIXES):
+    if (event.project_id is None
+            or event.kind.startswith(_IGNORED_EVENT_PREFIXES)
+            or event.kind in _IGNORED_EVENT_KINDS):
         return None
     payload = json.loads(event.payload_json)
     priority = _event_priority(event, payload)

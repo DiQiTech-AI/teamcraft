@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from . import briefs, domain, providers, storage, usage
+from . import briefs, domain, harness_usage, providers, storage, usage
 from .clock import Clock, SystemClock
 from .errors import ConflictError, ValidationError
 from .events import append_event
@@ -95,7 +95,7 @@ def parse_worker_report(value: str | dict[str, Any]) -> dict[str, Any]:
 def record_worker_report(conn: storage.TeamCraftConnection, report: str | dict[str, Any], *, clock: Clock | None = None) -> ValidatedProgress:
     """Atomically validate and append an evidence report; exact replay is idempotent.
 
-    This function never transitions an Attempt or Task.  A stale brief/task
+    A final report finishes the Attempt and leaves Task approval separate.  A stale brief/task
     binding is rejected before insertion, preserving verification/approval for
     M2-06.
     """
@@ -157,6 +157,11 @@ def record_worker_report(conn: storage.TeamCraftConnection, report: str | dict[s
             # unavailable row: missing must be visible, never zero.  An exact
             # replay returns before this point, so replays add no row.
             _project_final_usage(conn, attempt.task_id, attempt.id, value, recorded)
+    if value["report_kind"] == "final" and not conn.in_transaction:
+        harness_usage.drain_terminal_usage(
+            conn, task.project_id, sessions_root=harness_usage.default_sessions_root(),
+            clock=clock,
+        )
     return ValidatedProgress(attempt.task_id, attempt.id, brief.task_version, brief.brief_digest, value["milestone_id"], value["report_digest"], value.get("artifact_digest"), recorded)
 
 
