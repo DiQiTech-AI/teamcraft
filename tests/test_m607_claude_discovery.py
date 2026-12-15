@@ -24,8 +24,8 @@ from teamcraft.ceo_protocol import ProtocolError, discover_protocol, verify_prot
 REPO = Path(__file__).resolve().parents[1]
 CANONICAL_SKILL = REPO / ".agents/skills/teamcraft-ceo"
 ARTIFACTS = CANONICAL_SKILL / "references"
-PINNED_VERSION = "1.1.0"
-PINNED_SHA256 = "256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451"
+PINNED_VERSION = "1.0.0"
+PINNED_SHA256 = "c5c358bf5e1654bc902579972acda4b29984ffde171a547559d289b20ef0a742"
 
 
 def install_skill(root: Path, tree: str) -> Path:
@@ -36,11 +36,11 @@ def install_skill(root: Path, tree: str) -> Path:
     return skill
 
 
-def upgrade(refs: Path, version: str = "1.2.0") -> bytes:
+def upgrade(refs: Path, version: str = "1.1.0") -> bytes:
     """Rewrite the protocol bytes + manifest to a self-consistent new version."""
 
     changed = (refs / "CEO_PROTOCOL.md").read_bytes().replace(
-        b"protocol_version: 1.1.0",
+        b"protocol_version: 1.0.0",
         f"protocol_version: {version}".encode("ascii"),
         1,
     )
@@ -92,7 +92,7 @@ class ClaudeDiscoveryTests(unittest.TestCase):
         canonical = verify_protocol(ARTIFACTS)
         self.assertEqual(discover_protocol(self.root, "codex"), canonical)
         self.assertEqual(discover_protocol(self.root, "opencode"), canonical)
-        self.assertEqual(discover_protocol(self.root, "claude").version, "1.2.0")
+        self.assertEqual(discover_protocol(self.root, "claude").version, "1.1.0")
 
     def test_unknown_harness_is_rejected(self):
         install_skill(self.root, ".claude")
@@ -116,7 +116,7 @@ class ClaudeDiscoveryTests(unittest.TestCase):
         snapshot = discover_protocol(self.root, "claude")
 
         with self.assertRaisesRegex(ProtocolError, "pinned protocol version"):
-            discover_protocol(self.root, "claude", expected_version="1.2.0")
+            discover_protocol(self.root, "claude", expected_version="1.1.0")
         with self.assertRaisesRegex(ProtocolError, "pinned protocol bytes"):
             discover_protocol(self.root, "claude", expected_sha256="0" * 64)
         self.assertEqual(

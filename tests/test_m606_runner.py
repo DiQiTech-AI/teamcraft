@@ -1781,7 +1781,7 @@ class CeoBootstrapTests(unittest.TestCase):
         self.assertEqual(
             q(run.conn, "SELECT protocol_version, protocol_hash FROM attempts"
                         " WHERE id=?", ceos[0][5])[0],
-            ("1.1.0", m606.CANONICAL_PROTOCOL_SHA256),
+            ("1.0.0", m606.CANONICAL_PROTOCOL_SHA256),
             "the CEO attempt carries the immutable protocol pin")
 
         row = ceo_row(run.conn)

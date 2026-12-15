@@ -1191,11 +1191,11 @@ class CEOInitializationM208Tests(unittest.TestCase):
         self.set_ceo_harness("claude")
         refs = self.root / ".claude/skills/teamcraft-ceo/references"
         changed = (refs / "CEO_PROTOCOL.md").read_bytes().replace(
-            b"protocol_version: 1.1.0", b"protocol_version: 1.2.0", 1,
+            b"protocol_version: 1.0.0", b"protocol_version: 1.1.0", 1,
         )
         (refs / "CEO_PROTOCOL.md").write_bytes(changed)
         (refs / "protocol.manifest.json").write_text(json.dumps({
-            "protocol_version": "1.2.0",
+            "protocol_version": "1.1.0",
             "sha256": hashlib.sha256(changed).hexdigest(),
         }))
         with self.assertRaisesRegex(init.CEOInitializationGateClosed,

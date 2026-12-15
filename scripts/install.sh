@@ -22,7 +22,7 @@ import tempfile
 IGNORE_RULES = ("/.teamcraft/", "/opencode.json",
                 "/.agents/skills/teamcraft/scripts/core/")
 
-CLAUDE_PROTOCOL_VERSION = "1.1.0"
+CLAUDE_PROTOCOL_VERSION = "1.0.0"
 CLAUDE_MARKER = b"<!-- teamcraft-managed: claude-instructions v1 -->"
 CLAUDE_INSTRUCTIONS = (
     CLAUDE_MARKER + b"\n"
@@ -109,7 +109,7 @@ def source_manifest(source_root: Path) -> list[tuple[Path, Path]]:
 
     # M6-07: Claude Code reads skills from .claude/skills. Install managed
     # byte-identical copies of the canonical .agents skill trees so both
-    # harnesses load the same protocol (1.1.0). Copies are used instead of
+    # harnesses load the same protocol (1.0.0). Copies are used instead of
     # symlinks so the installed project stays portable and cannot escape the
     # target through a link. No Claude binary is installed or probed.
     agents_skill_sources = list(sources)

@@ -676,8 +676,7 @@ def _cloud_actor(conn, project_id, session_id, version):
     if type(version) is not int or version < 0:
         raise ValidationError("invalid task version")
     record = ceo_initialization.require_initialized(conn, project_id)
-    if (not session_id or record.teamcraft_session_id != session_id
-            or record.protocol_version != "1.1.0"):
+    if not session_id or record.teamcraft_session_id != session_id:
         raise ValidationError("cloud decision requires current initialized CEO")
     return f"ceo:{session_id}"
 

@@ -82,9 +82,9 @@ from teamcraft.errors import (
 PROTECTED_ROOT = Path(__file__).resolve().parents[1]
 
 #: Canonical protocol identity (doc/M6_06_LOCAL_E2E_PREFLIGHT.md §1.2).
-CANONICAL_PROTOCOL_VERSION = "1.1.0"
+CANONICAL_PROTOCOL_VERSION = "1.0.0"
 CANONICAL_PROTOCOL_SHA256 = (
-    "256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451")
+    "c5c358bf5e1654bc902579972acda4b29984ffde171a547559d289b20ef0a742")
 
 #: Read-mostly marker the scripted worker must leave in its owned path.
 FEATURE_MARKER = "M606-OWNED"

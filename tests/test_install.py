@@ -13,7 +13,7 @@ import unittest
 REPOSITORY = Path(__file__).resolve().parents[1]
 INSTALLER = REPOSITORY / "scripts" / "install.sh"
 CLAUDE_MARKER = "<!-- teamcraft-managed: claude-instructions v1 -->"
-PROTOCOL_SHA256 = "256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451"
+PROTOCOL_SHA256 = "c5c358bf5e1654bc902579972acda4b29984ffde171a547559d289b20ef0a742"
 
 
 class InstallScriptTests(unittest.TestCase):
@@ -103,7 +103,7 @@ class InstallScriptTests(unittest.TestCase):
                 (agents_core / "ceo_protocol.py").read_bytes(),
             )
 
-            # Protocol 1.1.0 / 256baa3f…6451 must travel byte-identically.
+            # Protocol 1.0.0 / c5c358bf…a742 must travel byte-identically.
             protocol = (
                 target
                 / ".claude/skills/teamcraft-ceo/references/CEO_PROTOCOL.md"
@@ -113,7 +113,7 @@ class InstallScriptTests(unittest.TestCase):
                     ".claude/skills/teamcraft-ceo/references/protocol.manifest.json"
                 ).read_text()
             )
-            self.assertEqual(manifest["protocol_version"], "1.1.0")
+            self.assertEqual(manifest["protocol_version"], "1.0.0")
             self.assertEqual(manifest["sha256"], PROTOCOL_SHA256)
             self.assertEqual(
                 hashlib.sha256(protocol.read_bytes()).hexdigest(), PROTOCOL_SHA256
@@ -399,7 +399,7 @@ class InstallScriptTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(protocol.returncode, 0, protocol.stderr)
-            self.assertIn('"protocol_version": "1.1.0"', protocol.stdout)
+            self.assertIn('"protocol_version": "1.0.0"', protocol.stdout)
 
     def test_dry_run_does_not_create_target(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
