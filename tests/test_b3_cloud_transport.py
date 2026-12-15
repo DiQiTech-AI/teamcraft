@@ -371,11 +371,27 @@ class CloudReservationTests(unittest.TestCase):
         self.assertEqual(domain.get_task(self.conn, self.task.id), self.task)
 
 
+class PollClock:
+    elapsed = 0.0
+
+    def monotonic(self):
+        return self.elapsed
+
+    def sleep(self, seconds):
+        self.elapsed += seconds
+
+    def time(self):
+        return 1770000000 + self.elapsed
+
+
 class FakeHerdr:
     def __init__(self):
         self.effects = []
         self.agents = {}
         self.after = {}
+        self.requests = []
+        self.agent_responses = {}
+        self.pane_responses = {}
 
     def list_agents(self):
         return list(self.agents.values())
@@ -412,11 +428,34 @@ class FakeHerdr:
     def get_agent(self, name):
         return self.agents[name]
 
+    def request(self, argv, *, timeout=15):
+        """Small programmable read surface used by native-report polling."""
+        key = tuple(argv)
+        self.requests.append((key, timeout))
+        if len(argv) == 3 and argv[:2] == ["agent", "get"]:
+            queued = self.agent_responses.get(argv[2])
+            value = queued.pop(0) if queued else self.agents[argv[2]]
+            return {"result": {"agent": value}}
+        if len(argv) == 3 and argv[:2] == ["pane", "get"]:
+            queued = self.pane_responses.get(argv[2])
+            value = queued.pop(0) if queued else self.current_pane(argv[2])
+            return {"result": {"pane": value}}
+        raise AssertionError(f"unexpected request: {argv}")
+
+    @staticmethod
+    def agent(payload):
+        return payload["result"]["agent"]
+
+    @staticmethod
+    def pane(payload):
+        return payload["result"]["pane"]
+
     def get_pane(self, pane):
         return self.current_pane(pane)
 
     def prompt_agent(self, name, prompt, *, wait, timeout_ms):
         self.prompt = prompt
+        self.wait = wait
         self.record("prompt")
 
 
@@ -452,6 +491,9 @@ class ScheduledCloudLaunchTests(unittest.TestCase):
             {"inference_request": "supported", "event_stream": "unknown", "prompt_ack": "unknown"},
             "healthy", "ledger_attested", "harness_ledger/codex/" + "a" * 64, *times))
         self.herdr = FakeHerdr()
+        timer = mock.patch.object(TEAMCTL, "time", PollClock())
+        timer.start()
+        self.addCleanup(timer.stop)
         ceo = SimpleNamespace(state="initialized", teamcraft_session_id="ceo-cloud")
         for obj, method, value in (
                 (scheduler.ceo_initialization, "require_initialized", ceo),

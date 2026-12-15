@@ -633,6 +633,154 @@ class TeamctlOpenCodeLaunchTests(unittest.TestCase):
         sleep.assert_not_called()
 
 
+class WorkerNativeCliTests(unittest.TestCase):
+    """Worker-native polling reads the exact requested Herdr targets."""
+
+    def test_worker_native_poll_uses_agent_and_pane_get_with_remaining_timeout(self):
+        member = {"name": "dev", "kind": "codex", "pane_id": "p1",
+                  "terminal_id": "t1", "session_id": "team-session"}
+        store = mock.Mock()
+        store.read_unlocked.return_value = {"herdr_session": {"socket": "s1"}}
+        adapter = mock.Mock()
+        agent = {"name": "dev", "agent": "codex", "pane_id": "p1",
+                 "terminal_id": "t1", "agent_session": {
+                     "kind": "native", "value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                     "source": "herdr:codex"}}
+        pane = {"pane_id": "p1", "terminal_id": "t1"}
+        adapter.request.side_effect = [
+            {"result": {"agent": agent}}, {"result": {"pane": pane}}]
+        adapter.agent.side_effect = lambda payload: payload["result"]["agent"]
+        adapter.pane.side_effect = lambda payload: payload["result"]["pane"]
+        with mock.patch.object(TEAMCTL, "_herdr_adapter", return_value=adapter), \
+                mock.patch.object(TEAMCTL, "current_session_identity", return_value={"socket": "s1"}), \
+                mock.patch.object(TEAMCTL, "_worker_session", side_effect=[agent["agent_session"], None]), \
+                mock.patch.object(TEAMCTL.time, "monotonic", side_effect=[0.0, 0.0, 0.0, 0.0]):
+            outcome, clean = TEAMCTL._poll_worker(store, member, 1.0)
+        self.assertEqual(outcome, "verified")
+        self.assertEqual(clean["agent_session"]["value"], agent["agent_session"]["value"])
+        self.assertEqual(adapter.request.call_args_list[0].args[0], ["agent", "get", "dev"])
+        self.assertEqual(adapter.request.call_args_list[1].args[0], ["pane", "get", "p1"])
+
+
+    def _launch(self, *, wait=False, after=None, start=None, before=None, expected=0):
+        from test_b3_cloud_transport import FakeHerdr, PollClock
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = str(Path(folder.name).resolve())
+        fresh_start.initialize_project_root(self.root)
+        self.fake = fake = FakeHerdr()
+        self.timer = PollClock()
+        def started():
+            fake.agents["dev"].update(agent_session=start)
+            if before:
+                before(fake)
+        fake.after["start"] = started
+        if after:
+            fake.after["prompt"] = lambda: after(fake, fake.agents["dev"])
+        for patch in (
+                mock.patch.object(TEAMCTL, "_herdr_adapter", return_value=fake),
+                mock.patch.object(TEAMCTL, "time", self.timer),
+                mock.patch.object(TEAMCTL, "require_herdr"),
+                mock.patch.object(TEAMCTL, "set_member_pane_label"),
+                mock.patch.object(TEAMCTL, "preflight_kind"),
+                mock.patch.object(TEAMCTL.StateStore, "require_ceo_initialized"),
+                mock.patch.object(TEAMCTL, "current_session_identity", return_value={"socket_path": "/fake"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        args = ["launch", "--role", "developer", "--kind", "codex", "--name", "dev",
+                "--read-only", "--task", "look", "--cwd", self.root]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(TEAMCTL.main(args + (["--wait"] if wait else [])), expected, err.getvalue())
+        self.assertNotIn("DO_NOT_LOG", err.getvalue())
+        self.conn = storage.connect(Path(self.root) / ".teamcraft/teamcraft.db")
+        self.addCleanup(self.conn.close)
+        return runtime_adapter.team_view(self.conn)["members"]["dev"]
+
+    def _delayed(self, wait):
+        value = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+        def delayed(fake, agent):
+            missing = dict(agent)
+            missing.pop("agent_session")
+            fake.agent_responses["dev"] = [missing, dict(agent)]
+            agent.update(agent_session={"agent": "codex", "kind": "id", "value": value, "source": "herdr:codex"})
+
+        member = self._launch(wait=wait, after=delayed)
+        self.assertEqual(member["agent_session"]["value"], value)
+        self.assertEqual(member["agent_session"], self.fake.agents["dev"]["agent_session"])
+        self.assertEqual(self.fake.wait, wait)
+        self.assertEqual(self.timer.elapsed, 0.5)
+        self.assertTrue(all(0 < timeout <= 15 for _, timeout in self.fake.requests))
+        for action in ("send", "inspect"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(TEAMCTL.main(["resume", "dev", "--prompt-action", action,
+                                               "--cwd", self.root]), 0)
+        self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.conn.execute(
+            "SELECT json_extract(result_json,'$.evidence.agent_session') FROM commands "
+            "WHERE kind IN ('agent.start','agent.prompt') AND state='confirmed'").fetchall(),
+            [(None,), (None,)])
+        self.assertEqual(self.conn.execute(
+            "SELECT json_extract(payload_json,'$.native_session_id') FROM events "
+            "WHERE kind='member.native_verified'").fetchall(), [(value,)])
+
+    def test_wait_delayed_native_and_repeated_resume(self):
+        self._delayed(True)
+
+    def test_nonwait_delayed_native_and_repeated_resume(self):
+        self._delayed(False)
+
+    def test_null_timeout_keeps_prior_native_and_submitted(self):
+        prior = {"value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
+        member = self._launch(start=prior, after=lambda fake, agent: agent.update(agent_session=None))
+        self.assertEqual(self.timer.elapsed, 15)
+        self.assertEqual(member["agent_session"], prior)
+        self.assertEqual(member["phase"], "prompt_submitted")
+        self.assertEqual(self.conn.execute("SELECT state FROM prompt_deliveries").fetchone(), ("submitted",))
+        self.assertFalse(self.conn.execute("SELECT 1 FROM events WHERE kind='member.native_verified'").fetchone())
+
+    def test_start_name_replacement_cannot_change_coordinates(self):
+        member = self._launch(before=lambda fake: fake.agents["dev"].update(
+            name="DO_NOT_LOG", terminal_id="replacement"), expected=1)
+        self.assertEqual(self.fake.effects, ["split", "start"])
+        self.assertEqual(member["terminal_id"], "t1")
+        self.assertEqual(member["phase"], "start_ambiguous")
+
+    def test_pre_submit_pane_drift_blocks_transport(self):
+        def before(fake):
+            fake.pane_responses["p1"] = [{"pane_id": "p1", "terminal_id": "t2"}]
+
+        self._launch(before=before, expected=1)
+        self.assertEqual(self.fake.effects, ["split", "start"])
+        self.assertNotIn(("submitted",), self.conn.execute("SELECT state FROM prompt_deliveries"))
+
+    def test_stale_core_blocks_before_any_worker_effect(self):
+        with mock.patch.object(runtime_adapter, "record_worker_native", None):
+            with self.assertRaisesRegex(TEAMCTL.TeamctlError, "updated TeamCraft Core"):
+                TEAMCTL.split_for_member({"role": "developer", "kind": "codex"}, mock.Mock(), {})
+
+    def test_post_submit_lease_failure_never_converts_to_unknown(self):
+        with mock.patch.object(runtime_adapter, "record_worker_native",
+                               side_effect=runtime_adapter.RuntimeAdapterError("DO_NOT_LOG")):
+            self._launch(expected=1)
+        self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.conn.execute(
+            "SELECT c.state,d.state FROM commands c JOIN prompt_deliveries d ON d.command_id=c.id"
+        ).fetchone(), ("confirmed", "submitted"))
+
+    def test_post_submit_drift_is_a_veto(self):
+        prior = {"value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
+        for change in (dict(terminal_id="t2"), dict(pane_id="p2"),
+                       dict(agent_session=dict(prior, source="DO_NOT_LOG")),
+                       dict(agent_session={"value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef"})):
+            with self.subTest(change=change):
+                member = self._launch(start=prior, after=lambda fake, agent: agent.update(change))
+                self.assertEqual(member["agent_session"], prior)
+                self.assertEqual(member["terminal_id"], "t1")
+                self.assertEqual(self.conn.execute(
+                    "SELECT count(*) FROM events WHERE kind='member.native_conflict'").fetchone(), (1,))
+
+
 class TeamctlParserTests(unittest.TestCase):
     """--help must never crash: parser construction is core-version-tolerant.
 

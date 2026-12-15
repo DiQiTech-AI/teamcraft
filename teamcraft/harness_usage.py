@@ -58,11 +58,11 @@ import re
 import stat
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from . import domain, events, storage, usage
+from . import briefs, domain, events, storage, usage
 from .clock import Clock, SystemClock
 from .errors import ConflictError, NotFoundError, ValidationError
 from .ids import require_entity_id
@@ -912,25 +912,218 @@ class _Identity:
     pane: str | None = None
 
 
+class CollectionPending(ConflictError):
+    """The durable worker-native observation window remains open."""
+
+
+class _RetryCollection(Exception):
+    """Discard an observation whose native identity changed under it."""
+
+
 def _native(agent):
     if isinstance(agent, dict) and isinstance(agent.get("value"), str):
         return agent["value"] or None
     return None
 
 
-def _identity(conn, project_id, attempt):
+_NATIVE_PREFIX = {
+    "member.native_window": "evt-wnw-",
+    "member.native_verified": "evt-wnr-",
+    "member.native_conflict": "evt-wnc-",
+}
+
+
+def _worker_session_fields(obj):
+    """Keep only Herdr's comparable native reference, never response metadata."""
+    if (not isinstance(obj, dict) or obj.get("agent", "codex") != "codex"
+            or obj.get("kind", "id") not in ("id", "native")
+            or obj.get("source", "herdr:codex") != "herdr:codex"):
+        raise ValueError("invalid native origin")
+    return {key: obj[key] for key in ("agent", "kind", "value", "source") if key in obj}
+
+
+def _native_key(kind, payload):
+    return _NATIVE_PREFIX[kind] + _digest([payload["attempt_id"], payload["command_id"]])[:40]
+
+
+@dataclass(frozen=True)
+class _WorkerBinding:
+    payload: dict[str, Any]
+    expires: datetime
+    submitted: bool
+    reconciled: bool
+    member_json: str | None
+    known: tuple[str | None, ...]
+
+
+def _worker_binding(conn, project_id, attempt):
+    """Reconstruct the binding from durable facts, including during transport."""
     rows = conn.execute(
-        "SELECT m.name,m.kind,m.role,m.terminal_id,m.pane_id,m.agent_session_json,"
-        "m.task_id,m.session_id,s.attempt_id,s.backend,s.pane_id,s.native_session_id "
-        "FROM members m LEFT JOIN sessions s ON s.id=m.session_id WHERE m.attempt_id=?",
-        (attempt.id,)).fetchall()
-    if len(rows) != 1:
-        return _Identity(None, reason="ambiguous_session" if rows else "identity_missing")
-    (name, kind, role, terminal, pane, agent_json, task, session,
-     owner, backend, session_pane, stored) = rows[0]
-    harness = kind if kind in SUPPORTED_HARNESSES else None
-    ambiguous = _Identity(harness, reason="ambiguous_session")
-    missing = _Identity(harness, reason="identity_missing")
+        """SELECT m.name,m.session_id,m.pane_id,m.terminal_id,m.agent_session_json,
+                  s.native_session_id,r.team_id,m.agent_args_json,m.role
+           FROM members m JOIN sessions s ON s.id=m.session_id
+           JOIN runtime_meta r ON r.id=1 JOIN tasks t ON t.id=m.task_id
+           WHERE m.attempt_id=? AND m.task_id=? AND t.project_id=?
+             AND m.role!='ceo' AND m.kind='codex' AND s.backend=m.kind
+             AND s.attempt_id=m.attempt_id AND s.pane_id=m.pane_id""",
+        (attempt.id, attempt.task_id, project_id)).fetchall()
+    if len(rows) != 1 or _route_identity(conn, project_id, attempt, "codex") is None:
+        raise ValueError("worker binding mismatch")
+    name, session, pane, terminal, raw, stored, team, args, role = rows[0]
+    if not all((name, session, pane, terminal, team)):
+        raise ValueError("incomplete worker binding")
+    selection = None
+    for event_kind, pid, tid, data in conn.execute(
+            """SELECT kind,project_id,task_id,payload_json FROM events WHERE attempt_id=?
+               AND kind IN ('scheduler.cloud_reserved','route.decided',
+                            'attempt.capability_snapshot','escalation.cloud_decision')""",
+            (attempt.id,)):
+        route = json.loads(data)
+        target = route["selection"]
+        if ((pid, tid, route["attempt_id"]) != (project_id, attempt.task_id, attempt.id)
+                or target["harness"] != "codex" or (selection and target != selection)):
+            raise ValueError("worker route mismatch")
+        if event_kind == "route.decided" and (
+                route["decision"]["selection"] != target
+                or _digest(route["decision"]) != route["decision_digest"]):
+            raise ValueError("worker decision mismatch")
+        selection = target
+
+    brief = briefs.get_attempt_brief(conn, attempt.id)
+    content = json.loads(brief.content)
+    if (brief.task_id != attempt.task_id or content["session_id"] != session
+            or content["attempt_id"] != attempt.id or content["role"] != role
+            or content["task"]["id"] != attempt.task_id
+            or content["task"]["version"] != brief.task_version):
+        raise ValueError("worker brief mismatch")
+    if brief.brief_digest != briefs.brief_digest(
+            brief.content, task_id=brief.task_id, attempt_id=attempt.id,
+            task_version=brief.task_version, brief_version=brief.brief_version,
+            deadline_at=brief.deadline_at, no_progress_timeout_seconds=brief.no_progress_timeout_seconds,
+            poll_interval_seconds=brief.poll_interval_seconds):
+        raise ValueError("worker brief digest mismatch")
+
+    def latest(kind):
+        row = conn.execute(
+            """SELECT id,idempotency_key,payload_json,evidence_json,result_json,state,requested_at
+               FROM commands WHERE kind=? AND json_extract(payload_json,'$.member')=?
+               ORDER BY requested_at DESC,id DESC LIMIT 1""", (kind, name)).fetchone()
+        if not row:
+            raise ValueError("worker command missing")
+        cid, key, payload, evidence, result, state, requested = row
+        evidence = json.loads(evidence)
+        if (not key.startswith(f"{team}:{name}:{kind}:")
+                or evidence["attempt_id"] != attempt.id or evidence["task_id"] != attempt.task_id
+                or evidence["attempt_no"] != attempt.attempt_no):
+            raise ValueError("worker command mismatch")
+        return cid, json.loads(payload), evidence, json.loads(result or "{}"), state, requested
+
+    start, _, _, started, state, _ = latest("agent.start")
+    if state != "confirmed":
+        raise ValueError("unconfirmed worker start")
+    cid, prompt, evidence, result, state, requested = latest("agent.prompt")
+    delivery = conn.execute(
+        """SELECT attempt_id,session_id,task_version,brief_version,brief_digest,evidence_version,state
+           FROM prompt_deliveries WHERE command_id=?""", (cid,)).fetchone()
+    version = brief.task_version
+    if (not delivery or tuple(delivery[:6]) != (attempt.id, session, version,
+            brief.brief_version, brief.brief_digest, version)
+            or prompt["attempt_id"] != attempt.id or prompt["task_version"] != version
+            or prompt["brief_version"] != brief.brief_version or prompt["evidence_version"] != version
+            or prompt["brief_digest"] != brief.brief_digest or evidence["digest"] != brief.brief_digest
+            or evidence["task_version"] != version):
+        raise ValueError("worker delivery mismatch")
+
+    submitted = state == "confirmed"
+    if "brief_content" in prompt:
+        rendered = hashlib.sha256(prompt["brief_content"].encode("utf-8")).hexdigest()
+        if rendered != prompt["rendered_prompt_sha256"] or rendered != prompt["prompt_sha256"]:
+            raise ValueError("worker prompt digest mismatch")
+    reconciled = result.get("reconciled") is True
+    facts = [started["evidence"]]
+    if submitted:
+        proof = result["evidence"]
+        if delivery[6] not in ("submitted", "acknowledged"):
+            raise ValueError("worker delivery unproven")
+        if reconciled:
+            if result.get("transport") != "submitted" or proof.get("durable_delivery_state") != "submitted":
+                raise ValueError("worker reconciliation unproven")
+        else:
+            if (proof.get("transport") != "submitted"
+                    or proof.get("prompt_sha256") != prompt.get("prompt_sha256")):
+                raise ValueError("worker submission unproven")
+            facts.append(proof)
+    if any(f.get("pane_id") != pane or f.get("terminal_id") != terminal for f in facts):
+        raise ValueError("worker coordinates changed")
+    known = [stored]
+    for obj in [json.loads(raw or "null"), *(f.get("agent_session") for f in facts)]:
+        known.append(_native(_worker_session_fields(obj)) if obj is not None else None)
+    if any(arg in ("resume", "fork") for arg in json.loads(args)):
+        raise ValueError("shared worker ledger")
+    transport = max(15, prompt["timeout_ms"] / 1000 + 5) if prompt.get("wait") else 15
+    expires = datetime.fromisoformat(requested) + timedelta(seconds=transport + 25)
+    payload = dict(schema_version=1, attempt_id=attempt.id, session_id=session, command_id=cid,
+                   start_command_id=start, member=name, harness="codex", pane_id=pane, terminal_id=terminal)
+    return _WorkerBinding(payload, expires, submitted, reconciled, raw, tuple(known))
+
+
+def _worker_value_matches(conn, binding, native):
+    p = binding.payload
+    return (isinstance(native, str) and re.fullmatch(_UUID, native)
+            and native not in (p["pane_id"], p["terminal_id"], p["session_id"])
+            and all(not item or item == native for item in binding.known)
+            and not _shared_native(conn, "codex", native, p["session_id"], p["attempt_id"]))
+
+
+def _worker_native_evidence(conn: storage.TeamCraftConnection, project_id: str,
+                            attempt: domain.Attempt) -> tuple[str, str | None]:
+    """Return current durable worker evidence without trusting a member snapshot."""
+    return _worker_evidence_at(conn, project_id, attempt, clock=None)
+
+
+def _worker_evidence_at(conn, project_id, attempt, *, clock, binding=None):
+    rows = conn.execute(
+        """SELECT kind,event_id,project_id,task_id,attempt_id,payload_json FROM events
+           WHERE kind IN ('member.native_window','member.native_verified','member.native_conflict')
+             AND (attempt_id=? OR json_extract(payload_json,'$.attempt_id')=?)
+           ORDER BY seq""", (attempt.id, attempt.id)).fetchall()
+    if not rows:
+        return "absent", None
+    conflict = ("conflict", None)
+    try:
+        binding = binding or _worker_binding(conn, project_id, attempt)
+        base = binding.payload
+        window = False
+        native = None
+        for kind, key, project, task, owner, raw in rows:
+            if ((project, task, owner) != (project_id, attempt.task_id, attempt.id)
+                    or key != _native_key(kind, base) or kind == "member.native_conflict"):
+                return conflict
+            payload = json.loads(raw)
+            if kind == "member.native_window":
+                if native or _canonical(payload) != _canonical(dict(base, expires_at=_iso(binding.expires))):
+                    return conflict
+                window = True
+            else:
+                native = payload["native_session_id"]
+                source = payload["source"]
+                member = json.loads(binding.member_json or "null")
+                if (not binding.submitted or source not in (None, "herdr:codex")
+                        or _canonical(payload) != _canonical(dict(base, native_session_id=native, source=source))
+                        or _native(member) != native or member.get("source") != source
+                        or not _worker_value_matches(conn, binding, native)):
+                    return conflict
+        if binding.reconciled and not window:
+            return conflict
+        if native:
+            return "verified", native
+        return ("pending" if _now(clock) < binding.expires else "missing"), None
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, NotFoundError):
+        return conflict
+
+
+def _route_identity(conn, project_id, attempt, kind):
+    """Return the frozen route's cloud/locality facts, or None if malformed."""
     routes = conn.execute(
         "SELECT kind,project_id,task_id,payload_json FROM events WHERE attempt_id=? "
         "AND kind IN ('scheduler.cloud_reserved','route.decided')", (attempt.id,)).fetchall()
@@ -938,25 +1131,74 @@ def _identity(conn, project_id, attempt):
     locality = None
     frozen = None
     for event_kind, project, route_task, raw in routes:
-        route = json.loads(raw)
+        try:
+            route = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return None
         if not isinstance(route, dict):
-            return ambiguous
+            return None
         selection = route.get("selection")
         if (project != project_id or route_task != attempt.task_id
                 or not isinstance(selection, dict) or selection.get("harness") != kind
                 or route.get("attempt_id") != attempt.id):
-            return ambiguous
+            return None
         if frozen and frozen != selection:
-            return ambiguous
+            return None
         frozen = selection
         cloud |= event_kind == "scheduler.cloud_reserved" or route.get("locality") == "cloud"
         if (event_kind == "route.decided" and route.get("catalog_digest")
                 and route.get("locality") in ("cloud", "local")):
             if locality and locality != route["locality"]:
-                return ambiguous
+                return None
             locality = route["locality"]
     if cloud and locality == "local":
+        return None
+    return cloud, locality
+
+
+def _shared_native(conn, kind, native, session, owner):
+    """Return a row when this native id is used outside its one Attempt."""
+    return conn.execute(
+        """SELECT 1 FROM sessions WHERE id=? OR
+             (backend=? AND native_session_id=? AND id<>?)
+           UNION ALL SELECT 1 FROM members WHERE session_id=? AND attempt_id IS NOT ?
+           UNION ALL SELECT 1 FROM members WHERE kind=? AND attempt_id IS NOT ?
+             AND json_extract(agent_session_json,'$.value')=?
+           UNION ALL SELECT 1 FROM commands WHERE state='confirmed'
+             AND kind IN ('agent.start','agent.prompt')
+             AND json_extract(evidence_json,'$.attempt_id') IS NOT ?
+             AND json_extract(result_json,'$.evidence.agent_session.value')=?
+           UNION ALL SELECT 1 FROM events WHERE kind='usage.session_binding'
+             AND attempt_id IS NOT ? AND json_extract(payload_json,'$.harness')=?
+             AND json_extract(payload_json,'$.native_session_id')=?
+           UNION ALL SELECT 1 FROM events WHERE kind='member.native_verified'
+             AND attempt_id IS NOT ? AND json_extract(payload_json,'$.native_session_id')=?
+             LIMIT 1""",
+        (native, kind, native, session, session, owner, kind, owner, native,
+         owner, native, owner, kind, native, owner, native)).fetchone()
+
+
+def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
+    rows = conn.execute(
+        "SELECT m.name,m.kind,m.role,m.terminal_id,m.pane_id,m.agent_session_json,"
+        "m.task_id,m.session_id,s.attempt_id,s.backend,s.pane_id,s.native_session_id "
+        "FROM members m LEFT JOIN sessions s ON s.id=m.session_id WHERE m.attempt_id=?",
+        (attempt.id,)).fetchall()
+    evidence_state, evidence_native = (
+        _worker_native_evidence(conn, project_id, attempt) if clock is None
+        else _worker_evidence_at(conn, project_id, attempt, clock=clock))
+    if len(rows) != 1:
+        ambiguous = bool(rows) or evidence_state != "absent"
+        return _Identity(None, reason="ambiguous_session" if ambiguous else "identity_missing")
+    (name, kind, role, terminal, pane, agent_json, task, session,
+     owner, backend, session_pane, stored) = rows[0]
+    harness = kind if kind in SUPPORTED_HARNESSES else None
+    ambiguous = _Identity(harness, reason="ambiguous_session")
+    missing = _Identity(harness, reason="identity_missing")
+    route_identity = _route_identity(conn, project_id, attempt, kind)
+    if route_identity is None or evidence_state == "conflict":
         return ambiguous
+    cloud, locality = route_identity
     if kind != HARNESS_CODEX:
         return _Identity(harness, reason="reader_unavailable", applicable=cloud)
     if not all((terminal, pane, session, owner, session_pane)):
@@ -969,6 +1211,14 @@ def _identity(conn, project_id, attempt):
         "FROM commands c LEFT JOIN prompt_deliveries p ON p.command_id=c.id "
         "WHERE c.state='confirmed' AND c.kind IN ('agent.start','agent.prompt') "
         "AND json_extract(c.evidence_json,'$.attempt_id')=?", (attempt.id,))
+    # A post-submit native id is usable only when the durable event verifies
+    # it.  The mutable member JSON remains a conflict detector below.
+    if evidence_state == "pending":
+        return _Identity(harness, reason="native_pending")
+    if evidence_state == "missing":
+        return missing
+    if evidence_state not in ("absent", "verified"):
+        return ambiguous
     ids = set()
     for _, member, command_task, raw, delivery_session, delivery_attempt in confirmed:
         result = json.loads(raw or "{}")
@@ -984,6 +1234,10 @@ def _identity(conn, project_id, attempt):
                 or (delivery_session and delivery_session != session)):
             return ambiguous
         ids.add(native)
+    if evidence_state == "verified":
+        if not isinstance(evidence_native, str) or not re.fullmatch(_UUID, evidence_native):
+            return ambiguous
+        ids.add(evidence_native)
     if not ids:
         return missing
     native = next(iter(ids))
@@ -991,22 +1245,7 @@ def _identity(conn, project_id, attempt):
     if len(ids) != 1 or native == session or any(
             value and value != native for value in (stored, member_native)):
         return ambiguous
-    shared = conn.execute(
-        """SELECT 1 FROM sessions WHERE id=? OR
-             (backend=? AND native_session_id=? AND id<>?)
-           UNION ALL SELECT 1 FROM members WHERE session_id=? AND attempt_id IS NOT ?
-           UNION ALL SELECT 1 FROM members WHERE kind=? AND attempt_id IS NOT ?
-             AND json_extract(agent_session_json,'$.value')=?
-           UNION ALL SELECT 1 FROM commands WHERE state='confirmed'
-             AND kind IN ('agent.start','agent.prompt')
-             AND json_extract(evidence_json,'$.attempt_id') IS NOT ?
-             AND json_extract(result_json,'$.evidence.agent_session.value')=?
-           UNION ALL SELECT 1 FROM events WHERE kind='usage.session_binding'
-             AND attempt_id IS NOT ? AND json_extract(payload_json,'$.harness')=?
-             AND json_extract(payload_json,'$.native_session_id')=? LIMIT 1""",
-        (native, kind, native, session, session, owner, kind, owner, native,
-         owner, native, owner, kind, native)
-    ).fetchone()
+    shared = _shared_native(conn, kind, native, session, owner)
     if shared:
         return ambiguous
     return _Identity(kind, native, role if role in ("ceo", "verifier") else "worker",
@@ -1080,9 +1319,9 @@ def _binding_conflict(conn, project, attempt, identity, ledger):
     return False
 
 
-def collect_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
-                           attempt_id: str, *, sessions_root: Path,
-                           clock: Clock | None = None) -> events.Event:
+def _collect_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
+                            attempt_id: str, *, sessions_root: Path,
+                            clock: Clock | None = None, retry: bool = False) -> events.Event:
     """Seal one committed terminal request. Never hold a write lock across file I/O."""
     if conn.in_transaction:
         raise ValidationError("collector requires a committed request")
@@ -1091,7 +1330,9 @@ def collect_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
     prior = _final(conn, project_id, attempt, key)
     if prior:
         return prior
-    identity = _identity(conn, project_id, attempt)
+    identity = _identity(conn, project_id, attempt, clock=clock)
+    if identity.reason == "native_pending":
+        raise CollectionPending("worker native identity is still being observed")
     ledger, reason = _observe(identity, Path(sessions_root))
     record = None
     if ledger:
@@ -1102,41 +1343,60 @@ def collect_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
                 locality=identity.locality)
         except ValidationError:
             reason = "ledger_invalid"
-    with storage.transaction(conn):
-        attempt = _request(conn, project_id, attempt_id)
-        prior = _final(conn, project_id, attempt, key)
-        if prior:
-            return prior
-        if identity != _identity(conn, project_id, attempt):
-            identity = _Identity(identity.harness, reason="ambiguous_session")
-            reason = identity.reason
-        binding = None
-        if not reason:
-            if _binding_conflict(conn, project_id, attempt, identity, ledger):
-                reason = "binding_conflict"
-            else:
-                try:
-                    binding = emit_session_binding(
-                        conn, project_id, attempt_id=attempt_id, task_id=attempt.task_id,
-                        native_session_id=identity.native, harness=identity.harness,
-                        ledger_path=ledger.path, ledger_digest=ledger.ledger_digest, clock=clock)
-                except ConflictError:
+    try:
+        with storage.transaction(conn):
+            attempt = _request(conn, project_id, attempt_id)
+            prior = _final(conn, project_id, attempt, key)
+            if prior:
+                return prior
+            current_identity = _identity(conn, project_id, attempt, clock=clock)
+            if current_identity.reason == "native_pending":
+                raise CollectionPending("worker native identity is still being observed")
+            if identity.reason == "identity_missing" and not current_identity.reason:
+                if retry:
+                    raise CollectionPending("worker native identity changed during collection")
+                raise _RetryCollection()
+            if identity != current_identity:
+                identity = _Identity(identity.harness, reason="ambiguous_session")
+                reason = identity.reason
+            binding = None
+            if not reason:
+                if _binding_conflict(conn, project_id, attempt, identity, ledger):
                     reason = "binding_conflict"
                 else:
-                    usage.record_usage(conn, project_id, record)
-        status = "unavailable" if identity.applicable else "not_applicable"
-        payload = {
-            "schema_version": 1, "attempt_id": attempt_id, "harness": identity.harness,
-            "native_session_id": identity.native, "status": "exact" if binding else status,
-            "reason_code": reason or "collected",
-            "binding_event_id": binding.event_id if binding else None,
-            "ledger_digest": ledger.ledger_digest if binding else None,
-            "usage_id": record.usage_id if binding else None,
-        }
-        return events.append_event_idempotent(
-            conn, "usage.collection_finalized", project_id=project_id,
-            task_id=attempt.task_id, attempt_id=attempt_id, event_id=key,
-            payload_json=_canonical(payload), clock=clock)[0]
+                    try:
+                        binding = emit_session_binding(
+                            conn, project_id, attempt_id=attempt_id, task_id=attempt.task_id,
+                            native_session_id=identity.native, harness=identity.harness,
+                            ledger_path=ledger.path, ledger_digest=ledger.ledger_digest, clock=clock)
+                    except ConflictError:
+                        reason = "binding_conflict"
+                    else:
+                        usage.record_usage(conn, project_id, record)
+            status = "unavailable" if identity.applicable else "not_applicable"
+            payload = {
+                "schema_version": 1, "attempt_id": attempt_id, "harness": identity.harness,
+                "native_session_id": identity.native, "status": "exact" if binding else status,
+                "reason_code": reason or "collected",
+                "binding_event_id": binding.event_id if binding else None,
+                "ledger_digest": ledger.ledger_digest if binding else None,
+                "usage_id": record.usage_id if binding else None,
+            }
+            return events.append_event_idempotent(
+                conn, "usage.collection_finalized", project_id=project_id,
+                task_id=attempt.task_id, attempt_id=attempt_id, event_id=key,
+                payload_json=_canonical(payload), clock=clock)[0]
+    except _RetryCollection:
+        return _collect_terminal_usage(
+            conn, project_id, attempt_id, sessions_root=sessions_root, clock=clock, retry=True)
+
+
+def collect_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
+                           attempt_id: str, *, sessions_root: Path,
+                           clock: Clock | None = None) -> events.Event:
+    """Seal one committed terminal request after a stable identity observation."""
+    return _collect_terminal_usage(
+        conn, project_id, attempt_id, sessions_root=sessions_root, clock=clock)
 
 
 def drain_terminal_usage(conn: storage.TeamCraftConnection, project_id: str, *,
@@ -1152,10 +1412,24 @@ def drain_terminal_usage(conn: storage.TeamCraftConnection, project_id: str, *,
            WHERE q.project_id=? AND q.kind='usage.collection_requested'
            AND NOT EXISTS (SELECT 1 FROM events f WHERE f.project_id=q.project_id
              AND f.attempt_id=q.attempt_id AND f.kind='usage.collection_finalized')
-           ORDER BY q.seq LIMIT ?""", (project_id, min(limit, 2**63 - 1))).fetchall()
-    return tuple(collect_terminal_usage(conn, project_id, row[0],
-                                       sessions_root=sessions_root, clock=clock)
-                 for row in rows)
+           AND NOT EXISTS (
+             SELECT 1 FROM events w WHERE w.project_id=q.project_id
+               AND w.attempt_id=q.attempt_id AND w.kind='member.native_window'
+               AND json_extract(w.payload_json,'$.expires_at')>?
+               AND NOT EXISTS (SELECT 1 FROM events r WHERE r.project_id=q.project_id
+                 AND r.attempt_id=q.attempt_id
+                 AND r.kind IN ('member.native_verified','member.native_conflict')))
+           ORDER BY q.seq LIMIT ?""",
+        (project_id, _iso(_now(clock)), min(limit, 2**63 - 1))).fetchall()
+    finalized = []
+    for row in rows:
+        try:
+            finalized.append(collect_terminal_usage(
+                conn, project_id, row[0], sessions_root=sessions_root, clock=clock))
+        except CollectionPending:
+            # Pending windows retain their request for a later bounded tick.
+            continue
+    return tuple(finalized)
 
 
 __all__ = [
@@ -1168,6 +1442,7 @@ __all__ = [
     "REFUSED_CREDENTIAL_BASENAMES",
     "SESSION_BINDING_EVENT",
     "SUPPORTED_HARNESSES",
+    "CollectionPending",
     "RolloutUsage",
     "collect_terminal_usage",
     "drain_terminal_usage",

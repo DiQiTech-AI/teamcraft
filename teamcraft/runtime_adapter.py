@@ -32,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,7 +53,9 @@ from . import harness_usage, storage as _storage
 from . import verification
 from . import worktrees
 from . import delivery
-from .errors import IllegalTransitionError, TeamCraftError, ValidationError
+from . import events
+from .clock import Clock
+from .errors import IllegalTransitionError, NotFoundError, TeamCraftError, ValidationError
 from .events import append_event
 from .fresh_start import FreshStartReport
 from .storage import TeamCraftConnection
@@ -2261,6 +2264,7 @@ def stage_claim(
             {"role": str(member_row[0]), "kind": str(member_row[1])}, attempt,
         )
     prompt_brief = None
+    bound_worker = False
     if stage == STAGE_PROMPT:
         # Legacy callers may use a generic prompt command before they have
         # domain lineage.  Preserve that compatibility, but never pretend it
@@ -2270,6 +2274,12 @@ def stage_claim(
         # once and thereafter cannot be silently replaced by a later task edit.
             try:
                 prompt_brief = briefs.get_attempt_brief(conn, attempt_id)
+                if member_row and member_row[0] != "ceo" and member_row[1] == "codex":
+                    try:
+                        content = json.loads(prompt_brief.content)
+                    except ValueError:
+                        content = None
+                    bound_worker = isinstance(content, dict) and bool(content.get("session_id"))
             except Exception as exc:
                 from .errors import NotFoundError
                 if not isinstance(exc, NotFoundError): raise
@@ -2295,6 +2305,11 @@ def stage_claim(
     with _tx(conn):
         project_id = _project_id_for_member(conn, member, task_id)
         leader.require_project_lease(conn, lease, project_id, clock=clock)
+        if bound_worker and conn.execute(
+                "SELECT 1 FROM prompt_deliveries WHERE attempt_id=? "
+                "AND state IN ('submitted','acknowledged','sending','unknown')",
+                (attempt_id,)).fetchone():
+            raise RuntimeAdapterError("existing worker prompt requires inspection")
         prior = conn.execute(
             "SELECT COUNT(*) FROM commands WHERE kind = ? AND"
             " json_extract(payload_json, '$.member') = ?",
@@ -2319,7 +2334,101 @@ def stage_claim(
                 (command.id, attempt_id, None if session is None else session[0], prompt_brief.task_version,
                  prompt_brief.brief_version, prompt_brief.brief_digest, prompt_brief.task_version,
                  _utc_iso(clock)))
+            if bound_worker:
+                try:
+                    binding = harness_usage._worker_binding(conn, project_id, attempt)
+                except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+                    raise RuntimeAdapterError("worker prompt binding mismatch") from exc
+                if binding.payload["command_id"] != command.id:
+                    raise RuntimeAdapterError("worker prompt is no longer current")
+                live = leader.current_lease(conn, lease.scope, clock=clock)
+                if live is None or datetime.fromisoformat(live.expires_at) < binding.expires:
+                    raise RuntimeAdapterError("project lease too short for worker observation")
+                _append_worker_native(conn, project_id, attempt, binding, "member.native_window",
+                                      clock, expires_at=harness_usage._iso(binding.expires))
         return command
+
+
+def _append_worker_native(conn, project_id, attempt, binding, kind, clock, **extra):
+    payload = {**binding.payload, **extra}
+    events.append_event_idempotent(
+        conn, kind, project_id=project_id, task_id=attempt.task_id, attempt_id=attempt.id,
+        event_id=harness_usage._native_key(kind, payload),
+        payload_json=harness_usage._canonical(payload), clock=clock)
+
+
+def record_worker_native(
+    conn: TeamCraftConnection, project_id: str, *, attempt_id: str, command_id: str,
+    agent: dict[str, Any] | None, outcome: str, lease: leader.Lease,
+    clock: Clock | None = None,
+) -> str:
+    """Fence the live observation independently of the committed transport."""
+    if outcome not in ("verified", "missing", "conflict"):
+        raise ValidationError("invalid worker observation")
+    with _storage.transaction(conn, immediate=True):
+        leader.require_project_lease(conn, lease, project_id, clock=clock)
+        attempt = domain.get_attempt(conn, attempt_id)
+        if domain.get_task(conn, attempt.task_id).project_id != project_id:
+            raise RuntimeAdapterError("worker project mismatch")
+        if harness_usage._final(conn, project_id, attempt,
+                                "evt-ucf-" + harness_usage._digest(attempt_id)[:40]):
+            return "sealed"
+        try:
+            binding = harness_usage._worker_binding(conn, project_id, attempt)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, NotFoundError):
+            return "missing"
+        base = binding.payload
+        if base["command_id"] != command_id or not binding.submitted:
+            return "missing"
+        prior, previous = harness_usage._worker_evidence_at(
+            conn, project_id, attempt, clock=clock, binding=binding)
+        if prior == "absent" and binding.reconciled:
+            return "missing"
+        if prior == "conflict":
+            return "conflict"
+        if outcome == "missing":
+            return "missing"
+        if outcome == "verified":
+            live = agent if isinstance(agent, dict) else {}
+            obj = live.get("agent_session")
+            try:
+                clean = harness_usage._worker_session_fields(obj)
+            except ValueError:
+                clean = {}
+            native = harness_usage._native(clean)
+            if (any(live.get(k) != base[k] for k in ("pane_id", "terminal_id"))
+                    or live.get("name") != base["member"] or live.get("agent") != "codex"
+                    or not harness_usage._worker_value_matches(conn, binding, native)
+                    or (previous and previous != native)):
+                outcome = "conflict"
+            elif prior != "verified":
+                changed = conn.execute(
+                    """UPDATE members SET agent_session_json=?
+                       WHERE name=? AND attempt_id=? AND session_id=? AND pane_id=?
+                         AND terminal_id=? AND agent_session_json IS ?""",
+                    (harness_usage._canonical(clean), base["member"], attempt_id, base["session_id"],
+                     base["pane_id"], base["terminal_id"], binding.member_json))
+                if changed.rowcount != 1:
+                    raise RuntimeAdapterError("worker binding changed")
+                _append_worker_native(conn, project_id, attempt, binding, "member.native_verified",
+                                      clock, native_session_id=native, source=obj.get("source"))
+        if outcome == "conflict":
+            _append_worker_native(conn, project_id, attempt, binding, "member.native_conflict",
+                                  clock, reason_code="ambiguous_session")
+        leader.require_project_lease(conn, lease, project_id, clock=clock)
+        requested = conn.execute(
+            "SELECT 1 FROM events WHERE kind='usage.collection_requested' AND attempt_id=?",
+            (attempt_id,)).fetchone()
+    if requested:
+        # A raced terminal report may already have skipped this pending request.
+        # Collection has its own transaction and scheduler retry path.
+        try:
+            harness_usage.collect_terminal_usage(
+                conn, project_id, attempt_id, sessions_root=harness_usage.default_sessions_root(),
+                clock=clock)
+        except (TeamCraftError, OSError, sqlite3.Error):
+            pass
+    return outcome
 
 
 def record_prompt_delivery(conn: TeamCraftConnection, command_id: str, state: str, *,

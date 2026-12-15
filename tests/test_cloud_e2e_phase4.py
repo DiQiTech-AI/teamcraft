@@ -57,7 +57,7 @@ class CloudPhase4Tests(unittest.TestCase):
                       ["--inference", "--inference-model", "gpt-6"]):
             self.run_cli(self.b.cli, self.probe + extra, expected=1)
 
-    def launch(self, reserve_first):
+    def launch(self, reserve_first, *, delayed_native=True, skip_reconcile=False):
         b = self.b
         c, pid = self.conn, self.pid
         output = self.run_cli(b.cli, self.probe)
@@ -93,16 +93,25 @@ class CloudPhase4Tests(unittest.TestCase):
             self.assertFalse(scheduler.dispatch_ready(c, pid, lease, **options).attempts)
             scheduler.release(c, lease, clock=self.clock)
 
-        fake = FakeHerdr()
+        fake = self.fake = FakeHerdr()
         fake.agents["ceo"] = dict(b.agent, agent_status="working")
         current = fake.current_pane
         fake.current_pane = lambda target=None: current(target) if target == "p1" else fake.agents["ceo"]
-        fake.after["start"] = lambda: fake.agents["clouddev"]["agent_session"].update(value=WORKER)
+        # A native session may be absent in the start response and arrive only
+        # after the first submitted prompt.  This is the production shape that
+        # needs the bounded worker-native reconciliation path.
+        fake.after["start"] = lambda: fake.agents["clouddev"].update(
+            agent_session={"kind": "native", "value": None})
+        if delayed_native:
+            fake.after["prompt"] = lambda: fake.agents["clouddev"]["agent_session"].update(value=WORKER)
         for _ in range(2):
             cli = _load_teamctl()
+            reconcile = (mock.patch.object(cli, "_reconcile_worker_native", return_value="sealed")
+                         if skip_reconcile else contextlib.nullcontext())
             with mock.patch.object(cli, "_herdr_adapter", return_value=fake), \
                     mock.patch.object(cli, "current_session_identity", return_value=b.fixture.state["herdr_session"]), \
-                    mock.patch.object(cli, "require_herdr"), mock.patch.object(cli, "preflight_kind"):
+                    mock.patch.object(cli, "require_herdr"), mock.patch.object(cli, "preflight_kind"), \
+                    reconcile:
                 self.run_cli(cli, ["launch", "--role", "developer", "--name", "clouddev",
                                    "--route", "--concurrency-limit", "2", "--scheduled-task-id", b.task.id])
                 if reserve_first:
@@ -121,6 +130,22 @@ class CloudPhase4Tests(unittest.TestCase):
         (self.aid, status), = c.execute("SELECT id,status FROM attempts WHERE task_id=?", (b.task.id,))
         self.assertEqual(status, "active")
         self.assertIn(self.aid, fake.prompt)
+        # The prompt was submitted exactly once and its delayed native identity
+        # is durable evidence, rather than an inference from the member row.
+        native_events = self.conn.execute(
+            "SELECT kind, payload_json FROM events WHERE kind IN "
+            "('member.native_window', 'member.native_verified', 'member.native_conflict') "
+            "AND json_extract(payload_json, '$.attempt_id')=? ORDER BY seq",
+            (self.aid,)).fetchall()
+        expected_native_kinds = (["member.native_window"] if skip_reconcile
+                                 else ["member.native_window", "member.native_verified"])
+        self.assertEqual([row[0] for row in native_events], expected_native_kinds)
+        if not skip_reconcile:
+            verified = json.loads(native_events[-1][1])
+            self.assertEqual(verified["native_session_id"], WORKER)
+        store = _load_teamctl().StateStore(b.fixture.root)
+        native = store.read_unlocked()["members"]["clouddev"]["agent_session"]
+        self.assertEqual(native and native["value"], WORKER if delayed_native else None)
         if reserve_first:
             self.assertEqual(self.aid, attempt.id)
         reserved = self.one(scheduler.CLOUD_RESERVED_EVENT)
@@ -216,3 +241,45 @@ class CloudPhase4Tests(unittest.TestCase):
         self.assertEqual(strict.usage_id, marker["usage_id"])
         self.assertEqual(strict.total_tokens, 70)
         self.assertEqual(scheduler._durable_token_usage(*self.args).total_tokens, 70)
+
+    def test_delayed_native_records_one_binding_and_one_ledger_usage(self):
+        """A newly dispatched cloud worker produces one strict terminal charge."""
+        self.launch(False)
+        path = self.p.path.with_name(self.p.path.name.replace(SESSION, WORKER))
+        path.write_text(self.p.path.read_text().replace(SESSION, WORKER), encoding="utf-8")
+        expected = harness_usage.parse_codex_rollout(path)
+
+        self.report()
+
+        bindings = self.conn.execute(
+            "SELECT payload_json FROM events WHERE kind='usage.session_binding' "
+            "AND attempt_id=?", (self.aid,)).fetchall()
+        self.assertEqual(len(bindings), 1)
+        binding = json.loads(bindings[0][0])
+        self.assertEqual(binding["native_session_id"], WORKER)
+        marker = self.one("usage.collection_finalized")
+        self.assertEqual(marker["status"], "exact")
+        self.assertEqual(marker["native_session_id"], WORKER)
+        records = [record for record in usage.strict_task_records(*self.args, locality="cloud")
+                   if record.attempt_id == self.aid]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].usage_id, marker["usage_id"])
+        self.assertEqual(records[0].total_tokens, expected.total_tokens)
+
+    def test_cloud_resume_inspects_submitted_prompt_without_resending(self):
+        """An early cloud-history return may be reconciled after a restart."""
+        self.launch(False, delayed_native=False, skip_reconcile=True)
+        self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
+        self.fake.agents["clouddev"]["agent_session"] = {
+            "kind": "native", "value": WORKER, "source": "herdr:codex"}
+        cli = _load_teamctl()
+        with mock.patch.object(cli, "_herdr_adapter", return_value=self.fake), \
+                mock.patch.object(cli, "current_session_identity",
+                                  return_value=self.b.fixture.state["herdr_session"]), \
+                mock.patch.object(cli, "require_herdr"), mock.patch.object(cli, "preflight_kind"):
+            self.run_cli(cli, ["resume", "clouddev", "--prompt-action", "send"])
+        self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
+        events = self.conn.execute(
+            "SELECT kind FROM events WHERE attempt_id=? AND kind='member.native_verified'",
+            (self.aid,)).fetchall()
+        self.assertEqual(events, [("member.native_verified",)])

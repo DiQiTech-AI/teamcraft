@@ -30,6 +30,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from datetime import datetime
 from dataclasses import dataclass
 from typing import Any, Iterator, Sequence
 import uuid
@@ -62,6 +63,7 @@ def _bootstrap_core() -> None:
 
 _bootstrap_core()
 
+from teamcraft.clock import SystemClock as _SystemClock
 from teamcraft import commands as _commands  # noqa: E402
 from teamcraft import domain as _domain  # noqa: E402
 from teamcraft import leader as _leader  # noqa: E402
@@ -1143,6 +1145,25 @@ class StateStore:
         finally:
             conn.close()
 
+    def record_worker_native(
+        self, *, attempt_id: str, command_id: str, agent: dict[str, Any] | None,
+        outcome: str, lease: _leader.Lease,
+    ) -> str:
+        """Persist a worker-native observation through the fenced Core API."""
+        conn = self._connect()
+        try:
+            project_id = _adapter.project_id_for_root(conn, str(self.project_root))
+            if project_id is None:
+                raise TeamctlError("runtime Project row is missing")
+            return _adapter.record_worker_native(
+                conn, project_id, attempt_id=attempt_id, command_id=command_id,
+                agent=agent, outcome=outcome, lease=lease,
+            )
+        except (_adapter.RuntimeAdapterError, _CoreError, _leader.StaleLeaderError) as exc:
+            raise TeamctlError(str(exc)) from exc
+        finally:
+            conn.close()
+
 
 def new_state(project_root: Path, session: dict[str, Any]) -> dict[str, Any]:
     return {
@@ -1566,6 +1587,7 @@ def split_for_member(
     member: dict[str, Any], store: StateStore, session: dict[str, Any],
     *, lease: _leader.Lease | None = None,
 ) -> dict[str, Any]:
+    _worker_core(member.get("role"), member.get("kind"))
     own_lease = lease is None
     if own_lease:
         lease = store.acquire_lease(
@@ -1624,6 +1646,7 @@ def split_for_member(
             confirmation_evidence={
                 "pane_id": pane["pane_id"],
                 "terminal_id": pane.get("terminal_id"),
+                **_worker_layout(member, pane),
             },
         )
     finally:
@@ -1661,6 +1684,7 @@ def start_member(
     member: dict[str, Any], store: StateStore, session: dict[str, Any],
     *, lease: _leader.Lease | None = None,
 ) -> dict[str, Any]:
+    _worker_core(member.get("role"), member.get("kind"))
     name, pane_id = member["name"], member.get("pane_id")
     if not pane_id:
         raise TeamctlError(f"member {name} has no recorded pane")
@@ -1714,7 +1738,20 @@ def start_member(
             raise TeamctlError(
                 f"agent start is ambiguous in existing pane {pane_id}; resume {name} to inspect or reuse that pane. Cause: {exc}"
             ) from exc
-        info = _herdr_adapter().get_agent(name)
+        if _managed_codex(member):
+            try:
+                info = _herdr_adapter().get_agent(name)
+                target = _worker_coordinates(store, member, starting=True)
+                if current_session_identity() != session or not _worker_target(target, info):
+                    raise ValueError
+                info = dict(info, agent_session=_worker_session(store, member, info))
+            except (TeamctlError, HerdrError, KeyError, ValueError, OSError):
+                store.stage_unknown(command.id, note="worker start target unverified")
+                update_member(store, session, name, lease=lease, phase="start_ambiguous",
+                              error="worker start target unverified")
+                raise TeamctlError("worker start target unverified; inspect before sending") from None
+        else:
+            info = _herdr_adapter().get_agent(name)
         return update_member(
             store, session, name, lease=lease,
             phase="agent_started",
@@ -1727,6 +1764,7 @@ def start_member(
                 "pane_id": info.get("pane_id", pane_id),
                 "terminal_id": info.get("terminal_id"),
                 "agent_session": info.get("agent_session"),
+                **_worker_layout(member, info),
             },
         )
     finally:
@@ -1746,6 +1784,7 @@ def prompt_member(
     brief_values: dict[str, Any] | None = None,
     brief_store_dir: str | None = None,
 ) -> dict[str, Any]:
+    _worker_core(member.get("role"), member.get("kind"))
     name = member["name"]
     own_lease = lease is None
     if own_lease:
@@ -1828,6 +1867,22 @@ def prompt_member(
                 prepared_member, ceo_bootstrap, require_native_session=False,
             )
             pre_submit_native = _native_session(pre_submit_agent)
+        elif _managed_codex(prepared_member):
+            window = _worker_window(store, prepared_member["attempt_id"], command.id)
+            if window is None or window <= 0:
+                raise TeamctlError("worker observation window unavailable; prompt not sent")
+            window_deadline = time.monotonic() + window
+            outcome, pre_submit_agent = _poll_worker(
+                store, prepared_member, time.monotonic() + min(5.0, window), before=True)
+            if pre_submit_agent is None:
+                note = f"worker target {outcome}; prompt not sent"
+                store.stage_unknown(command.id, note=note)
+                store.record_prompt_delivery(command.id, "unknown", note=note)
+                raise TeamctlError(note)
+            _admit_effect(store, command.id, lease)
+            transport = max(15, timeout_ms / 1000 + 5) if wait else 15
+            if (_worker_window(store, prepared_member["attempt_id"], command.id) or 0) < transport + 15:
+                raise TeamctlError("worker observation window too short; prompt not sent")
         try:
             # Herdr prompt delivery is external and cannot be cancelled once
             # in flight; ambiguous results always remain UNKNOWN to reconcile.
@@ -1884,6 +1939,10 @@ def prompt_member(
             confirmation_evidence=submitted_evidence,
             prompt_delivery_state="submitted",
         )
+        if _managed_codex(prepared_member):
+            _reconcile_worker_native(store, prepared_member, command.id, lease=lease,
+                                     wait_s=max(0.0, window_deadline - time.monotonic()))
+            return dict(store.read_unlocked()["members"][name])
         info = pre_submit_agent
         if ceo_bootstrap is not None:
             # The temporary default assumption is recorded only after the
@@ -2624,6 +2683,7 @@ def _launch_operation(args: argparse.Namespace) -> int:
             raise TeamctlError("--opencode-model requires a new private OpenCode session")
         if "--standalone" not in agent_args:
             agent_args = [*agent_args, "--standalone"]
+    _worker_core(args.role, args.kind)
     preflight_kind(args.kind)
     ensure_live_name_available(args.name)
     parent = resolve_pane(args.from_pane)
@@ -2742,6 +2802,7 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
             raise TeamctlError("scheduled cloud launch refuses route overrides")
         if args.kind is not None and args.kind != selection.harness:
             raise TeamctlError("--kind does not match the approved cloud selection")
+        _worker_core(args.role, selection.harness)
         build_routed_launch_args(root, role=args.role, kind=selection.harness,
                                  user_args=args.agent_arg, selection=selection)
         state = store.read_unlocked() or {}
@@ -2827,6 +2888,7 @@ def launch_reserved(
     dispatch. It never selects an Agent, acquires/releases a lease, or creates
     a second Task/Attempt. Herdr effects remain outside SQLite transactions.
     """
+    _worker_core(member.get("role"), member.get("kind"))
     require_herdr()
     if timeout_ms <= 0:
         raise TeamctlError("--timeout-ms must be greater than zero")
@@ -3162,6 +3224,8 @@ def _inspect_cloud_history(store, state, member, lease):
                 store.reconcile_submitted_prompt(
                     member["name"], prompt.id, lease=lease, actor="teamctl",
                     reason="resume verified submitted cloud delivery")
+            if delivery and delivery[0] in ("submitted", "acknowledged") and _managed_codex(member):
+                _reconcile_worker_native(store, member, prompt.id, lease=lease)
             action = "inspect the existing prompt delivery without resending"
         elif (not member.get("pane_id")
               and _adapter.latest_stage_command(conn, member["name"], _adapter.STAGE_SPLIT)):
@@ -3185,8 +3249,9 @@ def _resume_operation(args: argparse.Namespace) -> int:
         raise TeamctlError("--timeout-ms must be greater than zero")
     root = resolve_project_root(args.cwd)
     store, session, state, member = load_member_for_mutation(root, args.name)
-    if member["phase"] in TERMINAL_PHASES:
+    if member["phase"] in TERMINAL_PHASES and not _managed_codex(member):
         raise TeamctlError(f"member {args.name} is already {member['phase']}")
+    _worker_core(member.get("role"), member.get("kind"))
     preflight_kind(member["kind"])
     lease = store.acquire_lease(
         args.name,
@@ -3210,7 +3275,42 @@ def _resume_operation(args: argparse.Namespace) -> int:
             store.require_ceo_bootstrap_pending(args.name)
         if _inspect_cloud_history(store, state, member, lease):
             return 0
+        # A durable submitted delivery is never permission to replay the
+        # prompt.  Reconcile its delayed native report before any split/start
+        # path, including an explicit ``--prompt-action send``.
+        existing_prompt = (store.latest_stage_command(member["name"], _adapter.STAGE_PROMPT)
+                           if _managed_codex(member) else None)
+        if existing_prompt is not None:
+            conn = store._connect()
+            try:
+                delivery = conn.execute(
+                    "SELECT state FROM prompt_deliveries WHERE command_id=? AND attempt_id=?",
+                    (existing_prompt.id, member.get("attempt_id")),
+                ).fetchone()
+            finally:
+                conn.close()
+            if delivery is not None and delivery[0] in ("submitted", "acknowledged"):
+                if existing_prompt.state in ("running", "unknown"):
+                    store.reconcile_submitted_prompt(
+                        member["name"], existing_prompt.id, lease=lease,
+                        actor="teamctl", reason="resume verified submitted delivery",
+                    )
+                _reconcile_worker_native(store, member, existing_prompt.id, lease=lease)
+                with store.locked() as latest:
+                    assert latest is not None
+                    member = dict(latest["members"][args.name])
+                output = member_output(state, member)
+                output.update(prompt_action="inspect", prompt_command_id=existing_prompt.id,
+                              next_action_required="submitted prompt inspected without resending")
+                print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+                return 0
+            if existing_prompt.state in ("running", "unknown", "confirmed"):
+                raise TeamctlError("worker delivery unresolved; inspect without resending")
+        if member["phase"] in TERMINAL_PHASES:
+            raise TeamctlError("terminal worker has no submitted prompt to inspect")
         pane, agent = verify_recorded_occupant(member)
+        if _managed_codex(member) and pane and pane.get("pane_id") != member.get("pane_id"):
+            raise TeamctlError("worker pane changed; refusing to adopt a different target")
         if pane:
             _reconcile_observed_stage(
                 store, args.name, _adapter.STAGE_SPLIT,
@@ -3258,7 +3358,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
         if agent is None:
             member = start_member(member, store, session, lease=lease)
             agent = _herdr_adapter().get_agent(args.name)
-        else:
+        elif not _managed_codex(member):
             member = update_member(
                 store, session, args.name, lease=lease,
                 terminal_id=agent.get("terminal_id", member.get("terminal_id")),
@@ -3270,7 +3370,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
                 member, store, session, wait=args.wait, timeout_ms=args.timeout_ms,
                 lease=lease,
             )
-            agent = _herdr_adapter().get_agent(args.name)
+            agent = None if _managed_codex(member) else _herdr_adapter().get_agent(args.name)
         elif args.prompt_action == "skip":
             member = update_member(
                 store, session, args.name, lease=lease,
@@ -3489,21 +3589,26 @@ def prompt_reconcile_submitted(args: argparse.Namespace) -> int:
     store = StateStore(root)
     with store.member_operation(args.name):
         store, session, state, member = load_member_for_mutation(root, args.name)
+        _worker_core(member.get("role"), member.get("kind"))
         lease = store.acquire_lease(args.name, 60)
         try:
             command = store.reconcile_submitted_prompt(
                 args.name, args.command_id, lease=lease,
                 actor=args.actor, reason=args.reason,
             )
-            member = update_member(
-                store, session, args.name, lease=lease,
-                phase="prompt_submitted",
-                prompt_may_have_been_delivered=True,
-                error=(
-                    "Prompt transport is confirmed submitted; native Session "
-                    "identity and CEO initialization remain pending"
-                ),
-            )
+            if _managed_codex(member):
+                _reconcile_worker_native(store, member, command.id, lease=lease)
+                member = store.read_unlocked()["members"][args.name]
+            else:
+                member = update_member(
+                    store, session, args.name, lease=lease,
+                    phase="prompt_submitted",
+                    prompt_may_have_been_delivered=True,
+                    error=(
+                        "Prompt transport is confirmed submitted; native Session "
+                        "identity and CEO initialization remain pending"
+                    ),
+                )
         finally:
             store.release_lease(lease)
     output = member_output(state, member)
@@ -3629,6 +3734,167 @@ def _native_session(member: dict[str, Any]) -> str | None:
     if isinstance(value, dict) and isinstance(value.get("value"), str):
         return value["value"]
     return value if isinstance(value, str) and value else None
+
+
+def _worker_core(role, kind):
+    if kind == "codex" and role != "ceo" and not callable(getattr(_adapter, "record_worker_native", None)):
+        raise TeamctlError("Codex worker observation requires updated TeamCraft Core; reinstall before launch")
+
+
+def _managed_codex(member):
+    return (member.get("kind") == "codex" and member.get("role") != "ceo"
+            and bool(member.get("attempt_id") and member.get("session_id")))
+
+
+def _worker_session(store, member, info):
+    obj = info.get("agent_session")
+    if obj is None:
+        return None
+    obj = _adapter.harness_usage._worker_session_fields(obj)
+    value = obj.get("value")
+    if not isinstance(value, str) or not re.fullmatch(_adapter.harness_usage._UUID, value):
+        return None
+    if (value in (member.get("session_id"), member.get("terminal_id"), member.get("pane_id"))
+            or _native_session(member) not in (None, value)):
+        raise ValueError("different native identity")
+    conn = store._connect()
+    try:
+        if _adapter.harness_usage._shared_native(
+                conn, "codex", value, member["session_id"], member["attempt_id"]):
+            raise ValueError("shared native identity")
+    finally:
+        conn.close()
+    return obj
+
+
+def _worker_layout(member, info):
+    if member.get("kind") != "codex" or member.get("role") == "ceo":
+        return {}
+    return {key: info[key] for key in ("tab_id", "workspace_id")
+            if isinstance(info.get(key), str) and info[key]}
+
+
+def _worker_coordinates(store, member, *, starting=False):
+    target = dict(member)
+    for stage in ((_adapter.STAGE_SPLIT,) if starting else (_adapter.STAGE_SPLIT, _adapter.STAGE_START)):
+        command = store.latest_stage_command(member["name"], stage)
+        if command is None or command.state != "confirmed":
+            continue
+        if json.loads(command.evidence_json).get("attempt_id") != member["attempt_id"]:
+            continue
+        evidence = json.loads(command.result_json or "{}").get("evidence", {})
+        for key in ("pane_id", "terminal_id", "tab_id", "workspace_id"):
+            value = evidence.get(key)
+            if value:
+                if target.get(key) and target[key] != value:
+                    raise ValueError("changed worker coordinates")
+                target[key] = value
+    return target
+
+
+def _worker_target(member, agent, pane=None):
+    expected = {"pane_id": member.get("pane_id"), "terminal_id": member.get("terminal_id"),
+                "name": member["name"], "agent": "codex"}
+    if not all(expected.values()):
+        raise ValueError("incomplete recorded identity")
+    for key, value in expected.items():
+        if agent.get(key) not in (None, "", value):
+            raise ValueError("different agent")
+        if pane is not None and pane.get(key) not in (None, "", value):
+            raise ValueError("different pane")
+    for key in ("tab_id", "workspace_id"):
+        if len({item.get(key) for item in (member, agent, pane) if item and item.get(key)}) > 1:
+            raise ValueError("different layout")
+    return (all(agent.get(key) for key in expected)
+            and (pane is None or (pane.get("pane_id") and pane.get("terminal_id"))))
+
+
+def _poll_worker(store, member, deadline, *, before=False):
+    adapter = _herdr_adapter()
+    session = store.read_unlocked()["herdr_session"]
+    try:
+        member = _worker_coordinates(store, member)
+    except ValueError:
+        return "conflict", None
+
+    def request(what, target):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return adapter.request([what, "get", target], timeout=remaining)
+
+    while time.monotonic() < deadline:
+        try:
+            if current_session_identity() != session:
+                return "conflict", None
+            agent = adapter.agent(request("agent", member["name"]))
+            pane = adapter.pane(request("pane", member["pane_id"]))
+            if time.monotonic() >= deadline:
+                return "missing", None
+            if current_session_identity() != session:
+                return "conflict", None
+            if _worker_target(member, agent, pane):
+                native = _worker_session(store, member, agent)
+                other = _worker_session(store, member, pane)
+                if native and other and native["value"] != other["value"]:
+                    return "conflict", None
+                if native or (before and not _native_session(member)):
+                    clean = {k: agent[k] for k in ("pane_id", "terminal_id", "name", "agent")}
+                    clean.update(agent_session=native, agent_status=live_state(agent))
+                    return ("verified" if native else "missing"), clean
+        except ValueError:
+            return "conflict", None
+        except (KeyError, TeamctlError, HerdrError, OSError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+    return "missing", None
+
+
+def _worker_window(store, attempt_id, command_id):
+    conn = store._connect()
+    try:
+        row = conn.execute(
+            """SELECT json_extract(payload_json,'$.expires_at') FROM events
+               WHERE attempt_id=? AND kind='member.native_window'
+                 AND json_extract(payload_json,'$.command_id')=?""",
+            (attempt_id, command_id)).fetchone()
+    finally:
+        conn.close()
+    if row:
+        return (datetime.fromisoformat(row[0]) - _SystemClock().now()).total_seconds()
+    return None
+
+
+def _reconcile_worker_native(
+    store: StateStore, member: dict[str, Any], command_id: str, *,
+    lease: _leader.Lease, wait_s: float = 15.0,
+) -> str:
+    """Inspect a submitted worker without modifying transport or replaying it."""
+    if not _managed_codex(member):
+        return "sealed"
+    attempt_id = member["attempt_id"]
+    try:
+        conn = store._connect()
+        try:
+            if conn.execute("SELECT 1 FROM events WHERE attempt_id=? AND kind='usage.collection_finalized'",
+                            (attempt_id,)).fetchone():
+                return "sealed"
+        finally:
+            conn.close()
+        remaining = _worker_window(store, attempt_id, command_id)
+        # An explicit inspect may read past expiry, without delaying a queued drain.
+        if remaining is not None and remaining > 0:
+            wait_s = min(wait_s, remaining)
+        outcome, agent = _poll_worker(store, member, time.monotonic() + min(wait_s, 15.0))
+        result = store.record_worker_native(
+            attempt_id=attempt_id, command_id=command_id, agent=agent,
+            outcome=outcome, lease=lease,
+        )
+    except (TeamctlError, _CoreError, sqlite3.Error, OSError, ValueError, TypeError):
+        raise TeamctlError("worker prompt submitted; inspection failed, inspect without resending") from None
+    if result in ("missing", "conflict"):
+        print(f"worker prompt submitted; native identity {result}; do not resend", file=sys.stderr)
+    return result
 
 
 def _stop_evidence(member: dict[str, Any], *, require_live_agent: bool) -> dict[str, Any]:
