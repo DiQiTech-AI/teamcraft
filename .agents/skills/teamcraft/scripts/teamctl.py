@@ -910,19 +910,47 @@ class StateStore:
                    payload: dict[str, Any]) -> Any:
         conn = self._connect()
         try:
-            view = _adapter.team_view(conn)
-            if view is None:
-                raise TeamctlError("team state disappeared during the operation")
-            member = view["members"].get(name)
-            if member is None:
-                raise TeamctlError(f"member is not recorded: {name}")
-            return _adapter.stage_claim(
-                conn, team_id=view["team_id"], member=name, stage=stage,
-                lease=lease, task_id=member.get("task_id"),
-                attempt_id=member.get("attempt_id"), payload=payload,
-            )
+            with _storage.transaction(conn):
+                view = _adapter.team_view(conn)
+                if view is None:
+                    raise TeamctlError("team state disappeared during the operation")
+                member = view["members"].get(name)
+                if member is None:
+                    raise TeamctlError(f"member is not recorded: {name}")
+                self._check_cloud_stage(conn, member, stage, lease)
+                return _adapter.stage_claim(
+                    conn, team_id=view["team_id"], member=name, stage=stage,
+                    lease=lease, task_id=member.get("task_id"),
+                    attempt_id=member.get("attempt_id"), payload=payload,
+                )
+        except _CoreError as exc:
+            raise TeamctlError(str(exc)) from exc
         finally:
             conn.close()
+
+    def _check_cloud_stage(self, conn, member, stage, lease, *, command_id=None):
+        """Fence first execution and resume against the same durable reservation."""
+        attempt_id = member.get("attempt_id")
+        if not attempt_id or stage not in (
+                _adapter.STAGE_SPLIT, _adapter.STAGE_START, _adapter.STAGE_PROMPT):
+            return
+        project_id = _adapter.project_id_for_root(conn, str(self.project_root))
+        selection = _scheduler.get_reserved_cloud_selection(conn, project_id, attempt_id)
+        if selection is None:
+            return
+        task_id = member["task_id"]
+        prior = conn.execute(
+            "SELECT id FROM commands WHERE kind=? AND json_extract(evidence_json,'$.attempt_id')=?",
+            (stage, attempt_id)).fetchall()
+        if [row[0] for row in prior] != ([command_id] if command_id else []):
+            raise TeamctlError(f"Task {task_id} Attempt {attempt_id} already claimed {stage}; inspect and reconcile")
+        _scheduler.validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease)
+        expected = build_routed_launch_args(
+            self.project_root, role=member["role"], kind=member["kind"],
+            user_args=(), selection=selection)
+        if (tuple(member.get("agent_args") or ()) != expected.agent_args
+                or member.get("opencode_config_content") != expected.opencode_config_content):
+            raise TeamctlError(f"Task {task_id} Attempt {attempt_id} launch arguments changed")
 
     def admit_ceo_bootstrap_effect(self, nonce: str, *, lease: _leader.Lease) -> None:
         conn = self._connect()
@@ -1038,6 +1066,15 @@ class StateStore:
                 raise TeamctlError("project disappeared after stage claim; refusing Herdr effect")
             _leader.require_project_lease(conn, lease, project_id)
             _adapter.recheck_prompt_binding(conn, command_id)
+            command = _commands.get_command(conn, command_id)
+            evidence = json.loads(command.evidence_json)
+            if evidence.get("attempt_id") and command.kind in (
+                    _adapter.STAGE_SPLIT, _adapter.STAGE_START, _adapter.STAGE_PROMPT):
+                name = json.loads(command.payload_json)["member"]
+                member = _adapter.team_view(conn)["members"][name]
+                if member.get("attempt_id") != evidence["attempt_id"]:
+                    raise TeamctlError("member changed after stage claim")
+                self._check_cloud_stage(conn, member, command.kind, lease, command_id=command_id)
         except _leader.StaleLeaderError as exc:
             self.stage_unknown(
                 command_id,
@@ -1051,6 +1088,9 @@ class StateStore:
         except _adapter.RuntimeAdapterError as exc:
             _adapter.stage_unknown(conn, command_id, note=f"pre-effect prompt binding refused: {exc}")
             _adapter.record_prompt_delivery(conn, command_id, "unknown", note=str(exc))
+            raise TeamctlError(str(exc)) from exc
+        except (_CoreError, TeamctlError) as exc:
+            _adapter.stage_unknown(conn, command_id, note=f"stage admission refused: {exc}")
             raise TeamctlError(str(exc)) from exc
         finally:
             conn.close()
@@ -1932,6 +1972,8 @@ def member_output(
 def validate_common_launch(
     args: argparse.Namespace,
 ) -> tuple[Path, str, str, list[str]]:
+    if not args.kind:
+        raise TeamctlError("--kind is required unless --scheduled-task-id is used")
     if not NAME_RE.fullmatch(args.name):
         raise TeamctlError("name must match [a-z][a-z0-9_-]{0,31}")
     if args.start_timeout_ms <= 3000 or args.start_timeout_ms > 300_000:
@@ -2232,8 +2274,11 @@ def _route_modifier_requested(args: argparse.Namespace) -> bool:
 def _validate_route_launch_args(args: argparse.Namespace) -> None:
     """Refuse route/override shapes before any project or Herdr side effect."""
 
+    if not args.kind:
+        raise TeamctlError("--kind is required unless --scheduled-task-id is used")
     if args.kind != "opencode":
-        raise TeamctlError("--route requires --kind opencode")
+        raise TeamctlError("cloud_task_required: approve a Task and pass --scheduled-task-id; "
+                           "ordinary --route requires --kind opencode")
     explicit = getattr(args, "opencode_model", None)
     reason = getattr(args, "route_override_reason", None)
     actor = getattr(args, "route_actor", None)
@@ -2329,6 +2374,8 @@ def _decide_launch_route(
     finally:
         conn.close()
 
+    if getattr(outcome, "locality", None) == "cloud":
+        raise TeamctlError("cloud_task_required: approve a Task and pass --scheduled-task-id")
     selection = outcome.decision.selection
     if selection is None or selection.harness != args.kind:
         raise TeamctlError(
@@ -2512,6 +2559,8 @@ def providers_probe(args: argparse.Namespace) -> int:
 
 
 def _launch_operation(args: argparse.Namespace) -> int:
+    if getattr(args, "scheduled_task_id", None):
+        return _scheduled_launch_operation(args)
     # Routing is opt-in.  A modifier without the switch is refused rather than
     # silently ignored; the no-route* path below is the historical path.
     routed = _route_requested(args)
@@ -2608,6 +2657,135 @@ def _launch_operation(args: argparse.Namespace) -> int:
         store.release_lease(lease)
 
 
+def _cloud_runtime_transports(harness: str) -> tuple[Any, ...]:
+    """Register only adapters implemented by this process.
+
+    The tuple is invocation-local and intentionally never reconstructed from a
+    Task or a command payload.
+    """
+    if (harness not in ("codex", "claude") or not callable(launch_reserved)
+            or not callable(build_routed_launch_args)):
+        raise TeamctlError("cloud_transport_unavailable")
+    preflight_kind(harness)
+    return (_scheduler.CloudTransport(harness),)
+
+
+def _scheduled_launch_operation(args: argparse.Namespace) -> int:
+    """Resolve the approved target before preflight, then consume it under one lease."""
+    if args.role == "ceo" or not NAME_RE.fullmatch(args.name):
+        raise TeamctlError("scheduled cloud launch requires a named worker")
+    if args.concurrency_limit <= 0 or not 3000 < args.start_timeout_ms <= 300000 or args.timeout_ms <= 0:
+        raise TeamctlError("invalid scheduled launch timeout or --concurrency-limit")
+    if (args.ownership or args.read_only or args.task is not None or args.task_file is not None
+            or args.brief_template or args.brief_value or args.route_actor
+            or args.route_override_reason or args.opencode_model):
+        raise TeamctlError("scheduled cloud launch refuses Task or route overrides")
+    responsibility = role_responsibility(args.role, args.responsibility)
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = store.ensure_project()
+    task_id = args.scheduled_task_id
+    attempt_id = None
+    try:
+        conn = store._connect()
+        try:
+            with _storage.transaction(conn, immediate=False):
+                task = _domain.get_task(conn, task_id)
+                if task.project_id != project_id:
+                    raise TeamctlError("scheduled Task belongs to another project")
+                attempt = _domain.occupying_attempt(conn, task_id)
+                attempt_id = attempt.id if attempt else None
+                try:
+                    grant = _scheduler._latest_cloud_grant(conn, project_id, task_id)
+                except _CoreError as exc:
+                    raise TeamctlError("cloud_approval_invalid") from exc
+                config = _scheduler.get_cloud_budget(conn, project_id)
+                if (not grant or not config or not config.enabled
+                        or _scheduler._local_redirect(conn, grant)):
+                    raise TeamctlError("cloud_intent_inactive")
+                if grant.projected is None:
+                    raise TeamctlError("cloud_reapproval_required")
+                selection = grant.approval.selection
+                if attempt and _scheduler.get_reserved_cloud_selection(
+                        conn, project_id, attempt_id) != selection:
+                    raise TeamctlError("cloud_intent_inactive")
+        finally:
+            conn.close()
+        canonical = root / RUNTIME_DIRECTORY_NAME / _dispatch_routing.CATALOG_FILENAME
+        if ((args.route_risk and args.route_risk != task.risk)
+                or (args.route_tag and sorted(set(args.route_tag)) != grant.binding["tags"])
+                or _route_catalog_path(args, root).resolve() != canonical.resolve()):
+            raise TeamctlError("scheduled cloud launch refuses route overrides")
+        if args.kind is not None and args.kind != selection.harness:
+            raise TeamctlError("--kind does not match the approved cloud selection")
+        build_routed_launch_args(root, role=args.role, kind=selection.harness,
+                                 user_args=args.agent_arg, selection=selection)
+        state = store.read_unlocked() or {}
+        existing = state.get("members", {}).get(args.name)
+        if existing:
+            if (not attempt or existing.get("attempt_id") != attempt_id
+                    or existing.get("task_id") != task_id or existing.get("kind") != selection.harness):
+                raise TeamctlError("member is bound to a different reservation")
+            with store.member_operation(args.name):
+                return _resume_operation(argparse.Namespace(
+                    **vars(args), prompt_action="inspect", split_action="inspect"))
+        if attempt and attempt.status != "created":
+            raise TeamctlError("existing cloud Attempt requires inspection")
+        # A committed reservation never needs a new catalog or route decision.
+        catalog = () if attempt else _dispatch_routing.load_catalog(canonical)
+        transports = _cloud_runtime_transports(selection.harness)
+        ensure_live_name_available(args.name)
+        session = current_session_identity()
+        parent = resolve_pane(args.from_pane)
+        ownership = json.loads(task.ownership_json)
+        lease = store.acquire_lease(args.name, _operation_ttl(
+            args.start_timeout_ms, args.timeout_ms, args.wait))
+        try:
+            if not attempt:
+                conn = store._connect()
+                try:
+                    with _storage.transaction(conn):
+                        latest = _scheduler._latest_cloud_grant(conn, project_id, task_id)
+                        config = _scheduler.get_cloud_budget(conn, project_id)
+                        if (latest != grant or not config or not config.enabled
+                                or _scheduler._local_redirect(conn, grant)):
+                            raise TeamctlError("cloud_intent_inactive")
+                        result = _scheduler.dispatch_ready(
+                            conn, project_id, lease, concurrency_limit=args.concurrency_limit,
+                            catalog=catalog, transports=transports, only_task_id=task_id)
+                        if result.attempts:
+                            attempt_id = result.attempts[0].id
+                            if _scheduler.get_reserved_cloud_selection(
+                                    conn, project_id, attempt_id) != selection:
+                                raise TeamctlError("approval_target_mismatch")
+                finally:
+                    conn.close()
+                if not attempt_id:
+                    reason = next((d.reason for d in result.deferred), "not dispatchable")
+                    raise TeamctlError(reason)
+            member = {
+                "name": args.name, "role": args.role, "responsibility": responsibility,
+                "kind": selection.harness, "task": task.description or task.title,
+                "ownership": ownership, "read_only": not ownership,
+                "cwd": str(root), "from_pane_id": parent["pane_id"], "agent_session": None,
+                "direction": args.direction, "start_timeout_ms": args.start_timeout_ms,
+                "live_state": "missing", "created_at": now_epoch(),
+                "updated_at": now_epoch(), "error": None,
+            }
+            assigned = launch_reserved(store, session, member, task_id=task_id,
+                                       attempt_id=attempt_id, lease=lease,
+                                       wait=args.wait, timeout_ms=args.timeout_ms)
+            output = member_output(store.read_unlocked(), assigned)
+            output.update(task_id=task_id, attempt_id=attempt_id)
+            print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+            return 0
+        finally:
+            store.release_lease(lease)
+    except (_CoreError, TeamctlError, ValueError, OSError) as exc:
+        scope = f"Task {task_id}" + (f" Attempt {attempt_id}" if attempt_id else "")
+        raise TeamctlError(f"{scope}: {exc}") from exc
+
+
 def launch_reserved(
     store: StateStore,
     session: dict[str, Any],
@@ -2653,9 +2831,21 @@ def launch_reserved(
             not isinstance(claim, str) for claim in task_ownership
         ):
             raise TeamctlError("reserved Task has invalid ownership_json")
-        normalized = normalize_ownership(task_ownership, bool(member.get("read_only")))
+        normalized = normalize_ownership(task_ownership, not task_ownership)
         if normalized != task_ownership:
             raise TeamctlError("reserved Task ownership is not canonical")
+        selection = _scheduler.get_reserved_cloud_selection(conn, project_id, attempt_id)
+        if selection:
+            _scheduler.validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease)
+            if conn.execute(
+                    "SELECT 1 FROM members WHERE attempt_id=? UNION ALL "
+                    "SELECT 1 FROM commands WHERE kind IN (?,?,?) "
+                    "AND json_extract(evidence_json,'$.attempt_id')=?",
+                    (attempt_id, _adapter.STAGE_SPLIT, _adapter.STAGE_START,
+                     _adapter.STAGE_PROMPT, attempt_id)).fetchone():
+                raise TeamctlError(f"Task {task_id} Attempt {attempt_id} already has a member; resume to inspect")
+    except _CoreError as exc:
+        raise TeamctlError(f"Task {task_id} Attempt {attempt_id}: {exc}") from exc
     finally:
         conn.close()
 
@@ -2668,6 +2858,20 @@ def launch_reserved(
             raise TeamctlError(f"member {field} does not match the reserved ID")
         assigned[field] = requested
     assigned["ownership"] = normalized
+    if selection:
+        assigned.update(task=task_record.description or task_record.title,
+                        read_only=not normalized, cwd=str(store.project_root))
+        if assigned.get("kind") not in (None, selection.harness):
+            raise TeamctlError("reserved member kind does not match its frozen cloud selection")
+        if any(assigned.get(k) is not None for k in
+               ("model", "config", "opencode_model", "opencode_config_content")):
+            raise TeamctlError("reserved cloud launch refuses model or config overrides")
+        assigned["kind"] = selection.harness
+        routed_args = build_routed_launch_args(
+            store.project_root, role=assigned["role"], kind=selection.harness,
+            user_args=tuple(assigned.get("agent_args") or ()), selection=selection)
+        assigned["agent_args"] = list(routed_args.agent_args)
+        assigned["opencode_config_content"] = routed_args.opencode_config_content
     assigned["phase"] = "reserved"
     assigned["pane_id"] = None
     assigned["terminal_id"] = None
@@ -2678,13 +2882,27 @@ def launch_reserved(
 
     # Reservation/linkage is written under the same supplied project lease.
     # RuntimeAdapter validates Task/Attempt identity inside that transaction.
-    with store.member_operation(name):
-        reserve_member(store, session, assigned, lease=lease)
-        assigned = split_for_member(assigned, store, session, lease=lease)
-        assigned = start_member(assigned, store, session, lease=lease)
-        assigned = prompt_member(
-            assigned, store, session, wait=wait, timeout_ms=timeout_ms, lease=lease,
-        )
+    def recheck():
+        if selection:
+            conn = store._connect()
+            try:
+                _scheduler.validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease)
+            finally:
+                conn.close()
+
+    try:
+        with store.member_operation(name):
+            recheck()
+            reserve_member(store, session, assigned, lease=lease)
+            recheck()
+            assigned = split_for_member(assigned, store, session, lease=lease)
+            recheck()
+            assigned = start_member(assigned, store, session, lease=lease)
+            recheck()
+            assigned = prompt_member(
+                assigned, store, session, wait=wait, timeout_ms=timeout_ms, lease=lease)
+    except (_CoreError, TeamctlError) as exc:
+        raise TeamctlError(f"Task {task_id} Attempt {attempt_id}: {exc}") from exc
     return assigned
 
 
@@ -2898,6 +3116,45 @@ def _reconcile_observed_stage(store: StateStore, name: str, stage: str,
                           resolved_ok=True, note=note)
 
 
+def _inspect_cloud_history(store, state, member, lease):
+    """Settle proven delivery before any retry. Never replay an ambiguous cloud effect."""
+    attempt_id = member.get("attempt_id")
+    if not attempt_id:
+        return False
+    conn = store._connect()
+    try:
+        project_id = _adapter.project_id_for_root(conn, str(store.project_root))
+        selection = _scheduler.get_reserved_cloud_selection(conn, project_id, attempt_id)
+        if not selection:
+            return False
+        if selection.harness != member["kind"]:
+            raise TeamctlError("recorded member differs from cloud reservation")
+        prompt = _adapter.latest_stage_command(conn, member["name"], _adapter.STAGE_PROMPT)
+        if prompt:
+            delivery = conn.execute(
+                "SELECT state FROM prompt_deliveries WHERE command_id=? AND attempt_id=?",
+                (prompt.id, attempt_id)).fetchone()
+            if delivery and delivery[0] == "submitted" and prompt.state in ("running", "unknown"):
+                store.reconcile_submitted_prompt(
+                    member["name"], prompt.id, lease=lease, actor="teamctl",
+                    reason="resume verified submitted cloud delivery")
+            action = "inspect the existing prompt delivery without resending"
+        elif (not member.get("pane_id")
+              and _adapter.latest_stage_command(conn, member["name"], _adapter.STAGE_SPLIT)):
+            action = "inspect the existing split command and layout without retrying"
+        else:
+            return False
+        output = member_output(state, member)
+        output.update(task_id=member["task_id"], attempt_id=attempt_id,
+                      prompt_action="inspect", next_action_required=action)
+        print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+        return True
+    except _CoreError as exc:
+        raise TeamctlError(f"Task {member['task_id']} Attempt {attempt_id}: {exc}") from exc
+    finally:
+        conn.close()
+
+
 def _resume_operation(args: argparse.Namespace) -> int:
     require_herdr()
     if args.wait and args.timeout_ms <= 0:
@@ -2927,6 +3184,8 @@ def _resume_operation(args: argparse.Namespace) -> int:
             # prompt_member still creates and consumes the one-use challenge
             # immediately around the Herdr delivery and identity recheck.
             store.require_ceo_bootstrap_pending(args.name)
+        if _inspect_cloud_history(store, state, member, lease):
+            return 0
         pane, agent = verify_recorded_occupant(member)
         if pane:
             _reconcile_observed_stage(
@@ -3185,6 +3444,8 @@ def launch(args: argparse.Namespace) -> int:
     require_herdr()
     root = resolve_project_root(args.cwd)
     store = StateStore(root)
+    if getattr(args, "scheduled_task_id", None):
+        return _scheduled_launch_operation(args)
     with store.member_operation(args.name):
         return _launch_operation(args)
 
@@ -5669,11 +5930,12 @@ def build_parser() -> argparse.ArgumentParser:
     launch_parser = commands.add_parser("launch")
     launch_parser.add_argument("--role", required=True, choices=ROLES)
     launch_parser.add_argument("--responsibility")
-    launch_parser.add_argument("--kind", required=True)
+    launch_parser.add_argument("--kind", required=False)
     launch_parser.add_argument("--name", required=True)
     tasks = launch_parser.add_mutually_exclusive_group(required=True)
     tasks.add_argument("--task")
     tasks.add_argument("--task-file")
+    tasks.add_argument("--scheduled-task-id", metavar="ID")
     launch_parser.add_argument("--cwd")
     launch_parser.add_argument("--from-pane")
     launch_parser.add_argument(
@@ -5712,6 +5974,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="required reason when routing with an explicit --opencode-model",
     )
     launch_parser.add_argument("--start-timeout-ms", type=int, default=30_000)
+    launch_parser.add_argument("--concurrency-limit", type=int, default=1,
+                               help="scheduler slots for --scheduled-task-id (default 1)")
     launch_parser.add_argument("--wait", action="store_true")
     launch_parser.add_argument("--timeout-ms", type=int, default=120_000)
     launch_parser.add_argument(

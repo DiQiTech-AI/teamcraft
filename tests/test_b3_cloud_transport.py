@@ -1,0 +1,555 @@
+"""B3 cloud reservation acceptance checks.
+
+The CLI tests use SQLite and fake Herdr effects alongside scheduler checks.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+import json
+import contextlib
+import io
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from dataclasses import replace
+from unittest import mock
+
+from teamcraft import (dispatch_routing, domain, escalation, events, leader, providers,
+                       router, scheduler, storage, usage, fresh_start, runtime_adapter)
+from tests.test_teamctl import TEAMCTL
+from teamcraft.errors import ConflictError, ValidationError
+
+
+class Clock:
+    def __init__(self):
+        self.value = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+
+    def now(self):
+        return self.value
+
+
+class CloudReservationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="tc-b3-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.clock = Clock()
+        self.db = self.root / "teamcraft.db"
+        storage.migrate_to_head(self.db)
+        self.conn = storage.connect(self.db)
+        self.addCleanup(self.conn.close)
+        self.project = domain.create_project(self.conn, "b3", str(self.root),
+                                             clock=self.clock)
+        self.lease = leader.acquire_or_renew(
+            self.conn, leader.project_scope(self.project.id), "b3",
+            ttl_seconds=300, clock=self.clock)
+        raw = domain.create_task(self.conn, self.project.id, "cloud work",
+                                 ownership_json='["src/b3/**"]', clock=self.clock)
+        self.task = domain.apply_task_event(
+            self.conn, raw.id, "dependencies_satisfied", expected_version=raw.version,
+            clock=self.clock)
+        self.selection = router.RouteSelection("codex", "openai", "gpt-test")
+        self.catalog = (dispatch_routing.CatalogEntry(
+            "codex", "openai", "gpt-test", "cloud", 3, 0),)
+        self.limits = escalation.BudgetLimits(max_input_tokens=150,
+                                              max_output_tokens=150,
+                                              max_cost_microunits=1500)
+        scheduler.configure_cloud_budget(
+            self.conn, self.project.id, self.lease, limits=self.limits,
+            actor="owner", reason="B3 acceptance", clock=self.clock)
+        self.ceo = SimpleNamespace(state="initialized", teamcraft_session_id="ceo-b3",
+                                   protocol_version="1.0.0")
+        self.init = mock.patch.object(scheduler.ceo_initialization,
+                                      "require_initialized", return_value=self.ceo)
+        self.init.start()
+        self.addCleanup(self.init.stop)
+        self._probe("harness", "codex", models=(), capabilities={
+            "event_stream": "supported", "prompt_ack": "supported"})
+        sessions = self.root / "sessions"
+        ledger = (sessions / "2026" / "12" / "15"
+                  / "rollout-test-11111111-2222-3333-4444-555555555555.jsonl")
+        ledger.parent.mkdir(parents=True)
+        stamp = self.clock.now().isoformat()
+        ledger.write_text("\n".join(json.dumps(item) for item in (
+            {"timestamp": stamp, "type": "session_meta", "payload": {
+                "id": "11111111-2222-3333-4444-555555555555",
+                "session_id": "11111111-2222-3333-4444-555555555555",
+                "model_provider": "openai"}},
+            {"timestamp": stamp, "type": "turn_context", "payload": {"model": "gpt-test"}},
+            {"timestamp": stamp, "type": "token_usage_record", "payload": {"usage": {
+                "input_tokens": 1, "cached_input_tokens": 0, "cache_write_input_tokens": 0,
+                "output_tokens": 1, "reasoning_output_tokens": 0, "total_tokens": 2}}},
+        )) + "\n", encoding="utf-8")
+        providers.record_capability_probe(
+            self.conn, self.project.id,
+            providers.probe_attested_provider("codex", "openai", ledger_path=ledger,
+                                              sessions_root=sessions, clock=self.clock))
+
+    def _probe(self, entity_type, name, *, models, capabilities):
+        snapshot = providers.CapabilitySnapshot(
+            entity_type, name, "1", None, models, {}, capabilities, "healthy", "ok",
+            "test", self.clock.now().isoformat(),
+            (self.clock.now() + timedelta(minutes=5)).isoformat())
+        providers.record_capability_probe(self.conn, self.project.id, snapshot)
+
+    def approve(self, *, projected=None):
+        return scheduler.approve_cloud_escalation(
+            self.conn, self.project.id, self.task.id, selection=self.selection,
+            limits=self.limits, actor="ceo:ceo-b3", reason="bounded cloud work",
+            idempotency_key="b3-grant", lease=self.lease, ceo_session_id="ceo-b3",
+            expected_version=self.task.version,
+            projected=projected or escalation.TokenUsage(
+                input_tokens=50, output_tokens=50, total_tokens=100, cost_microunits=500),
+            catalog=self.catalog, tags=(), required_capabilities=(), clock=self.clock)
+
+    def inputs(self):
+        return dict(catalog=self.catalog,
+                    transports=(scheduler.CloudTransport("codex"),), clock=self.clock)
+
+    def test_plan_is_read_only_and_dispatch_freezes_four_evidence_records(self):
+        command, _ = self.approve()
+        used = escalation.TokenUsage(input_tokens=100, output_tokens=100,
+                                     total_tokens=200, cost_microunits=1000)
+        with mock.patch.object(scheduler, "_durable_token_usage", return_value=used):
+            before = self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            self.assertEqual(scheduler.plan(self.conn, self.project.id, concurrency_limit=1,
+                                            **self.inputs()).selected_task_ids, (self.task.id,))
+            self.assertEqual(scheduler.plan(self.conn, self.project.id, concurrency_limit=1,
+                                            **self.inputs()).selected_task_ids, (self.task.id,))
+            self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], before)
+            result = scheduler.dispatch_ready(self.conn, self.project.id, self.lease,
+                                              concurrency_limit=1, **self.inputs())
+        self.assertEqual(len(result.attempts), 1)
+        attempt = result.attempts[0]
+        self.assertEqual(attempt.status, "created")
+        row = self.conn.execute("SELECT payload_json FROM events WHERE kind=?",
+                                (scheduler.CLOUD_RESERVED_EVENT,)).fetchone()
+        self.assertIsNotNone(row)
+        reserved = json.loads(row[0])
+        self.assertEqual((reserved["project_id"], reserved["task_id"], reserved["attempt_id"]),
+                         (self.project.id, self.task.id, attempt.id))
+        self.assertEqual(reserved["approval_command_id"], command.id)
+        self.assertEqual(scheduler.get_reserved_cloud_selection(
+            self.conn, self.project.id, attempt.id), self.selection)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM events WHERE kind=?",
+                         (dispatch_routing.ROUTE_DECIDED_EVENT,)).fetchone()[0], 1)
+
+    def test_transport_and_budget_refusals_never_create_attempt(self):
+        self.approve()
+        within = escalation.TokenUsage(input_tokens=100, output_tokens=100,
+                                       total_tokens=200, cost_microunits=1000)
+        with mock.patch.object(scheduler, "_durable_token_usage", return_value=within):
+            no_transport = scheduler.plan(self.conn, self.project.id, concurrency_limit=1,
+                                          catalog=self.catalog, transports=(), clock=self.clock)
+            self.assertEqual(no_transport.deferred[0].reason, "cloud_transport_unavailable")
+        over_used = escalation.TokenUsage(input_tokens=101, output_tokens=101,
+                                          total_tokens=202, cost_microunits=1001)
+        with mock.patch.object(scheduler, "_durable_token_usage", return_value=over_used):
+            over = scheduler.plan(self.conn, self.project.id, concurrency_limit=1,
+                                  catalog=self.catalog,
+                                  transports=(scheduler.CloudTransport("codex"),), clock=self.clock)
+        self.assertEqual(over.deferred[0].reason, "budget_exceeded")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+
+    def test_corrupt_reservation_never_falls_back_to_a_new_route(self):
+        self.approve()
+        used = escalation.TokenUsage(input_tokens=100, output_tokens=100,
+                                     total_tokens=200, cost_microunits=1000)
+        with mock.patch.object(scheduler, "_durable_token_usage", return_value=used):
+            attempt = scheduler.dispatch_ready(self.conn, self.project.id, self.lease,
+                                               concurrency_limit=1, **self.inputs()).attempts[0]
+        with storage.transaction(self.conn):
+            events.append_event(self.conn, scheduler.CLOUD_RESERVED_EVENT,
+                                project_id=self.project.id, task_id=self.task.id,
+                                attempt_id=attempt.id, payload_json="{}", clock=self.clock)
+        with self.assertRaises(ConflictError):
+            scheduler.get_reserved_cloud_selection(self.conn, self.project.id, attempt.id)
+
+    def charge(self, amount=100):
+        usage.record_usage(self.conn, self.project.id, usage.UsageRecord(
+            role="worker", source="billing", precision="exact", task_id=self.task.id,
+            input_tokens=amount, output_tokens=0, cost_microunits=0, currency="USD", price_version="v1",
+            recorded_at=self.clock.now().isoformat()))
+
+    def dispatch(self, **changes):
+        return scheduler.dispatch_ready(
+            self.conn, self.project.id, self.lease, concurrency_limit=1,
+            **{**self.inputs(), **changes})
+
+    def decisions(self):
+        return [json.loads(r[0]) for r in self.conn.execute(
+            "SELECT payload_json FROM events WHERE task_id=? AND kind=? ORDER BY seq",
+            (self.task.id, scheduler.CLOUD_DECISION_EVENT))]
+
+    def test_p3_equality_survives_reservation_without_self_charging(self):
+        grant, _ = self.approve()
+        self.charge()
+        attempt, = self.dispatch().attempts
+        self.assertEqual(self.decisions()[0]["used"]["input_tokens"], 100)
+        self.assertEqual(self.decisions()[0]["projected"]["input_tokens"], 50)
+        evidence = self.conn.execute(
+            "SELECT kind,task_id,project_id,payload_json FROM events WHERE attempt_id=?",
+            (attempt.id,)).fetchall()
+        self.assertCountEqual([e[0] for e in evidence], [
+            scheduler.CLOUD_RESERVED_EVENT, scheduler.CLOUD_DECISION_EVENT,
+            providers.ATTEMPT_CAPABILITY_EVENT, dispatch_routing.ROUTE_DECIDED_EVENT])
+        for _, tid, pid, raw in evidence:
+            self.assertEqual((tid, pid), (self.task.id, self.project.id))
+            self.assertEqual(json.loads(raw)["selection"], vars(self.selection))
+            self.assertEqual(json.loads(raw)["attempt_id"], attempt.id)
+        self.assertEqual(scheduler.cloud_dispatch_decision(
+            self.conn, self.project.id, self.task.id, **self.inputs()).reason_code,
+            "cloud_approval_consumed")
+        self.assertEqual(self.approve()[0].id, grant.id)
+        with mock.patch.object(dispatch_routing, "decide", side_effect=AssertionError):
+            self.assertEqual(scheduler.validate_reserved_cloud(
+                self.conn, self.project.id, self.task.id, attempt.id, self.lease,
+                clock=self.clock), self.selection)
+            self.charge(1)
+            with self.assertRaisesRegex(ConflictError, "budget_exceeded"):
+                scheduler.validate_reserved_cloud(
+                    self.conn, self.project.id, self.task.id, attempt.id, self.lease,
+                    clock=self.clock)
+
+    def test_fake_evaluate_and_denial_polling_are_separate_families(self):
+        self.approve()
+        for _ in range(2):
+            self.assertEqual(self.dispatch().deferred[0].reason, "budget_unknown_conservative_denied")
+            scenario = scheduler.evaluate_cloud_escalation(
+                self.conn, self.project.id, self.task.id, selection=self.selection,
+                locality="cloud", limits=self.limits, clock=self.clock,
+                used=escalation.TokenUsage(input_tokens=0, output_tokens=0, cost_microunits=0))
+            self.assertEqual(scenario.action, "authorized")
+        self.assertEqual([d["effect"] for d in self.decisions()],
+                         ["reservation_denied", "evidence_only_no_dispatch"])
+        self.charge(101)
+        self.assertEqual(self.dispatch().deferred[0].reason, "budget_exceeded")
+        self.assertIsNone(domain.occupying_attempt(self.conn, self.task.id))
+
+    def test_audit_tracks_selection_even_when_decision_digest_does_not(self):
+        for model in ("a", "a", "b", "a"):
+            scheduler.evaluate_cloud_escalation(
+                self.conn, self.project.id, self.task.id,
+                selection=replace(self.selection, model=model), locality="cloud",
+                limits=self.limits, used=escalation.TokenUsage(), clock=self.clock)
+        rows = self.decisions()
+        self.assertEqual([r["selection"]["model"] for r in rows], ["a", "b", "a"])
+        self.assertEqual(len({r["decision_digest"] for r in rows}), 1)
+        self.assertEqual(len({r["audit_digest"] for r in rows}), 2)
+
+    def test_catalog_missing_duplicate_and_expired_probe(self):
+        self.approve()
+        self.charge()
+        for catalog in ((), self.catalog * 2, (replace(self.catalog[0], model="other"),)):
+            self.assertEqual(self.dispatch(catalog=catalog).deferred[0].reason, "cloud_catalog_mismatch")
+        self.clock.value += timedelta(seconds=301)
+        self.lease = scheduler.acquire_or_renew(
+            self.conn, self.project.id, "b3", ttl_seconds=300, clock=self.clock)
+        self.assertEqual(self.dispatch().deferred[0].reason, "cloud_route_unavailable")
+        self.assertIn("reason_code", self.decisions()[-1]["route_reason"])
+        self.assertIsNone(domain.occupying_attempt(self.conn, self.task.id))
+
+    def test_new_invalid_event_does_not_restore_an_older_approval(self):
+        self.approve()
+        self.charge()
+        events.append_event(self.conn, scheduler.CLOUD_APPROVAL_EVENT,
+                            project_id=self.project.id, task_id=self.task.id, payload_json="{}")
+        self.assertEqual(self.dispatch().deferred[0].reason, "cloud_approval_invalid")
+
+    def test_plan_then_cap_drift(self):
+        self.approve()
+        self.charge()
+        plan = scheduler.plan(self.conn, self.project.id, concurrency_limit=1, **self.inputs())
+        self.assertEqual(plan.selected_task_ids, (self.task.id,))
+        scheduler.configure_cloud_budget(
+            self.conn, self.project.id, self.lease, limits=replace(self.limits, max_input_tokens=149),
+            actor="owner", reason="lower cap", clock=self.clock)
+        self.assertEqual(self.dispatch().deferred[0].reason, "approval_limits_mismatch")
+
+    def test_two_connections_one_winner(self):
+        self.approve()
+        self.charge()
+        barrier = Barrier(2)
+
+        def reserve():
+            conn = storage.connect(self.db)
+            try:
+                barrier.wait(timeout=5)
+                return scheduler.dispatch_ready(conn, self.project.id, self.lease,
+                                                concurrency_limit=1, **self.inputs()).attempts
+            finally:
+                conn.close()
+
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(reserve) for _ in range(2)]
+            self.assertCountEqual([len(f.result()) for f in futures], [1, 0])
+        self.assertEqual(len(self.decisions()), 1)
+
+    def test_abort_after_capability_binding_and_after_audit(self):
+        self.approve()
+        self.charge()
+        original = events.append_event_idempotent
+
+        def fail_after_bind(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if args[1] == providers.ATTEMPT_CAPABILITY_EVENT:
+                raise RuntimeError("after binding")
+            return result
+
+        with mock.patch.object(events, "append_event_idempotent", side_effect=fail_after_bind):
+            with self.assertRaisesRegex(RuntimeError, "after binding"):
+                self.dispatch()
+        with mock.patch.object(scheduler, "_write_cloud_reserved", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.dispatch()
+        self.assertEqual(domain.get_task(self.conn, self.task.id), self.task)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM events WHERE attempt_id IS NOT NULL"
+                                           ).fetchone()[0], 0)
+        self.assertIsNone(domain.occupying_attempt(self.conn, self.task.id))
+
+    def test_fences_pause_and_bad_transport(self):
+        self.approve()
+        self.charge()
+        with self.assertRaises(ValidationError):
+            self.dispatch(transports=self.inputs()["transports"] * 2)
+        with self.assertRaises(ValidationError):
+            scheduler.CloudTransport("codex", "other")
+        with mock.patch.object(scheduler.ceo_initialization, "require_initialized",
+                               side_effect=scheduler.ceo_initialization.CEOInitializationGateClosed):
+            with self.assertRaises(scheduler.ceo_initialization.CEOInitializationGateClosed):
+                self.dispatch()
+        scheduler.pause_schedule(self.conn, self.project.id, actor="owner", reason="pause",
+                                 idempotency_key="b3pause", clock=self.clock)
+        self.assertEqual(self.dispatch().deferred[0].reason, "scheduler_paused")
+        self.clock.value += timedelta(seconds=301)
+        with self.assertRaises(leader.StaleLeaderError):
+            self.dispatch()
+        self.assertFalse(self.decisions())
+
+    def test_only_task_id_preserves_project_ownership(self):
+        self.approve()
+        self.charge()
+        other = domain.create_task(self.conn, self.project.id, "local",
+                                   ownership_json='["src/b3/x"]', clock=self.clock)
+        domain.apply_task_event(self.conn, other.id, "dependencies_satisfied",
+                                expected_version=other.version, clock=self.clock)
+        local, = self.dispatch(only_task_id=other.id).attempts
+        self.assertIsNone(scheduler.get_reserved_cloud_selection(self.conn, self.project.id, local.id))
+        self.assertEqual(self.dispatch(only_task_id=self.task.id).deferred[0].reason,
+                         "ownership_conflict")
+        self.assertFalse(self.decisions())
+
+
+    def test_cap_149_is_exceeded_and_no_projection_is_not_free(self):
+        self.limits = replace(self.limits, max_input_tokens=149)
+        scheduler.configure_cloud_budget(
+            self.conn, self.project.id, self.lease, limits=self.limits,
+            actor="owner", reason="lower cap", clock=self.clock)
+        with self.assertRaises(ValidationError):
+            self.approve(projected=escalation.TokenUsage(output_tokens=0, cost_microunits=0))
+        self.approve()
+        self.charge()
+        self.assertEqual(self.dispatch().deferred[0].reason, "budget_exceeded")
+        self.assertFalse(domain.occupying_attempt(self.conn, self.task.id))
+
+    def test_lease_loss_at_audit_rolls_back_consumption(self):
+        self.approve()
+        self.charge()
+        write = scheduler._write_cloud_reserved
+
+        def expire(*args):
+            write(*args)
+            self.clock.value += timedelta(seconds=301)
+
+        with mock.patch.object(scheduler, "_write_cloud_reserved", side_effect=expire):
+            with self.assertRaises(leader.StaleLeaderError):
+                self.dispatch()
+        self.assertFalse(self.decisions())
+        self.assertEqual(domain.get_task(self.conn, self.task.id), self.task)
+
+
+class FakeHerdr:
+    def __init__(self):
+        self.effects = []
+        self.agents = {}
+        self.after = {}
+
+    def list_agents(self):
+        return list(self.agents.values())
+
+    def current_pane(self, target=None):
+        if target == "p1":
+            return self.agents.get("clouddev", {"pane_id": "p1", "terminal_id": "t1"})
+        return {"pane_id": "p0", "terminal_id": "t0"}
+
+    def layout(self, pane):
+        return {"result": {"layout": {"panes": [
+            {"pane_id": pane, "rect": {"width": 200, "height": 60}}]}}}
+
+    def record(self, stage):
+        self.effects.append(stage)
+        if stage in self.after:
+            self.after[stage]()
+
+    def split_pane(self, parent, direction, cwd, extra=()):
+        self.record("split")
+        return {"pane_id": "p1", "terminal_id": "t1"}
+
+    def process_info(self, pane):
+        return {"result": {"process_info": {
+            "shell_pid": 1, "foreground_processes": [{"pid": 1}], "foreground_process_group_id": 1}}}
+
+    def start_agent(self, name, kind, pane, timeout, argv):
+        self.argv = list(argv)
+        self.agents[name] = {
+            "name": name, "agent": kind, "pane_id": pane, "terminal_id": "t1",
+            "agent_status": "idle", "agent_session": {"kind": "native", "value": "n1"}}
+        self.record("start")
+
+    def get_agent(self, name):
+        return self.agents[name]
+
+    def get_pane(self, pane):
+        return self.current_pane(pane)
+
+    def prompt_agent(self, name, prompt, *, wait, timeout_ms):
+        self.prompt = prompt
+        self.record("prompt")
+
+
+class ScheduledCloudLaunchTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        fresh_start.initialize_project_root(str(self.root))
+        folder = self.root / ".teamcraft"
+        self.catalog = (dispatch_routing.CatalogEntry("codex", "openai", "gpt-test", "cloud", 3, 0),)
+        (folder / "routes.json").write_text(json.dumps([self.catalog[0].payload()]), encoding="utf-8")
+        self.conn = storage.connect(folder / "teamcraft.db")
+        self.addCleanup(self.conn.close)
+        self.pid = runtime_adapter.ensure_project(self.conn, str(self.root))
+        task = domain.create_task(self.conn, self.pid, "cloud cli", ownership_json='["src/cloud/**"]')
+        domain.recompute_ready(self.conn, self.pid)
+        self.task = domain.get_task(self.conn, task.id)
+        self.lease = scheduler.acquire_or_renew(self.conn, self.pid, "fixture", ttl_seconds=600)
+        self.selection = router.RouteSelection("codex", "openai", "gpt-test")
+        self.limits = escalation.BudgetLimits(max_input_tokens=150)
+        scheduler.configure_cloud_budget(self.conn, self.pid, self.lease, limits=self.limits,
+                                         actor="owner", reason="CLI cap")
+        now = datetime.now(timezone.utc)
+        times = (now.isoformat(), (now + timedelta(minutes=5)).isoformat())
+        self.harness = providers.CapabilitySnapshot(
+            "harness", "codex", "1", None, (), {},
+            {"event_stream": "supported", "prompt_ack": "supported"}, "healthy", "ok", "test", *times)
+        providers.record_capability_probe(self.conn, self.pid, self.harness)
+        providers.record_capability_probe(self.conn, self.pid, providers.CapabilitySnapshot(
+            "provider", "openai", None, "openai", ("gpt-test",),
+            {"model_catalog": "unknown", "session_ledger": "supported"},
+            {"inference_request": "supported", "event_stream": "unknown", "prompt_ack": "unknown"},
+            "healthy", "ledger_attested", "harness_ledger/codex/" + "a" * 64, *times))
+        self.herdr = FakeHerdr()
+        ceo = SimpleNamespace(state="initialized", teamcraft_session_id="ceo-cloud")
+        for obj, method, value in (
+                (scheduler.ceo_initialization, "require_initialized", ceo),
+                (TEAMCTL.StateStore, "require_ceo_initialized", ceo),
+                (TEAMCTL, "current_session_identity", {"socket_path": "/fake/herdr"}),
+                (TEAMCTL, "_herdr_adapter", self.herdr),
+                (TEAMCTL, "require_herdr", None), (TEAMCTL, "preflight_kind", None)):
+            patch = mock.patch.object(obj, method, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        scheduler.approve_cloud_escalation(
+            self.conn, self.pid, task.id, selection=self.selection, limits=self.limits,
+            actor="ceo:ceo-cloud", reason="CLI reservation", idempotency_key="scheduled-grant",
+            lease=self.lease, ceo_session_id="ceo-cloud", expected_version=self.task.version,
+            projected=escalation.TokenUsage(input_tokens=50), catalog=self.catalog)
+        usage.record_usage(self.conn, self.pid, usage.UsageRecord(
+            role="worker", source="billing", precision="exact", task_id=task.id,
+            input_tokens=100, recorded_at=times[0]))
+
+    def invoke(self, *extra, expected=0):
+        args = ["launch", "--role", "developer", "--name", "clouddev", "--route",
+                "--scheduled-task-id", self.task.id, "--cwd", str(self.root), *extra]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(TEAMCTL.main(args), expected, err.getvalue())
+        return err.getvalue()
+
+    def test_takeover_replay_and_frozen_argv(self):
+        attempt, = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=1, catalog=self.catalog,
+            transports=(scheduler.CloudTransport("codex"),)).attempts
+        scheduler.release(self.conn, self.lease)
+        with mock.patch.object(dispatch_routing, "decide", side_effect=AssertionError):
+            self.invoke()
+            self.invoke("--kind", "codex")
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.herdr.agents["clouddev"]["agent"], "codex")
+        self.assertEqual(self.herdr.argv, ["-m", "gpt-test"])
+        self.assertIn(attempt.id, self.herdr.prompt)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
+
+    def test_preflight_override_and_lift_do_not_consume(self):
+        for args in [("--kind", "claude"), ("--agent-arg=-mX",), ("--route-tag", "other"),
+                     ("--ownership", "other"), ("--concurrency-limit", "0")]:
+            self.invoke(*args, expected=1)
+        scheduler.configure_cloud_budget(self.conn, self.pid, self.lease, limits=self.limits,
+                                         enabled=False, actor="owner", reason="lift")
+        scheduler.release(self.conn, self.lease)
+        self.assertIn("cloud_intent_inactive", self.invoke(expected=1))
+        self.assertFalse(self.herdr.effects)
+        self.assertIsNone(domain.occupying_attempt(self.conn, self.task.id))
+
+    def test_split_timeout_is_inspect_only(self):
+        scheduler.release(self.conn, self.lease)
+        self.herdr.after["split"] = mock.Mock(side_effect=TEAMCTL.TeamctlError("timeout"))
+        self.invoke(expected=1)
+        self.invoke()
+        self.assertEqual(self.herdr.effects, ["split"])
+        self.assertEqual(self.conn.execute("SELECT state FROM commands WHERE kind=?",
+                                          (runtime_adapter.STAGE_SPLIT,)).fetchone()[0], "unknown")
+
+    def test_probe_superseded_after_start_stops_prompt(self):
+        scheduler.release(self.conn, self.lease)
+        self.herdr.after["start"] = lambda: providers.record_capability_probe(
+            self.conn, self.pid, replace(self.harness, version="2"))
+        self.assertIn("cloud_route_unavailable", self.invoke(expected=1))
+        self.assertEqual(self.herdr.effects, ["split", "start"])
+
+    def test_lease_loss_during_prompt_never_resends(self):
+        scheduler.release(self.conn, self.lease)
+
+        def lose_lease():
+            lease = leader.current_lease(self.conn, leader.project_scope(self.pid))
+            scheduler.release(self.conn, lease)
+
+        self.herdr.after["prompt"] = lose_lease
+        self.invoke(expected=1)
+        self.invoke()
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.conn.execute("SELECT state FROM commands WHERE kind=?",
+                                          (runtime_adapter.STAGE_PROMPT,)).fetchone()[0], "unknown")
+
+
+    def test_fresh_cli_dispatch_and_replay(self):
+        scheduler.release(self.conn, self.lease)
+        self.invoke("--kind", "codex", "--concurrency-limit", "2")
+        self.invoke()
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
+
+    def test_expired_probe_before_takeover_retains_created_attempt(self):
+        attempt, = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=1, catalog=self.catalog,
+            transports=(scheduler.CloudTransport("codex"),)).attempts
+        scheduler.release(self.conn, self.lease)
+        later = datetime.now(timezone.utc) + timedelta(minutes=6)
+        with mock.patch.object(scheduler.SystemClock, "now", return_value=later):
+            error = self.invoke(expected=1)
+        self.assertIn("cloud_route_unavailable", error)
+        self.assertIn(attempt.id, error)
+        self.assertEqual(domain.get_attempt(self.conn, attempt.id).status, "created")
+        self.assertFalse(self.herdr.effects)

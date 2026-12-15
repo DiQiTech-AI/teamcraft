@@ -10,12 +10,8 @@ gate, the cloud-escalation authorization surface (including the durable
 project cloud budget and its enforcement AT the reservation boundary), and the
 CEO wake-budget advisory below.  They consume durable facts (Attempts, final
 WorkerReports, confirmed recovery Commands, the M2-09 Wake inbox) through the
-pure ``teamcraft.escalation`` decision layer and emit audit Events.  None of
-them creates an Attempt, admits/sends a Wake, or calls a provider: no cloud
-transport exists in this runtime, so a cloud-intent reservation is refused
-fail-closed (unknown usage denies; even a fully authorized escalation is
-refused as ``cloud_transport_unavailable``) rather than being silently
-relabeled as local execution.
+pure ``teamcraft.escalation`` decision layer and emit audit Events.
+Cloud reservations freeze a route for later launch by teamctl.
 """
 
 from __future__ import annotations
@@ -23,13 +19,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import asdict, dataclass
+from contextlib import nullcontext
+from dataclasses import asdict, dataclass, replace
 from datetime import timezone
 from pathlib import PurePosixPath
 import unicodedata
 
 from . import (ceo_initialization, commands, dispatch_routing, domain, escalation, events, harness_usage, leader,
-               recovery, router, usage, wake)
+               providers, recovery, router, usage, wake)
 from .clock import Clock, SystemClock
 from .errors import ConflictError, NotFoundError, ValidationError
 from .ids import require_entity_id
@@ -105,7 +102,7 @@ def _now_iso(clock: Clock | None) -> str:
     return clock.now().astimezone(timezone.utc).isoformat()
 
 
-def _canonical_json(value: dict) -> str:
+def _canonical_json(value: dict | str) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True,
                      separators=(",", ":"))
 
@@ -344,16 +341,55 @@ def _active_owners(conn: TeamCraftConnection, project_id: str) -> list[tuple[str
     return owners
 
 
+@dataclass(frozen=True)
+class CloudTransport:
+    harness: str
+    adapter: str = "teamctl.launch_reserved"
+
+    def __post_init__(self):
+        if self.harness not in ("codex", "claude") or self.adapter != "teamctl.launch_reserved":
+            raise ValidationError("unknown cloud transport")
+
+
+def _validate_transports(transports):
+    if (not isinstance(transports, tuple)
+            or not all(isinstance(t, CloudTransport) for t in transports)
+            or len(set(transports)) != len(transports)):
+        raise ValidationError("invalid or duplicate cloud transport")
+
+
+@dataclass(frozen=True)
+class CloudGate:
+    allowed: bool
+    decision: escalation.CloudDecision | None
+    reason_code: str | None
+    outcome: dispatch_routing.RouteOutcome | None
+    approval_command_id: str | None
+
+
+@dataclass(frozen=True)
+class _ReservationFacts:
+    gate: CloudGate
+    selection: router.RouteSelection | None = None
+    used: escalation.TokenUsage = escalation.TokenUsage()
+    projected: escalation.TokenUsage | None = None
+    route_reason: dict | None = None
+
+
 def _plan_snapshot(
     conn: TeamCraftConnection,
     project_id: str,
     *,
     concurrency_limit: int,
+    catalog=(), transports=(), clock=None, only_task_id: str | None = None,
+    denials: dict[str, _ReservationFacts] | None = None,
 ) -> Plan:
     """Build a plan from the caller's already-open consistent snapshot."""
     if not isinstance(concurrency_limit, int) or isinstance(concurrency_limit, bool) or concurrency_limit <= 0:
         raise ValueError("concurrency_limit must be a positive integer")
-    queue = domain.ready_queue(conn, project_id)
+    _validate_transports(transports)
+    queue = [t for t in domain.ready_queue(conn, project_id)
+             if only_task_id is None or t.id == only_task_id]
     # M3-04 dispatch gate: while the project's durable control row says
     # paused, NO task is selected — every otherwise-ready task is deferred
     # with an explicit reason so the pause is observable, not silent.
@@ -386,11 +422,12 @@ def _plan_snapshot(
         # durable project budget plus a task-bound cloud approval put this
         # Task on a cloud route, approval/budget/transport are enforced
         # here — fail closed, never a relabeled local dispatch.
-        cloud_ok, cloud_gate = _cloud_reservation_gate(conn, project_id,
-                                                      task.id)
-        if not cloud_ok:
-            assert cloud_gate is not None
-            deferred.append(DeferredTask(task.id, cloud_gate.reason_code))
+        facts = _reservation_facts(
+            conn, project_id, task.id, catalog=catalog, transports=transports, clock=clock)
+        if not facts.gate.allowed:
+            if denials is not None:
+                denials[task.id] = facts
+            deferred.append(DeferredTask(task.id, facts.gate.reason_code))
             continue
         claims = _claims(task.ownership_json)
         conflicts = sorted({
@@ -417,10 +454,13 @@ def plan(
     project_id: str,
     *,
     concurrency_limit: int,
+    catalog=(), transports=(), clock=None, only_task_id: str | None = None,
 ) -> Plan:
     """Read-only deterministic plan from one stable SQLite snapshot."""
     with transaction(conn, immediate=False):
-        return _plan_snapshot(conn, project_id, concurrency_limit=concurrency_limit)
+        return _plan_snapshot(conn, project_id, concurrency_limit=concurrency_limit,
+                              catalog=catalog, transports=transports, clock=clock,
+                              only_task_id=only_task_id)
 
 
 def dispatch_ready(
@@ -430,6 +470,7 @@ def dispatch_ready(
     *,
     concurrency_limit: int,
     clock: Clock | None = None,
+    catalog=(), transports=(), only_task_id: str | None = None,
 ) -> DispatchResult:
     """Reserve eligible READY tasks atomically, rechecking fencing at write time."""
     if lease.scope != project_scope(project_id):
@@ -438,16 +479,21 @@ def dispatch_ready(
         raise ValueError("concurrency_limit must be a positive integer")
     attempts: list[domain.Attempt] = []
     deferred: list[DeferredTask] = []
-    with transaction(conn):
+    with nullcontext() if conn.in_transaction else transaction(conn):
         # Recompute under the IMMEDIATE lock. No gap exists between checking
         # quota/ownership and making each reservation.
         leader.require_project_lease(conn, lease, project_id, clock=clock)
         ceo_initialization.require_initialized(conn, project_id)
         for task in domain.list_tasks(conn, project_id, status="running"):
+            if only_task_id is not None and task.id != only_task_id:
+                continue
             used = int(conn.execute("SELECT COUNT(*) FROM attempts WHERE task_id = ?", (task.id,)).fetchone()[0])
             if used >= task.max_attempts and domain.occupying_attempt(conn, task.id) is None:
                 recovery.escalate_attempt_limit(conn, task.id, lease=lease, clock=clock)
-        current = _plan_snapshot(conn, project_id, concurrency_limit=concurrency_limit)
+        inputs = dict(catalog=catalog, transports=transports, clock=clock)
+        denials = {}
+        current = _plan_snapshot(conn, project_id, concurrency_limit=concurrency_limit,
+                                 only_task_id=only_task_id, denials=denials, **inputs)
         deferred.extend(current.deferred)
         for item in current.deferred:
             if item.reason == "max_attempts_reached":
@@ -455,6 +501,9 @@ def dispatch_ready(
                 leader.require_project_lease(conn, lease, project_id, clock=clock)
                 if task.status == "ready":
                     recovery.escalate_attempt_limit(conn, task.id, lease=lease, clock=clock)
+            elif item.task_id in denials:
+                task = domain.get_task(conn, item.task_id)
+                _audit_reservation(conn, task, denials[item.task_id], None, clock)
         for task_id in current.selected_task_ids:
             # The domain API joins this transaction. Fence immediately at the
             # write boundary before each reservation as well as at admission.
@@ -471,15 +520,19 @@ def dispatch_ready(
             if not allowed:
                 deferred.append(DeferredTask(task_id, gate.reason_code))
                 continue
-            cloud_ok, cloud_gate = _cloud_reservation_gate(conn, project_id,
-                                                          task_id)
-            if not cloud_ok:
-                assert cloud_gate is not None
-                deferred.append(DeferredTask(task_id, cloud_gate.reason_code))
+            facts = _reservation_facts(conn, project_id, task_id, **inputs)
+            if not facts.gate.allowed:
+                deferred.append(DeferredTask(task_id, facts.gate.reason_code))
+                _audit_reservation(conn, task, facts, None, clock)
                 continue
-            attempts.append(domain.create_attempt(
-                conn, task_id, expected_version=task.version, clock=clock,
-            ))
+            attempt = domain.create_attempt(
+                conn, task_id, expected_version=task.version, clock=clock)
+            if facts.gate.outcome is not None:
+                dispatch_routing.commit(conn, attempt.id, facts.gate.outcome, clock=clock)
+                _audit_reservation(conn, task, facts, attempt.id, clock)
+                _write_cloud_reserved(conn, task, attempt, facts.gate, clock)
+            attempts.append(attempt)
+        leader.require_project_lease(conn, lease, project_id, clock=clock)
     return DispatchResult(lease, tuple(attempts), tuple(deferred))
 
 
@@ -488,11 +541,15 @@ class Scheduler:
 
     def __init__(self, conn: TeamCraftConnection, project_id: str,
                  holder_id: str, *, concurrency_limit: int,
-                 ttl_seconds: int = 30, clock: Clock | None = None) -> None:
+                 ttl_seconds: int = 30, clock: Clock | None = None,
+                 catalog=(), transports=()) -> None:
         if not isinstance(concurrency_limit, int) or isinstance(concurrency_limit, bool) or concurrency_limit <= 0:
             raise ValueError("concurrency_limit must be a positive integer")
         if ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")
+        _validate_transports(transports)
+        self.catalog = tuple(catalog)
+        self.transports = transports
         self.conn = conn
         self.project_id = project_id
         self.holder_id = holder_id
@@ -539,6 +596,7 @@ class Scheduler:
         return dispatch_ready(
             self.conn, self.project_id, lease,
             concurrency_limit=self.concurrency_limit, clock=self.clock,
+            catalog=self.catalog, transports=self.transports,
         )
 
 
@@ -664,7 +722,7 @@ CLOUD_APPROVAL_EVENT = "escalation.cloud_approved"
 CLOUD_DECISION_EVENT = "escalation.cloud_decision"
 
 
-def _sha256(value: dict) -> str:
+def _sha256(value: dict | str) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
 
 
@@ -923,19 +981,56 @@ class _CloudGrant:
     requested_at: str
     binding: dict
     projected: escalation.TokenUsage | None
+    command_id: str
+    binding_digest: str
 
 
 def _latest_cloud_grant(conn, project_id, task_id) -> _CloudGrant | None:
-    """Order replacements by event sequence. Never fall back past broken evidence."""
+    """Event sequence orders replacements. An orphan grant cannot enable fallback."""
     row = conn.execute(
-        "SELECT payload_json FROM events WHERE project_id=? AND task_id=? AND kind=?"
+        "SELECT payload_json,attempt_id FROM events WHERE project_id=? AND task_id=? AND kind=?"
         " ORDER BY seq DESC LIMIT 1", (project_id, task_id, CLOUD_APPROVAL_EVENT),
     ).fetchone()
-    if row is None:
+    orphan = conn.execute("""
+        SELECT 1 FROM commands c WHERE kind=? AND state='confirmed'
+        AND (CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json,'$.task_id') END=?
+          OR CASE WHEN json_valid(c.evidence_json) THEN json_extract(c.evidence_json,'$.task_id') END=?)
+        AND NOT EXISTS (SELECT 1 FROM events e WHERE e.project_id=? AND e.task_id=? AND e.kind=?
+          AND CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.command_id') END=c.id)
+        LIMIT 1""", (CLOUD_APPROVAL_COMMAND_KIND, task_id, task_id, project_id, task_id,
+                     CLOUD_APPROVAL_EVENT)).fetchone()
+    if orphan:
+        raise ConflictError("missing cloud approval event")
+    if not row:
         return None
+    grant = _parse_cloud_grant(conn, project_id, task_id, row)
+    if conn.execute(
+            "SELECT COUNT(*) FROM events WHERE project_id=? AND task_id=? AND kind=? "
+            "AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.command_id') END=?",
+            (project_id, task_id, CLOUD_APPROVAL_EVENT, grant.command_id)).fetchone()[0] != 1:
+        raise ConflictError("duplicate cloud approval")
+    return grant
+
+
+def _cloud_grant_by_id(conn, project_id, task_id, command_id):
+    rows = conn.execute("""
+        SELECT payload_json,attempt_id FROM events WHERE project_id=? AND task_id=? AND kind=?
+        AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.command_id') END=?
+        """, (project_id, task_id, CLOUD_APPROVAL_EVENT, command_id)).fetchall()
+    if len(rows) != 1:
+        raise ConflictError("missing or duplicate approval event")
+    return _parse_cloud_grant(conn, project_id, task_id, rows[0])
+
+
+def _parse_cloud_grant(conn, project_id, task_id, row):
     try:
+        if row[1] is not None:
+            raise ConflictError("invalid cloud approval scope")
         payload = json.loads(row[0])
-        command = commands.get_command(conn, payload.pop("command_id"))
+        command_id = payload.pop("command_id")
+        if not isinstance(command_id, str):
+            raise ConflictError("invalid cloud command id")
+        command = commands.get_command(conn, command_id)
         result = json.loads(command.result_json or "{}")
         if (command.kind != CLOUD_APPROVAL_COMMAND_KIND or command.state != "confirmed"
                 or payload["project_id"] != project_id or payload["task_id"] != task_id
@@ -949,20 +1044,33 @@ def _latest_cloud_grant(conn, project_id, task_id) -> _CloudGrant | None:
             actor=payload["actor"], reason=payload["reason"])
         projected = None
         if payload.get("schema_version") == 2:
+            evidence = json.loads(command.evidence_json)
+            if (type(payload["task_version"]) is not int or payload["task_version"] < 0
+                    or type(payload["next_attempt_no"]) is not int or payload["next_attempt_no"] < 1
+                    or evidence != dict(project_id=project_id, task_id=task_id,
+                                        task_version=payload["task_version"], digest=digest)
+                    or not re.fullmatch("[a-f0-9]{64}", payload["catalog_digest"])
+                    or escalation.BudgetLimits(**payload["limits"]).payload() != payload["limits"]
+                    or any(_cloud_identifiers(tuple(payload[k]), k) != payload[k]
+                           for k in ("tags", "required_capabilities"))):
+                raise ConflictError("invalid cloud grant facts")
             raw = payload["projected"]
             projected = escalation.TokenUsage(**{k: raw[k] for k in (
                 "input_tokens", "output_tokens", "total_tokens", "cost_microunits")})
-            if (raw["known"] is not projected.is_known
+            if (raw != projected.payload() or raw["known"] is not projected.is_known
                     or payload["actor"] != "ceo:" + payload["ceo_session_id"]):
                 raise ConflictError("invalid CEO approval binding")
             expected = _sha256({"contract": "cloud-escalation-approval-v2", **payload})
         else:
+            if "schema_version" in payload:
+                raise ConflictError("unsupported grant schema")
             expected = _sha256({"contract": "cloud-escalation-approval-v1",
                                 **{k: payload[k] for k in (
                                     "project_id", "task_id", "selection", "limits")}})
         if digest != expected:
             raise ConflictError("cloud approval digest mismatch")
-        return _CloudGrant(approval, payload["limits"], command.requested_at, payload, projected)
+        return _CloudGrant(approval, payload["limits"], command.requested_at, payload, projected,
+                           command.id, digest)
     except (KeyError, AttributeError, TypeError, ValueError, NotFoundError, ValidationError) as exc:
         raise ConflictError("invalid cloud approval evidence") from exc
 
@@ -974,21 +1082,33 @@ def _durable_cloud_approval(conn, project_id, task_id):
     return grant.approval, grant.limits, grant.requested_at
 
 
-def _last_cloud_decision_digest(conn: TeamCraftConnection,
-                               task_id: str) -> str | None:
-    row = conn.execute(
-        "SELECT payload_json FROM events WHERE kind = ? AND task_id = ?"
-        " ORDER BY seq DESC LIMIT 1",
-        (CLOUD_DECISION_EVENT, task_id),
+def _audit_cloud(conn, project_id, task_id, decision, selection, used, projected,
+                 effect, command_id, attempt_id, route_reason, clock):
+    payload = dict(decision.payload(), task_id=task_id,
+                   selection=asdict(selection) if selection else None,
+                   decision_digest=decision.decision_digest, effect=effect,
+                   approval_command_id=command_id, attempt_id=attempt_id,
+                   route_reason=route_reason, used=used.payload(),
+                   projected=projected.payload() if projected else None)
+    payload["audit_digest"] = _sha256(payload)
+    row = conn.execute("""
+        SELECT json_extract(payload_json,'$.audit_digest') FROM events
+        WHERE project_id=? AND task_id=? AND kind=?
+          AND CASE WHEN json_valid(payload_json) THEN
+            (json_extract(payload_json,'$.effect')='evidence_only_no_dispatch') END=?
+        ORDER BY seq DESC LIMIT 1""",
+        (project_id, task_id, CLOUD_DECISION_EVENT, effect == "evidence_only_no_dispatch")
     ).fetchone()
-    if row is None:
-        return None
-    try:
-        payload = json.loads(str(row[0]))
-    except (TypeError, json.JSONDecodeError):
-        return None
-    digest = payload.get("decision_digest") if isinstance(payload, dict) else None
-    return str(digest) if isinstance(digest, str) else None
+    if row and row[0] == payload["audit_digest"]:
+        return
+    events.append_event(conn, CLOUD_DECISION_EVENT, project_id=project_id, task_id=task_id,
+                        attempt_id=attempt_id, payload_json=_canonical_json(payload), clock=clock)
+
+
+def _audit_reservation(conn, task, facts, attempt_id, clock):
+    _audit_cloud(conn, task.project_id, task.id, facts.gate.decision, facts.selection,
+                 facts.used, facts.projected, "reserved" if attempt_id else "reservation_denied",
+                 facts.gate.approval_command_id, attempt_id, facts.route_reason, clock)
 
 
 def evaluate_cloud_escalation(
@@ -1004,43 +1124,31 @@ def evaluate_cloud_escalation(
     policy: escalation.EscalationPolicy | None = None,
     clock: Clock | None = None,
 ) -> escalation.CloudDecision:
-    """Conservative, fail-closed cloud authorization for one Task.
+    """Audit a scenario only. Caller-provided quantities never authorize dispatch."""
+    with nullcontext() if conn.in_transaction else transaction(conn):
+        decision = _evaluate_cloud_facts(
+            conn, project_id, task_id, selection=selection, locality=locality,
+            limits=limits, used=used, projected=projected, policy=policy)
+        grant = _latest_cloud_grant(conn, project_id, task_id)
+        _audit_cloud(conn, project_id, task_id, decision, selection, used, projected,
+                     "evidence_only_no_dispatch", grant.command_id if grant else None,
+                     None, None, clock)
+        return decision
 
-    Fixed order (owned by ``escalation.authorize_cloud_escalation``):
-    locality, unresolved UNKNOWN Attempt, durable approval presence and exact
-    route binding, then the budget.  Unknown usage is denied exactly like
-    exceeded usage (never summed as zero or treated as free); a null cap is
-    reported as unconstrained, never as proven headroom.  Additionally, the
-    budget caps presented here must match the caps pinned into the durable
-    approval (``approval_limits_mismatch`` otherwise).
 
-    The decision is evidence ONLY: even ``authorized`` reserves nothing.  No
-    cloud transport exists in this runtime, so there is no provider to call;
-    any future dispatcher must still pass the READY state, Leader fence,
-    quotas, and :func:`dispatch_ready`'s reservation path.  Identical inputs
-    replay to an identical decision digest; the audit event is written only
-    when the digest changes, so repeated polling cannot spam the Wake stream.
-    """
+def _evaluate_cloud_facts(conn, project_id, task_id, *, selection, locality, limits,
+                          used, projected, policy) -> escalation.CloudDecision:
     policy = policy if policy is not None else escalation.EscalationPolicy()
     if not isinstance(selection, router.RouteSelection):
         raise ValidationError("selection must be a RouteSelection")
     task_id = require_entity_id(task_id)
 
-    def _read_facts():
+    with nullcontext() if conn.in_transaction else transaction(conn, immediate=False):
         task = domain.get_task(conn, task_id)
         if task.project_id != project_id:
             raise ValidationError("task does not belong to this project")
-        return _latest_failure_fact(conn, task.id)
-
-    if conn.in_transaction:
-        latest = _read_facts()
-        approval, stored_limits, _requested_at = _durable_cloud_approval(
-            conn, project_id, task_id)
-    else:
-        with transaction(conn, immediate=False):
-            latest = _read_facts()
-            approval, stored_limits, _requested_at = _durable_cloud_approval(
-                conn, project_id, task_id)
+        latest = _latest_failure_fact(conn, task.id)
+        approval, stored_limits, _ = _durable_cloud_approval(conn, project_id, task_id)
 
     request = escalation.CloudEscalationRequest(
         selection=selection, locality=locality, limits=limits, used=used,
@@ -1055,26 +1163,6 @@ def evaluate_cloud_escalation(
             usage_known=decision.usage_known,
         )
 
-    payload = decision.payload()
-    payload["task_id"] = task_id
-    payload["selection"] = asdict(selection)
-    payload["decision_digest"] = decision.decision_digest
-    payload["effect"] = "evidence_only_no_dispatch"
-    digest = decision.decision_digest
-
-    def _audit() -> None:
-        if _last_cloud_decision_digest(conn, task_id) == digest:
-            return
-        events.append_event(
-            conn, CLOUD_DECISION_EVENT, project_id=project_id, task_id=task_id,
-            payload_json=_canonical_json(payload), clock=clock,
-        )
-
-    if conn.in_transaction:
-        _audit()
-    else:
-        with transaction(conn):
-            _audit()
     return decision
 
 
@@ -1263,98 +1351,137 @@ def _latest_retry_approval_requested_at(conn: TeamCraftConnection,
     return latest
 
 
-def _cloud_reservation_gate(
-    conn: TeamCraftConnection, project_id: str, task_id: str,
-) -> tuple[bool, escalation.CloudDecision | None]:
-    """Cloud approval+budget enforcement AT the reservation boundary.
+def _cloud_reservation_gate(conn, project_id, task_id, *, catalog=(), transports=(),
+                            clock=None) -> CloudGate:
+    with nullcontext() if conn.in_transaction else transaction(conn, immediate=False):
+        return _reservation_facts(conn, project_id, task_id, catalog=catalog,
+                                  transports=transports, clock=clock).gate
 
-    Returns ``(reservation_allowed, decision_or_None)``:
 
-    * no durable budget configured, or an explicit lift — cloud is not in
-      play; local-first dispatch stands (the bounded retry gate above still
-      requires the human ``recovery.retry_approved`` disposition for any
-      retry);
-    * no task-bound cloud approval — no cloud intent exists, and a local
-      reservation spends no cloud budget;
-    * a confirmed local retry approval STRICTLY NEWER than the cloud
-      approval — the human re-directed this retry to local; the cloud
-      intent is superseded;
-    * otherwise the durable cloud approval binds this Task to a cloud route
-      and the full conservative evaluation runs against the CONFIGURED
-      project caps: unresolved UNKNOWN Attempt denies; missing approval
-      denies; unknown usage denies (never summed as zero); exceeded caps
-      deny; caps that no longer match what the approval was pinned against
-      deny (``approval_limits_mismatch``); and even a fully authorized
-      escalation denies with ``cloud_transport_unavailable`` because this
-      runtime has no cloud transport and the scheduler refuses to relabel
-      cloud-bound work as local execution.
+def _grant_problem(conn, task, config, grant, *, attempt_id=None):
+    """Shared approval checks. A launch must own the exact consumption record."""
+    if grant.projected is None:
+        return "cloud_reapproval_required"
+    binding = grant.binding
+    try:
+        _cloud_actor(conn, task.project_id, binding["ceo_session_id"], binding["task_version"])
+    except (ceo_initialization.CEOInitializationError, ValidationError):
+        return "cloud_approval_invalid"
+    consumed = conn.execute("SELECT attempt_id FROM events WHERE event_id=?",
+                            (_cloud_reservation_id(grant.command_id),)).fetchone()
+    if (consumed is not None and not attempt_id) or (attempt_id and (not consumed or consumed[0] != attempt_id)):
+        return "cloud_approval_consumed"
+    count = conn.execute("SELECT COUNT(*) FROM attempts WHERE task_id=?", (task.id,)).fetchone()[0]
+    expected_version = binding["task_version"] + (1 if attempt_id else 0)
+    expected_number = count if attempt_id else count + 1
+    if (expected_version != task.version or binding["next_attempt_no"] != expected_number
+            or task.paused or task.status != ("running" if attempt_id else "ready")):
+        return "cloud_approval_stale"
+    if not config or not any(config.limits.cap(d) is not None for d in escalation.BUDGET_DIMENSIONS):
+        return "budget_unconfigured"
+    if grant.limits != config.limits.payload():
+        return "approval_limits_mismatch"
+    return None
 
-    Every denial defers the reservation fail-closed: no Attempt row, no
-    provider call, and the reason code is visible on ``Plan.deferred`` /
-    ``DispatchResult.deferred``.
-    """
+
+def _grant_budget(conn, task, grant, config, used):
+    return _evaluate_cloud_facts(
+        conn, task.project_id, task.id, selection=grant.approval.selection, locality="cloud",
+        limits=config.limits, used=used, projected=grant.projected,
+        policy=escalation.EscalationPolicy(cloud_escalation_requires_approval=True))
+
+
+def _local_redirect(conn, grant):
+    local_at = _latest_retry_approval_requested_at(conn, grant.binding["task_id"])
+    return local_at is not None and local_at > grant.requested_at
+
+
+def _check_reserved_grant(conn, project_id, task_id, attempt_id, grant, clock):
     config = get_cloud_budget(conn, project_id)
-    if config is None or not config.enabled:
-        return True, None
-    grant = _latest_cloud_grant(conn, project_id, task_id)
-    if grant is None:
-        return True, None
-    approval, stored_limits, requested_at = grant.approval, grant.limits, grant.requested_at
-    local_at = _latest_retry_approval_requested_at(conn, task_id)
-    if local_at is not None and requested_at is not None \
-            and local_at > requested_at:
-        return True, None
-    if grant.projected is not None:
-        task = domain.get_task(conn, task_id)
-        count = conn.execute("SELECT COUNT(*) FROM attempts WHERE task_id=?", (task_id,)).fetchone()[0]
-        if (grant.binding["task_version"] != task.version
-                or grant.binding["next_attempt_no"] != count + 1):
-            return False, escalation.CloudDecision(
-                action="denied", reason_code="cloud_approval_stale",
-                budget=escalation.evaluate_budget(config.limits, escalation.TokenUsage()),
+    if (not config or not config.enabled or _local_redirect(conn, grant)
+            or _latest_cloud_grant(conn, project_id, task_id) != grant):
+        raise ConflictError("cloud_intent_inactive")
+    task = domain.get_task(conn, task_id)
+    problem = _grant_problem(conn, task, config, grant, attempt_id=attempt_id)
+    if problem:
+        raise ConflictError(problem)
+    # P3 only inserts missing-ledger placeholders for terminal attempts.
+    used = _durable_token_usage(conn, project_id, task_id)
+    decision = _grant_budget(conn, task, grant, config, used)
+    if decision.action != "authorized":
+        raise ConflictError(decision.reason_code)
+
+
+def _reservation_facts(conn, project_id, task_id, *, catalog, transports, clock):
+    _validate_transports(transports)
+    local = _ReservationFacts(CloudGate(True, None, None, None, None))
+    config = get_cloud_budget(conn, project_id)
+    if config and not config.enabled:
+        return local
+    grant = None
+    used = escalation.TokenUsage()
+    decision = None
+
+    def denied(reason, route_reason=None):
+        if decision is None:
+            limits = config.limits if config else escalation.BudgetLimits()
+            refusal = escalation.CloudDecision(
+                action="denied", reason_code=reason,
+                budget=escalation.evaluate_budget(limits, used),
                 approval_applied=False, usage_known=False)
-    decision = escalation.authorize_cloud_escalation(
-        escalation.CloudEscalationRequest(
-            selection=approval.selection, locality="cloud",
-            limits=config.limits,
-            used=_durable_token_usage(conn, project_id, task_id),
-            approval=approval, projected=grant.projected,
-            latest=_latest_failure_fact(conn, task_id),
-        ),
-        policy=escalation.EscalationPolicy(
-            cloud_escalation_requires_approval=config.require_approval),
-    )
-    if decision.action == "authorized":
-        if stored_limits != config.limits.payload():
-            decision = escalation.CloudDecision(
-                action="denied", reason_code="approval_limits_mismatch",
-                budget=decision.budget, approval_applied=True,
-                usage_known=decision.usage_known,
-            )
         else:
-            # Approval and budget are proven — but there is no cloud
-            # transport in this runtime, so honoring the cloud intent here
-            # is impossible and silently executing locally instead would
-            # betray exactly what was approved.  Fail closed, loudly audited.
-            decision = escalation.CloudDecision(
-                action="denied", reason_code="cloud_transport_unavailable",
-                budget=decision.budget, approval_applied=True,
-                usage_known=decision.usage_known,
-            )
-    return False, decision
+            refusal = replace(decision, action="denied", reason_code=reason)
+        return _ReservationFacts(
+            CloudGate(False, refusal, reason, None, grant.command_id if grant else None),
+            grant.approval.selection if grant else None, used,
+            grant.projected if grant else None, route_reason)
+
+    try:
+        grant = _latest_cloud_grant(conn, project_id, task_id)
+    except ConflictError:
+        return denied("cloud_approval_invalid")
+    if not grant or _local_redirect(conn, grant):
+        return local
+    task = domain.get_task(conn, task_id)
+    problem = _grant_problem(conn, task, config, grant)
+    if problem:
+        return denied(problem)
+    used = _durable_token_usage(conn, project_id, task_id)
+    decision = _grant_budget(conn, task, grant, config, used)
+    if decision.action != "authorized":
+        return denied(decision.reason_code)
+    approval = grant.approval
+    target = approval.selection
+    if not any(t.harness == target.harness for t in transports):
+        return denied("cloud_transport_unavailable")
+    if (not isinstance(catalog, tuple)
+            or not all(isinstance(e, dispatch_routing.CatalogEntry) for e in catalog)
+            or dispatch_routing.catalog_digest(catalog) != grant.binding["catalog_digest"]):
+        return denied("cloud_catalog_mismatch")
+    matches = [e for e in catalog if (e.harness, e.provider, e.model)
+               == (target.harness, target.provider, target.model)]
+    if len(matches) != 1 or matches[0].locality != "cloud":
+        return denied("cloud_catalog_mismatch")
+    try:
+        outcome = dispatch_routing.decide(
+            conn, project_id, catalog=catalog, risk=task.risk,
+            tags=grant.binding["tags"], required_capabilities=grant.binding["required_capabilities"],
+            override=router.ManualOverride(target, approval.actor, approval.reason),
+            now=(clock or SystemClock()).now())
+    except dispatch_routing.RouteUnavailable as exc:
+        return denied("cloud_route_unavailable", exc.payload())
+    if (outcome.decision.selection != target or outcome.locality != "cloud"
+            or not outcome.decision.override_audit or not outcome.decision.override_audit.applied):
+        return denied("approval_target_mismatch")
+    return _ReservationFacts(CloudGate(True, decision, None, outcome, grant.command_id),
+                             target, used, grant.projected)
 
 
-def cloud_dispatch_decision(
-    conn: TeamCraftConnection, project_id: str, task_id: str,
-) -> escalation.CloudDecision | None:
-    """Read-only audit view of the reservation-boundary cloud gate.
-
-    ``None`` means cloud is not in play for this Task (no budget configured,
-    explicit lift, no task-bound cloud intent, or a newer local retry
-    disposition).  Read-only: reserves and emits nothing.
-    """
-    _allowed, decision = _cloud_reservation_gate(conn, project_id, task_id)
-    return decision
+def cloud_dispatch_decision(conn, project_id, task_id, *, catalog=(), transports=(),
+                            clock=None) -> escalation.CloudDecision | None:
+    """Read-only audit view. Only inactive cloud intent yields None."""
+    return _cloud_reservation_gate(conn, project_id, task_id, catalog=catalog,
+                                   transports=transports, clock=clock).decision
 
 
 # ---------------------------------------------------------------------------
@@ -1430,3 +1557,154 @@ def pending_wake_budget_decisions(
             consumed[window] += 1
         results.append((item, decision))
     return tuple(results)
+
+
+# ---------------------------------------------------------------------------
+# B3 reservation evidence.  These helpers deliberately live beside the
+# scheduler boundary: a launch is allowed to consume only this immutable
+# four-way evidence, never a mutable Task route field.
+
+CLOUD_RESERVED_EVENT = "scheduler.cloud_reserved"
+
+
+def _cloud_reservation_id(command_id: str) -> str:
+    """Stable event id namespace for the approval consumed by a reservation."""
+    if not isinstance(command_id, str) or not command_id:
+        raise ValidationError("cloud reservation requires an approval command id")
+    return "evt-cloudres-" + _sha256(command_id)[:40]
+
+
+def _write_cloud_reserved(conn, task, attempt, gate, clock=None):
+    grant = _cloud_grant_by_id(conn, task.project_id, task.id, gate.approval_command_id)
+    outcome = gate.outcome
+    if (grant.binding["task_version"] != task.version
+            or grant.binding["next_attempt_no"] != attempt.attempt_no
+            or grant.approval.selection != outcome.decision.selection):
+        raise ConflictError("cloud approval changed during reservation")
+    payload = {
+        "schema_version": 1, "project_id": task.project_id, "task_id": task.id,
+        "attempt_id": attempt.id, "approved_task_version": task.version,
+        "next_attempt_no": attempt.attempt_no, "selection": asdict(grant.approval.selection),
+        "locality": "cloud", "transport": "teamctl.launch_reserved",
+        "approval_command_id": grant.command_id, "binding_digest": grant.binding_digest,
+        "catalog_digest": outcome.catalog_digest, "decision_digest": gate.decision.decision_digest,
+        "route_decision_digest": outcome.decision_digest,
+        "harness_digest": outcome.harness.snapshot_digest,
+        "provider_digest": outcome.provider.snapshot_digest,
+    }
+    events.append_event(conn, CLOUD_RESERVED_EVENT, project_id=task.project_id, task_id=task.id,
+                        attempt_id=attempt.id, payload_json=_canonical_json(payload),
+                        event_id=_cloud_reservation_id(grant.command_id), clock=clock)
+    # Verify the complete chain before allowing the transaction to commit.
+    if get_reserved_cloud_selection(conn, task.project_id, attempt.id) != grant.approval.selection:
+        raise ConflictError("incomplete reservation")
+
+
+def _reservation_evidence(conn, project_id, attempt_id):
+    attempt = domain.get_attempt(conn, attempt_id)
+    task = domain.get_task(conn, attempt.task_id)
+    if task.project_id != project_id:
+        raise ConflictError("cloud reservation project mismatch")
+    evidence = {}
+    kinds = (CLOUD_RESERVED_EVENT, dispatch_routing.ROUTE_DECIDED_EVENT,
+             providers.ATTEMPT_CAPABILITY_EVENT, CLOUD_DECISION_EVENT)
+    for kind, pid, tid, event_id, raw in conn.execute(
+            "SELECT kind,project_id,task_id,event_id,payload_json FROM events "
+            "WHERE attempt_id=? AND kind IN (?,?,?,?)", (attempt_id, *kinds)):
+        data = json.loads(raw)
+        if (kind in evidence or pid != project_id or tid != task.id
+                or data.get("attempt_id") != attempt_id or data["schema_version"] != 1):
+            raise ConflictError("contradictory cloud reservation scope")
+        evidence[kind] = data
+        if kind == CLOUD_RESERVED_EVENT and event_id != _cloud_reservation_id(data["approval_command_id"]):
+            raise ConflictError("invalid cloud consumption id")
+    route = evidence.get(dispatch_routing.ROUTE_DECIDED_EVENT, {})
+    caps = evidence.get(providers.ATTEMPT_CAPABILITY_EVENT, {})
+    if CLOUD_RESERVED_EVENT not in evidence:
+        target = caps.get("selection") or route.get("selection") or {}
+        if (route.get("locality") == "cloud" or CLOUD_DECISION_EVENT in evidence
+                or providers.is_reserved_pair(target.get("harness"), target.get("provider"))
+                or caps.get("provider_snapshot", {}).get("source", "").startswith("harness_ledger/")):
+            raise ConflictError("missing cloud reservation")
+        return None
+    payload = evidence[CLOUD_RESERVED_EVENT]
+    grant = _cloud_grant_by_id(conn, project_id, task.id, payload["approval_command_id"])
+    target = asdict(grant.approval.selection)
+    audit = evidence[CLOUD_DECISION_EVENT]
+    if (grant.projected is None or payload["project_id"] != project_id or payload["task_id"] != task.id
+            or payload["transport"] != "teamctl.launch_reserved"
+            or payload["locality"] != "cloud" or route["locality"] != "cloud"
+            or payload["binding_digest"] != grant.binding_digest
+            or payload["approved_task_version"] != grant.binding["task_version"]
+            or payload["next_attempt_no"] != attempt.attempt_no
+            or attempt.attempt_no != grant.binding["next_attempt_no"]
+            or grant.binding["catalog_digest"] != payload["catalog_digest"]
+            or route["catalog_digest"] != payload["catalog_digest"]
+            or route["decision"]["reason_code"] != "selected_manual_override"
+            or route["decision_digest"] != payload["route_decision_digest"]
+            or _sha256(route["decision"]) != route["decision_digest"]
+            or route["decision"]["override_audit"] != dict(
+                applied=True, actor=grant.approval.actor, reason=grant.approval.reason,
+                requested_selection=target)
+            or any(item["selection"] != target for item in (payload, audit, route, route["decision"], caps))):
+        raise ConflictError("cloud approval or route binding mismatch")
+    for label in ("harness", "provider"):
+        snapshot = providers.CapabilitySnapshot.from_payload(caps[label + "_snapshot"])
+        if (snapshot.name != target[label] or snapshot.entity_type != label
+                or snapshot.payload() != caps[label + "_snapshot"]
+                or any(item[label + "_digest"] != snapshot.snapshot_digest
+                       for item in (caps, route, payload))):
+            raise ConflictError("cloud probe binding mismatch")
+        if label == "provider" and not providers.matches_cloud_attestation(snapshot, **target):
+            raise ConflictError("invalid cloud attestation")
+    digest = audit.pop("audit_digest")
+    used = escalation.TokenUsage(**{k: v for k, v in audit["used"].items() if k != "known"})
+    limits = escalation.BudgetLimits(**grant.limits)
+    decision = escalation.authorize_cloud_escalation(escalation.CloudEscalationRequest(
+        selection=grant.approval.selection, locality="cloud", limits=limits,
+        used=used, projected=grant.projected, approval=grant.approval))
+    if (not any(limits.cap(d) is not None for d in escalation.BUDGET_DIMENSIONS)
+            or digest != _sha256(audit) or audit["effect"] != "reserved" or audit["route_reason"] is not None
+            or audit["task_id"] != task.id or audit["approval_command_id"] != grant.command_id
+            or used.payload() != audit["used"] or audit["projected"] != grant.projected.payload()
+            or decision.action != "authorized" or decision.decision_digest != payload["decision_digest"]
+            or decision.decision_digest != audit["decision_digest"]
+            or any(audit[k] != v for k, v in decision.payload().items())):
+        raise ConflictError("cloud budget decision mismatch")
+    return grant
+
+
+def _reserved_grant(conn, project_id, attempt_id):
+    try:
+        return _reservation_evidence(conn, project_id, attempt_id)
+    except (AttributeError, KeyError, TypeError, ValueError, ValidationError) as exc:
+        raise ConflictError("incomplete cloud reservation evidence") from exc
+
+
+def get_reserved_cloud_selection(conn, project_id, attempt_id) -> router.RouteSelection | None:
+    """Read the historical selection without rerouting or applying current policy."""
+    with nullcontext() if conn.in_transaction else transaction(conn, immediate=False):
+        grant = _reserved_grant(conn, project_id, attempt_id)
+        return grant.approval.selection if grant else None
+
+
+def validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease, *, clock=None):
+    """Recheck current authority without rerouting or charging projected usage twice."""
+    with nullcontext() if conn.in_transaction else transaction(conn, immediate=False):
+        leader.require_project_lease(conn, lease, project_id, clock=clock)
+        ceo_initialization.require_initialized(conn, project_id)
+        if scheduler_paused(conn, project_id):
+            raise ConflictError("scheduler_paused")
+        grant = _reserved_grant(conn, project_id, attempt_id)
+        attempt = domain.get_attempt(conn, attempt_id)
+        if (not grant or attempt.task_id != task_id
+                or attempt.status not in ("created", "starting", "active")):
+            raise ConflictError("inactive cloud reservation")
+        _check_reserved_grant(conn, project_id, task_id, attempt_id, grant, clock)
+        now = (clock or SystemClock()).now()
+        healthy = {s.snapshot_digest for s in providers.latest_capability_probes(conn, project_id)
+                   if s.effective_health(now=now)["healthy"]}
+        caps = providers.get_attempt_capabilities(conn, attempt_id)
+        if not {caps["harness_digest"], caps["provider_digest"]} <= healthy:
+            raise ConflictError("cloud_route_unavailable")
+        return grant.approval.selection

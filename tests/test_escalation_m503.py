@@ -734,21 +734,21 @@ class CloudBudgetReservationTests(unittest.TestCase):
         with self.assertRaises(leader.StaleLeaderError):
             self.configure()
 
-    def test_cloud_intent_retry_blocked_fail_closed_unknown_usage(self):
+    def test_v1_cloud_intent_retry_requires_reapproval(self):
         self.configure()
         task = self.failed_ready_task(cloud_before_local=False)
         decision = scheduler.cloud_dispatch_decision(self.conn,
                                                     self.project.id, task.id)
         self.assertIsNotNone(decision)
         self.assertEqual(decision.action, "denied")
-        self.assertEqual(decision.reason_code,
-                         "budget_unknown_conservative_denied")
+        # The legacy helper creates a v1 approval. B3 requires the CEO-bound
+        # v2 record before checking its projected budget.
+        self.assertEqual(decision.reason_code, "cloud_reapproval_required")
         self.assertFalse(decision.usage_known)
-        self.assertTrue(decision.approval_applied)
+        self.assertFalse(decision.approval_applied)
         plan = scheduler.plan(self.conn, self.project.id, concurrency_limit=2)
         self.assertNotIn(task.id, plan.selected_task_ids)
-        self.assertEqual(self.reasons(plan)[task.id],
-                         "budget_unknown_conservative_denied")
+        self.assertEqual(self.reasons(plan)[task.id], "cloud_reapproval_required")
         result = self.dispatch()
         self.assertEqual(result.attempts, ())
         self.assertEqual(self.conn.execute(
@@ -769,7 +769,7 @@ class CloudBudgetReservationTests(unittest.TestCase):
         self.assertEqual(result.attempts[0].task_id, task.id)
         self.assertEqual(result.attempts[0].attempt_no, 2)
 
-    def test_within_budget_cloud_is_still_refused_without_transport(self):
+    def test_v1_cloud_is_refused_even_with_known_usage(self):
         self.configure()
         task = self.failed_ready_task(cloud_before_local=False)
         known = escalation.TokenUsage(input_tokens=100, output_tokens=50,
@@ -779,16 +779,15 @@ class CloudBudgetReservationTests(unittest.TestCase):
             decision = scheduler.cloud_dispatch_decision(self.conn,
                                                         self.project.id,
                                                         task.id)
-            self.assertEqual(decision.reason_code,
-                             "cloud_transport_unavailable")
-            self.assertTrue(decision.usage_known)
-            self.assertTrue(decision.approval_applied)
+            self.assertEqual(decision.reason_code, "cloud_reapproval_required")
+            self.assertFalse(decision.usage_known)
+            self.assertFalse(decision.approval_applied)
             self.assertEqual(self.dispatch().attempts, ())
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM attempts WHERE task_id=?", (task.id,),
         ).fetchone()[0], 1)
 
-    def test_shrunken_project_caps_void_a_prior_approval(self):
+    def test_v1_reapproval_precedes_cap_comparison(self):
         self.configure()  # caps 1000
         task = self.failed_ready_task(cloud_before_local=False)
         self.clock.value += timedelta(seconds=1)
@@ -802,10 +801,10 @@ class CloudBudgetReservationTests(unittest.TestCase):
             decision = scheduler.cloud_dispatch_decision(self.conn,
                                                         self.project.id,
                                                         task.id)
-        self.assertEqual(decision.reason_code, "approval_limits_mismatch")
+        self.assertEqual(decision.reason_code, "cloud_reapproval_required")
         self.assertEqual(self.dispatch().attempts, ())
 
-    def test_unresolved_unknown_attempt_denied_before_any_budget_reasoning(
+    def test_unknown_attempt_with_v1_intent_is_not_retried(
             self):
         self.configure()
         task = self.task("cloud-unknown")
@@ -813,7 +812,7 @@ class CloudBudgetReservationTests(unittest.TestCase):
         self.cloud_intent(task)
         decision = scheduler.cloud_dispatch_decision(self.conn,
                                                     self.project.id, task.id)
-        self.assertEqual(decision.reason_code, "unresolved_unknown_attempt")
+        self.assertEqual(decision.reason_code, "cloud_reapproval_required")
         plan = scheduler.plan(self.conn, self.project.id, concurrency_limit=2)
         self.assertNotIn(task.id, plan.selected_task_ids)
         self.assertEqual(self.dispatch().attempts, ())
