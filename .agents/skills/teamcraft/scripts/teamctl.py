@@ -66,6 +66,7 @@ _bootstrap_core()
 from teamcraft.clock import SystemClock as _SystemClock
 from teamcraft import commands as _commands  # noqa: E402
 from teamcraft import domain as _domain  # noqa: E402
+from teamcraft import events as _events  # noqa: E402
 from teamcraft import leader as _leader  # noqa: E402
 from teamcraft import recovery as _recovery  # noqa: E402
 from teamcraft import runtime_adapter as _adapter  # noqa: E402
@@ -3395,17 +3396,445 @@ def _resume_operation(args: argparse.Namespace) -> int:
         store.release_lease(lease)
 
 
+#: -----------------------------------------------------------------------
+#: Lane D: opt-in worker settled-observation chain (``status
+#: --record-worker-activity``).  The watch state machine is keyed only by
+#: durable facts (project/member/Task/Attempt/Session/confirmed prompt
+#: Command); polling time, windows, pane names and transient state names
+#: are never task keys.  ``wake.worker_active`` carries the ``wake.``
+#: prefix the existing Wake ingest already ignores, so activity evidence
+#: advances the cursor but never queues a Wake; ``watch.worker_settled``
+#: is an ordinary business event consumed by the existing wake-dispatch
+#: ingest/budget/ack flow.  This code never fabricates WorkerReports,
+#: Attempt/Task transitions, ownership releases, approvals, or Wake rows.
+#: -----------------------------------------------------------------------
+_WORKER_ACTIVE_KIND = "wake.worker_active"
+_WORKER_SETTLED_KIND = "watch.worker_settled"
+_WORKER_SETTLED_PRIORITY = 50
+_WORKER_WATCH_LEASE_NAME = "worker-watch"
+_WORKER_WATCH_LEASE_TTL_SECONDS = 30
+#: Live states that count as work in progress / settled for the watch
+#: state machine.  ``unknown``/``missing`` never advance and never erase
+#: proven activity.
+_WORKER_ACTIVE_STATES = frozenset({"working", "blocked"})
+_WORKER_SETTLED_STATES = frozenset({"idle", "done"})
+
+
+class _WorkerWatchPause(Exception):
+    """Internal: pause watching ONE member after a coarse diagnostic.
+
+    Raised when durable prompt-delivery evidence is ambiguous or in
+    flight; callers skip the member for this round and surface only the
+    coarse reason (never delivery evidence, native sessions, or internal
+    snapshot fields).
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _worker_watch_canonical(payload: dict[str, Any]) -> str:
+    """The frozen canonical JSON used for every watch payload."""
+
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+
+
+def _worker_watch_digest(project_id: str, name: str, task_id: str,
+                         attempt_id: str, session_id: str,
+                         command_id: str) -> str:
+    """Deterministic SHA-256 (lowercase hex) binding one prompt delivery."""
+
+    source = json.dumps(
+        ["worker-settled-v1", project_id, name, task_id, attempt_id,
+         session_id, command_id],
+        ensure_ascii=False, separators=(",", ":"),
+    )
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
+def _worker_watch_ids(digest: str) -> tuple[str, str]:
+    return (f"worker-active-v1-{digest}", f"worker-settled-v1-{digest}")
+
+
+def _worker_watch_payloads(name: str, command_id: str,
+                           digest: str) -> tuple[str, str]:
+    """Canonical payloads: strict whitelist; settled adds priority/dedupe."""
+
+    _, settled_id = _worker_watch_ids(digest)
+    active = _worker_watch_canonical(
+        {"member": name, "prompt_command_id": command_id})
+    settled = _worker_watch_canonical({
+        "member": name, "prompt_command_id": command_id,
+        "priority": _WORKER_SETTLED_PRIORITY, "dedupe_key": settled_id,
+    })
+    return active, settled
+
+
+def _worker_watch_binding(conn: Any, name: str, member: dict[str, Any],
+                          project_id: str,
+                          ceo_names: frozenset[str]) -> str | None:
+    """Validate one managed non-CEO worker's durable watch eligibility.
+
+    Returns the confirmed version-bound prompt ``command_id``, or ``None``
+    when the member must be silently skipped: name/identity malformed,
+    CEO/target-CEO, not a managed codex worker, phase other than
+    ``prompt_submitted``, missing pane/terminal/task/attempt/session
+    binding, Task/Attempt/Session cross-binding mismatch, terminal
+    Attempt, missing or changed bound native identity, or no unique
+    submitted/acknowledged delivery for the current Attempt.  Legacy
+    commands without a version binding are never guessed and the newest
+    command is never picked by name alone.
+
+    Raises :class:`_WorkerWatchPause` when competing ``sending``/``unknown``
+    deliveries or ambiguous evidence exist (caller pauses that member with
+    a coarse diagnostic).  Raises :class:`TeamctlError` on deterministic
+    event-id collisions (storage anomalies are never muted or retried).
+    """
+
+    if not NAME_RE.fullmatch(str(name)):
+        return None
+    if not isinstance(member, dict) or member.get("name") != name:
+        return None
+    if member.get("role") == "ceo" or name in ceo_names or name == "ceo":
+        return None
+    if not _managed_codex(member):
+        return None
+    if member.get("phase") != "prompt_submitted":
+        return None
+    pane_id = member.get("pane_id")
+    terminal_id = member.get("terminal_id")
+    task_id = member.get("task_id")
+    attempt_id = member.get("attempt_id")
+    session_id = member.get("session_id")
+    if not all(isinstance(value, str) and value for value in (
+            pane_id, terminal_id, task_id, attempt_id, session_id)):
+        return None
+    try:
+        task = _domain.get_task(conn, task_id)
+    except _CoreError:
+        return None
+    if task.project_id != project_id:
+        return None
+    try:
+        attempt = _domain.get_attempt(conn, attempt_id)
+    except _CoreError:
+        return None
+    if (attempt.task_id != task_id
+            or attempt.status in _domain.TERMINAL_ATTEMPT_STATUSES):
+        return None
+    try:
+        session = _domain.get_session(conn, session_id)
+    except _CoreError:
+        return None
+    if (session.attempt_id != attempt_id
+            or session.backend != member.get("kind")
+            or session.pane_id != pane_id):
+        return None
+    # Reuse the existing managed-worker native-session verification rules:
+    # the bound native identity must exist, be well formed, distinct from
+    # recorded ids, and unchanged since Session registration.  A missing or
+    # changed identity skips the member instead of guessing.
+    try:
+        clean = _adapter.harness_usage._worker_session_fields(
+            member.get("agent_session"))
+    except ValueError:
+        return None
+    native = clean.get("value")
+    if (not isinstance(native, str)
+            or not re.fullmatch(_adapter.harness_usage._UUID, native)
+            or native in (session_id, terminal_id, pane_id)):
+        return None
+    if session.native_session_id is not None and session.native_session_id != native:
+        return None
+    try:
+        brief = _adapter.briefs.get_attempt_brief(conn, attempt_id)
+    except _CoreError:
+        return None
+    deliveries = conn.execute(
+        "SELECT command_id, state, session_id, task_version, brief_version,"
+        " brief_digest FROM prompt_deliveries WHERE attempt_id=?",
+        (attempt_id,)).fetchall()
+    if any(str(row[1]) in ("sending", "unknown") for row in deliveries):
+        raise _WorkerWatchPause(
+            "prompt delivery in flight or unresolved; not watching")
+    valid = [row for row in deliveries
+             if str(row[1]) in ("submitted", "acknowledged")]
+    if len(valid) > 1:
+        raise _WorkerWatchPause(
+            "ambiguous prompt delivery evidence; not watching")
+    if not valid:
+        return None  # no confirmed versioned submission for this Attempt
+    command_id = str(valid[0][0])
+    if (valid[0][2] != session_id
+            or int(valid[0][3]) != brief.task_version
+            or int(valid[0][4]) != brief.brief_version
+            or str(valid[0][5]) != brief.brief_digest):
+        raise _WorkerWatchPause(
+            "prompt delivery version binding mismatch; not watching")
+    command = conn.execute(
+        "SELECT kind, state, payload_json FROM commands WHERE id=?",
+        (command_id,)).fetchone()
+    if (command is None or str(command[0]) != _adapter.STAGE_PROMPT
+            or str(command[1]) != "confirmed"):
+        raise _WorkerWatchPause(
+            "prompt command evidence mismatch; not watching")
+    try:
+        payload = json.loads(str(command[2]))
+    except (TypeError, json.JSONDecodeError):
+        raise _WorkerWatchPause(
+            "prompt command payload is corrupt; not watching")
+    if (not isinstance(payload, dict)
+            or payload.get("member") != name
+            or payload.get("attempt_id") != attempt_id):
+        raise _WorkerWatchPause(
+            "prompt command payload binding mismatch; not watching")
+    return command_id
+
+
+def _worker_watch_event(conn: Any, event_id: str, kind: str,
+                        project_id: str, task_id: str, attempt_id: str,
+                        payload_json: str) -> Any:
+    """Return the stored row when a deterministic id names this exact event.
+
+    ``None`` means absent.  A deterministic id that already names a
+    DIFFERENT event (kind, binding, or canonical payload) is a storage
+    anomaly: fail closed instead of muting or double-writing.
+    """
+
+    row = conn.execute(
+        "SELECT kind, project_id, task_id, attempt_id, payload_json"
+        " FROM events WHERE event_id=?", (event_id,)).fetchone()
+    if row is None:
+        return None
+    if (str(row[0]) == kind and row[1] == project_id and row[2] == task_id
+            and row[3] == attempt_id and str(row[4]) == payload_json):
+        return row
+    raise TeamctlError(
+        "deterministic worker watch event id collision; refusing to write")
+
+
+def _worker_watch_ceo_names(members: dict[str, Any]) -> frozenset[str]:
+    return frozenset(str(name) for name, member in members.items()
+                     if isinstance(member, dict)
+                     and member.get("role") == "ceo")
+
+
+def _worker_watch_snapshot(conn: Any, state: dict[str, Any],
+                           project_id: str) -> dict[str, tuple[str, bool]]:
+    """Minimal read-only watch snapshot, taken inside the member snapshot
+    lock and BEFORE any Herdr probe (one short read transaction).
+
+    Returns ``{name: (prompt_command_id, armed_before_probe)}``.  Members
+    already settled for their delivery are skipped; ``armed_before_probe``
+    is set only when a correctly bound activity event is already committed.
+    Delivery evidence, native sessions, and internal snapshot fields never
+    leave this function (nothing here reaches the status output).
+    """
+
+    snapshot: dict[str, tuple[str, bool]] = {}
+    members = state.get("members") or {}
+    ceo_names = _worker_watch_ceo_names(members)
+    for name, member in members.items():
+        try:
+            command_id = _worker_watch_binding(
+                conn, str(name), member, project_id, ceo_names)
+        except _WorkerWatchPause as pause:
+            print(f"worker-watch: member {name} paused: {pause.reason}",
+                  file=sys.stderr)
+            continue
+        if command_id is None:
+            continue
+        task_id = member.get("task_id")
+        attempt_id = member.get("attempt_id")
+        session_id = member.get("session_id")
+        digest = _worker_watch_digest(project_id, str(name), str(task_id),
+                                      str(attempt_id), str(session_id),
+                                      command_id)
+        active_id, settled_id = _worker_watch_ids(digest)
+        active_payload, settled_payload = _worker_watch_payloads(
+            str(name), command_id, digest)
+        if _worker_watch_event(conn, settled_id, _WORKER_SETTLED_KIND,
+                               project_id, str(task_id), str(attempt_id),
+                               settled_payload) is not None:
+            continue  # already settled for this delivery; never notify twice
+        armed = _worker_watch_event(
+            conn, active_id, _WORKER_ACTIVE_KIND, project_id, str(task_id),
+            str(attempt_id), active_payload) is not None
+        snapshot[str(name)] = (command_id, armed)
+    return snapshot
+
+
+def _record_worker_activity(store: "StateStore", snapshot: dict[str, Any],
+                            project_id: str,
+                            watched: dict[str, tuple[str, bool]],
+                            samples: dict[str, str]) -> None:
+    """Lane D opt-in write phase: durable activity/settled evidence.
+
+    Runs after the Herdr probes and before the status output — never while
+    holding the member snapshot file lock and never across Herdr I/O.  The
+    only writer is ONE ``BEGIN IMMEDIATE`` transaction fenced by a short
+    ``worker-watch`` project lease: every identity, binding, phase, and
+    command id is re-read and re-compared against the snapshot, stale
+    samples are dropped, settled is checked before active inside the
+    transaction, the lease is re-verified immediately before COMMIT, and
+    the connection/lease are released in ``finally``.  Busy/expired/failed
+    transactions roll back and surface through the CLI's existing error
+    path (non-zero exit; the console re-samples next round and never
+    reuses stale samples).  Events are appended through
+    :func:`teamcraft.events.append_event_idempotent`, so a replay with the
+    same deterministic id and canonical payload is a no-op and a different
+    event under the same id fails closed.
+    """
+
+    members = snapshot.get("members") or {}
+    candidates: list[tuple[str, str, bool, str, str, str]] = []
+    for name, live in samples.items():
+        entry = watched.get(name)
+        member = members.get(name)
+        if entry is None or not isinstance(member, dict):
+            continue
+        command_id, armed = entry
+        task_id = member.get("task_id")
+        attempt_id = member.get("attempt_id")
+        session_id = member.get("session_id")
+        if not all(isinstance(value, str) and value for value in (
+                task_id, attempt_id, session_id)):
+            continue
+        if ((not armed and live in _WORKER_ACTIVE_STATES)
+                or (armed and live in _WORKER_SETTLED_STATES)):
+            candidates.append((str(name), command_id, armed, str(task_id),
+                               str(attempt_id), str(session_id)))
+    if not candidates:
+        return  # nothing advanceable: no lease, no transaction, no writes
+    lease = None
+    conn = None
+    try:
+        lease = store.acquire_lease(_WORKER_WATCH_LEASE_NAME,
+                                    _WORKER_WATCH_LEASE_TTL_SECONDS)
+        conn = store._connect()
+        with _storage.transaction(conn):
+            _leader.require_project_lease(conn, lease, project_id)
+            fresh = _adapter.team_view(conn)
+            fresh_members = (fresh or {}).get("members", {})
+            team_stable = (
+                fresh is not None
+                and fresh.get("team_id") == snapshot.get("team_id")
+                and fresh.get("herdr_session") == snapshot.get("herdr_session"))
+            fresh_ceo_names = _worker_watch_ceo_names(fresh_members)
+            for name, command_id, armed, task_id, attempt_id, session_id \
+                    in candidates:
+                if not team_stable:
+                    break  # team identity/session changed: drop every sample
+                before = members.get(name)
+                fresh_member = fresh_members.get(name)
+                if (not isinstance(before, dict)
+                        or not isinstance(fresh_member, dict)
+                        or any(fresh_member.get(key) != before.get(key)
+                               for key in ("role", "kind", "pane_id",
+                                           "terminal_id", "agent_session",
+                                           "phase", "task_id", "attempt_id",
+                                           "session_id"))):
+                    continue  # identity changed: drop the stale sample
+                try:
+                    rebound = _worker_watch_binding(
+                        conn, name, fresh_member, project_id,
+                        fresh_ceo_names)
+                except _WorkerWatchPause:
+                    continue  # evidence turned ambiguous: drop the sample
+                if rebound != command_id:
+                    continue  # delivery/command changed: drop the sample
+                digest = _worker_watch_digest(project_id, name, task_id,
+                                              attempt_id, session_id,
+                                              command_id)
+                active_id, settled_id = _worker_watch_ids(digest)
+                active_payload, settled_payload = _worker_watch_payloads(
+                    name, command_id, digest)
+                if _worker_watch_event(conn, settled_id,
+                                       _WORKER_SETTLED_KIND, project_id,
+                                       task_id, attempt_id,
+                                       settled_payload) is not None:
+                    continue  # settled before this transaction; never twice
+                if armed:
+                    # A settled write requires BOTH pre-probe arming AND the
+                    # activity event committed inside this transaction; this
+                    # keeps an early idle sample from consuming a concurrent
+                    # new activity window.
+                    if _worker_watch_event(conn, active_id,
+                                           _WORKER_ACTIVE_KIND, project_id,
+                                           task_id, attempt_id,
+                                           active_payload) is None:
+                        continue
+                    _events.append_event_idempotent(
+                        conn, _WORKER_SETTLED_KIND, event_id=settled_id,
+                        project_id=project_id, task_id=task_id,
+                        attempt_id=attempt_id, payload_json=settled_payload)
+                else:
+                    _events.append_event_idempotent(
+                        conn, _WORKER_ACTIVE_KIND, event_id=active_id,
+                        project_id=project_id, task_id=task_id,
+                        attempt_id=attempt_id, payload_json=active_payload)
+            # Re-verify the lease immediately before COMMIT; a lost/expired
+            # lease rolls the whole transaction back.
+            _leader.require_project_lease(conn, lease, project_id)
+    except _leader.LeaderBusyError as exc:
+        raise TeamctlError(
+            "another teamcraft operation holds the project leader lease;"
+            " worker activity evidence was not recorded; the observer will"
+            " re-sample next round"
+        ) from exc
+    except (_leader.StaleLeaderError, _CoreError, sqlite3.Error) as exc:
+        raise TeamctlError(
+            f"worker activity evidence was not recorded (transaction rolled"
+            f" back): {exc}"
+        ) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+        if lease is not None:
+            store.release_lease(lease)
+
+
 def status(args: argparse.Namespace) -> int:
     require_herdr()
     root, session = resolve_project_root(args.cwd), current_session_identity()
     store = StateStore(root)
+    # Lane D: opt-in durable worker activity evidence.  ``getattr`` keeps
+    # foreign/hand-built Namespace objects (and older callers) working
+    # without the new flag; a missing field simply means "read-only".
+    record_worker_activity = bool(
+        getattr(args, "record_worker_activity", False))
+    watched: dict[str, tuple[str, bool]] = {}
+    project_id: str | None = None
     with store.locked() as state:
         if state is None:
             print(json.dumps({"project_root": str(root), "team": None, "members": []}))
             return 0
         session_match = state.get("herdr_session") == session
         snapshot = json.loads(json.dumps(state))
+        if record_worker_activity and session_match:
+            # Read the minimal watch snapshot INSIDE the member snapshot
+            # lock and BEFORE any Herdr probe, in one short read
+            # transaction that closes immediately.  No team or session
+            # mismatch never reaches the write path.
+            conn = store._connect()
+            try:
+                with _storage.transaction(conn, immediate=False):
+                    project_id = _adapter.project_id_for_root(conn, str(root))
+                    if project_id is not None:
+                        watched = _worker_watch_snapshot(conn, snapshot,
+                                                         project_id)
+            except _CoreError as exc:
+                raise TeamctlError(str(exc)) from exc
+            except sqlite3.Error as exc:
+                raise TeamctlError(
+                    f"cannot read the worker watch snapshot: {exc}"
+                ) from exc
+            finally:
+                conn.close()
     results = []
+    samples: dict[str, str] = {}
     for member in snapshot.get("members", {}).values():
         agent, error = None, None
         effective_member = dict(member)
@@ -3427,6 +3856,24 @@ def status(args: argparse.Namespace) -> int:
         if error:
             item["inspection_error"] = error
         results.append(item)
+        # Lane D: only a real, fully verified live sample may advance the
+        # watch state machine.  The member_output cache fallback above is
+        # never a sample source; unknown/missing/inspection errors do not
+        # advance and do not erase proven activity (identity that cannot be
+        # recovered waits for reconciliation).
+        name = member.get("name")
+        if (watched and session_match and isinstance(name, str)
+                and name in watched and agent is not None and not error
+                and agent.get("name") == name
+                and agent.get("agent") == member.get("kind")):
+            samples[name] = live_state(agent)
+    if record_worker_activity and session_match and project_id is not None \
+            and watched:
+        # Lane D: the durable write phase runs BEFORE printing.  Busy,
+        # expired, or failed transactions roll back and exit non-zero via
+        # the CLI's existing error path; the console re-samples next round
+        # and stale samples are never reused.
+        _record_worker_activity(store, snapshot, project_id, watched, samples)
     print(
         json.dumps(
             {"project_root": str(root), "team_id": snapshot["team_id"],
@@ -6371,6 +6818,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     status_parser = commands.add_parser("status")
     add_cwd(status_parser)
+    status_parser.add_argument(
+        "--record-worker-activity", action="store_true",
+        help="opt-in: also write durable worker activity/settled evidence"
+             " events for confirmed prompt deliveries (this WRITES events;"
+             " plain status stays read-only)",
+    )
     status_parser.set_defaults(handler=status)
     for name in ("release", "complete"):
         finish_parser = commands.add_parser(name)

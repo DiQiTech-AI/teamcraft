@@ -519,6 +519,20 @@ Open the [project console](http://127.0.0.1:8765/static/next/index.html) and ent
 
 Member observation runs every five seconds when the project has its TeamCraft skill installed. To enable automatic delivery to an initialized CEO, stop the managed instance and start it again with `python -m teamcraft.supervisor start --dispatch-wakes`. The dispatcher delegates delivery and identity checks to the project's `teamctl.py`; acknowledgement is recorded separately from submission.
 
+With `--dispatch-wakes`, each observation round additionally records durable worker activity evidence via `teamctl status --record-worker-activity` (opt-in, write-disclosing; a bare `status` or a dispatch-disabled observer stays strictly read-only). When a confirmed, version-bound prompt delivery is observed working or blocked and a later round observes the same verified member idle or done, the CLI writes at most one `watch.worker_settled` event per prompt delivery, keyed by a deterministic id derived from the durable command binding. The notification means "this delegation was observed to stop working — verify the result": it is not proof of success, produces no WorkerReport, and never advances Task/Attempt lifecycle, ownership, approvals, or wake admission itself. Settled events flow through the existing Wake ingest, budget, and ack chain (priority 50, deferred while the CEO is working, delivered at most once per source event); a retry under a new Attempt or new prompt may notify again. Because observation is polling, work that starts and finishes between two successful rounds can be missed entirely, and unknown, missing, or identity-mismatched samples neither advance nor erase proven activity — there is no zero-miss guarantee; zero misses would require an execution-side receipt or a replayable Herdr event source, which do not exist today.
+
+Enabling this on a live project requires explicit CEO confirmation, and the first enablement can scan historical events from the beginning: an empty `wake-status` output does not mean there is nothing to scan (the scan admits ~200 events per round and attempts at most one pending delivery per round, so backlog drains over multiple rounds). Review backlog, budget, and authorization before enabling. Keep the same port and startup options otherwise:
+
+```sh
+python -m teamcraft.supervisor status
+python -m teamcraft.supervisor stop
+python -m teamcraft.supervisor start --dispatch-wakes
+python -m teamcraft.supervisor status
+python .agents/skills/teamcraft/scripts/teamctl.py wake-status
+```
+
+Rollback is `supervisor stop` followed by `start` with the original options minus `--dispatch-wakes`; all events, cursors, and reconciliation records are preserved. Delivery semantics stay those of the existing Wake chain: `submitted` is not `acknowledged` and not `processed`, the same source event is enqueued once with at most one automatic send attempt, and external effects plus local commit cannot be atomic — end-to-end exactly-once arrival is not promised. Uncertain outcomes (`unknown`/`blocked`) stop automatic resending and are reconciled manually via `wake-status`, command evidence, and `wake-reconcile`.
+
 ## Web console (M3-05 — implemented, API-integration verified)
 
 The API now serves a dependency-free minimal console from the bundle at `teamcraft/api/web/`, reachable at **`http://127.0.0.1:8765/static/index.html`** when the server runs with the default static root (no extra flags; `--static-root` overrides, `--no-web-ui` disables). It is served through the exact same confined `/static` route as every other asset — the shell itself is public and contains no data.

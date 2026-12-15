@@ -70,8 +70,17 @@ def _observation(payload: object, project_root: Path) -> dict[str, object]:
     return base
 
 
-def observe(teamctl: Path, project_root: Path, timeout: float) -> dict[str, object]:
-    code, output = _run([sys.executable, str(teamctl), "status", "--cwd", str(project_root)], timeout)
+def observe(teamctl: Path, project_root: Path, timeout: float, *,
+            record_worker_activity: bool = False) -> dict[str, object]:
+    command = [sys.executable, str(teamctl), "status"]
+    if record_worker_activity:
+        # Lane D: only the opt-in dispatch loop records durable worker
+        # activity/settled evidence; the flag stays between "status" and
+        # "--cwd" so root resolution keeps its last-argument contract.  A
+        # plain observe (flag off) must remain read-only on both sides.
+        command.append("--record-worker-activity")
+    command.extend(["--cwd", str(project_root)])
+    code, output = _run(command, timeout)
     try:
         payload = json.loads(output) if code == 0 else None
     except json.JSONDecodeError:
@@ -103,7 +112,10 @@ def loop(teamctl: Path, project_root: Path, interval: float, dispatch_wakes: boo
             return
     while not stop.is_set() and ready():
         try:
-            observation = observe(teamctl, project_root, timeout=30)
+            # Lane D: only the dispatch-enabled loop opts in to recording
+            # worker activity evidence; observe() stays read-only otherwise.
+            observation = observe(teamctl, project_root, timeout=30,
+                                  record_worker_activity=dispatch_wakes)
             if (dispatch_wakes and ready() and not stop.is_set()
                     and observation["session_match"] and not observation["error_kind"]):
                 # Review #5: pin the teamctl delivery cap to the worker budget
