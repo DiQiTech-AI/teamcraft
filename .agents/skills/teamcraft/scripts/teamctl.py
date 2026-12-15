@@ -2435,7 +2435,14 @@ def _commit_launch_route(
 
 
 def providers_probe(args: argparse.Namespace) -> int:
-    """Probe local harnesses + oMLX and durably record capability snapshots."""
+    """Record either a single offline attestation or local capability probes."""
+
+    rollout = getattr(args, "attest_codex_rollout", None)
+    if rollout is not None and (
+        getattr(args, "harness", None) or hasattr(args, "omlx_url")
+        or getattr(args, "inference", False) or getattr(args, "inference_model", None) is not None
+    ):
+        raise TeamctlError("--attest-codex-rollout cannot be combined with other probes")
 
     inference = bool(getattr(args, "inference", False))
     inference_model = getattr(args, "inference_model", None)
@@ -2461,6 +2468,23 @@ def providers_probe(args: argparse.Namespace) -> int:
     notes: list[str] = []
     seen: set[str] = set()
     try:
+        if rollout is not None:
+            from teamcraft.harness_usage import default_sessions_root
+
+            try:
+                snapshot = _providers.probe_attested_provider(
+                    "codex", "openai", ledger_path=Path(rollout),
+                    sessions_root=default_sessions_root(),
+                )
+                _providers.record_capability_probe(conn, project_id, snapshot)
+            except _CoreError as exc:
+                raise TeamctlError(f"cannot attest codex rollout: {exc}") from exc
+            print(json.dumps({"project_id": project_id, "snapshots": [{
+                "kind": snapshot.entity_type, "name": snapshot.name,
+                "health": snapshot.health, "reason": snapshot.reason_code,
+                "models": list(snapshot.models), "snapshot_digest": snapshot.snapshot_digest,
+            }]}, sort_keys=True))
+            return 0
         for name in getattr(args, "harness", None) or ["opencode"]:
             if name in seen:
                 continue
@@ -6004,7 +6028,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="harness to probe (repeatable; default opencode)",
     )
     providers_probe_parser.add_argument(
-        "--omlx-url", default="http://127.0.0.1:8000/v1",
+        "--attest-codex-rollout", metavar="PATH",
+        help="only attest an existing Codex rollout under the local sessions directory",
+    )
+    providers_probe_parser.add_argument(
+        "--omlx-url", default=argparse.SUPPRESS,
         help="loopback oMLX base URL",
     )
     providers_probe_parser.add_argument(

@@ -293,6 +293,8 @@ class B4ApprovalTests(unittest.TestCase):
 class B4CliTests(unittest.TestCase):
     """Real bootstrap, project lease, route catalog and synthetic B1 evidence."""
 
+    seed_provider = True
+
     def setUp(self):
         from test_ceo_initialization_m208 import CEOInitializationM208Tests
         from test_teamctl import _load_teamctl
@@ -319,12 +321,13 @@ class B4CliTests(unittest.TestCase):
                      locality="cloud", assurance=3, cost_rank=0)
         self.catalog = self.cli._route_catalog_path(SimpleNamespace(), f.root)
         self.catalog.write_text(json.dumps([entry]))
-        probes = AttestedProviderTests()
+        probes = self.probes = AttestedProviderTests()
         self.addCleanup(probes.doCleanups)
         probes.setUp()
         probes.write()
-        for probe in (probes.harness(), probes.probe()):
-            providers.record_capability_probe(f.conn, f.project_id, probe)
+        providers.record_capability_probe(f.conn, f.project_id, probes.harness())
+        if self.seed_provider:
+            providers.record_capability_probe(f.conn, f.project_id, probes.probe())
         self.pane = dict(pane_id="w1:p1", terminal_id="terminal-m208")
         self.agent = dict(self.pane, name="ceo", agent="codex",
                           agent_session={"kind": "native", "value": "native-m208"})
