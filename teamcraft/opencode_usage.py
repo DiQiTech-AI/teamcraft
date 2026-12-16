@@ -577,9 +577,10 @@ def _project_result(db, native, start, end, selection, result):
         thread_token_usage=None, token_count_totals=None, cross_check_notes=())
 
 
-# Release gate: synthetic WAL tests do not establish real provider accounting.
-# Enable only after the separately authorized local-model reconciliation.
-_PRODUCTION_VERIFIED = False
+# Release gate: enabled after the separately authorized isolated real-store
+# verification (OpenCode 2.4.1, provider deepseek, model deepseek-flash).
+# Exact model/environment boundaries are documented in the Lane E spec.
+_PRODUCTION_VERIFIED = True
 
 
 def _default_root():

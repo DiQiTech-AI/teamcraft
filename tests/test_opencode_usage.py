@@ -695,7 +695,7 @@ class OpenCodeReaderV2Tests(unittest.TestCase):
     def test_v2_projection_without_total_key(self):
         if not self.mac:
             return
-        self.assertFalse(self.reader._PRODUCTION_VERIFIED)
+        self.assertTrue(self.reader._PRODUCTION_VERIFIED)
         result = self.read()
         self.assertTrue(result.available, result.reason)
         self.assertEqual((result.provider, result.model),
@@ -1215,3 +1215,49 @@ for path in sys.argv[1:]:
                 if "tokens.input',11" in apply_sql:
                     self.writer.execute("UPDATE session_v2 SET tokens_input=10")
                 self.assertEqual(self.read().ledger_digest, baseline)
+
+
+class OpenCodeProductionGateTests(unittest.TestCase):
+    """Pin the release gate without touching any real OpenCode store."""
+
+    def setUp(self):
+        from teamcraft import opencode_usage
+        self.reader = opencode_usage
+
+    def test_production_gate_enabled_and_default_root_is_uid_home(self):
+        import os
+        import pwd
+        from types import SimpleNamespace
+        self.assertIs(self.reader._PRODUCTION_VERIFIED, True)
+        expected_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        self.assertEqual(self.reader._default_root(),
+                         expected_home / ".local/share/opencode")
+        fake = SimpleNamespace(pw_dir="/nonexistent/uid-home")
+        with mock.patch.object(pwd, "getpwuid", return_value=fake) as lookup:
+            self.assertEqual(self.reader._default_root(),
+                             Path("/nonexistent/uid-home/.local/share/opencode"))
+        lookup.assert_called_once_with(os.getuid())
+
+    def test_disabled_gate_rejects_before_any_store_access(self):
+        import pwd
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            with mock.patch.object(self.reader, "_PRODUCTION_VERIFIED", False), \
+                 mock.patch.object(pwd, "getpwuid", side_effect=AssertionError("pwd")), \
+                 mock.patch.object(self.reader, "_snapshot",
+                                   side_effect=AssertionError("snapshot")), \
+                 mock.patch.object(self.reader, "_run",
+                                   side_effect=AssertionError("run")), \
+                 mock.patch.object(self.reader.sys, "platform", "darwin"), \
+                 mock.patch.object(self.reader.os, "access", return_value=True):
+                with self.assertRaises(self.reader._Failure) as caught:
+                    self.reader._default_root()
+                self.assertEqual(str(caught.exception), "reader_unavailable")
+                result = self.reader.read_opencode_session(
+                    "ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ", project_root=str(root),
+                    started_at="1970-01-01T00:00:01+00:00",
+                    finished_at="1970-01-01T00:00:02+00:00")
+                self.assertFalse(result.available)
+                self.assertEqual(result.reason, "reader_unavailable")
+                self.assertIsNone(result.total_tokens)
