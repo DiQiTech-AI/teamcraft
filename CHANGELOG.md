@@ -17,6 +17,8 @@
 - **Lane C — Codex worker 提交后 native session 对账与终结采集（`930ce22`）**：`record_worker_native`、`member.native_window`/`member.native_verified`/`member.native_conflict` 事件，提交后对账并触发终结采集。
 - **Lane D — worker 停稳观察（`84688b3`）**：`watch.worker_settled` Wake 通知（轮询上限、submitted≠acknowledged、首次启用可能扫历史事件、每 prompt 投递至多一次）。
 - **Lane E — OpenCode 只读用量 reader 与共享 worker 身份（`26ff2eb`）**：OpenCode SQLite 只读 usage reader（`read_opencode_session`，macOS `sandbox-exec`）、共享 worker 身份策略与 native 窗口/采集接入。
+- **Lane E — OpenCode 2.4.1 `session_v2` schema 支持（`628348a`）**：优先按 id 读取 `session_v2`/`session_message`，旧 `session`/`message` 表回退 v1；v2 assistant 无 `tokens.total` 时按五维求和、模型取自嵌套 `model.id`/`providerID`，`session_v2.tokens_*` 仅作 `delta >= 0` 超集交叉校验；error/未完成/缺 tokens/多模型/fork 等 fail-closed；保留 v1 测试并新增 v2 合成库测试（30→32）。
+- **Lane E — OpenCode 生产 exact 门禁启用（`550bebf`）**：`_PRODUCTION_VERIFIED=True` 在隔离实机验证后开启（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214，`deepseek/deepseek-flash`；真实 DB 2 条 assistant 求和 total 15919 / input 15551 / output 368 / cache 14464，自动采集记录 1 条 exact `harness_session_ledger` 用量并经隔离 HTTP Usage API 可查），并新增门禁测试（默认根解析与关闭门禁时 `reader_unavailable`）。
 
 ### Changed
 
@@ -33,7 +35,7 @@
 ### Notes
 
 - Protocol 1.1.0（CEO 云决策双分支）代码已落地但未启用——live CEO Attempt 仍 pin 1.0.0，待授权的 reset/reinit 后生效。
-- OpenCode usage reader 的生产 exact 门禁关闭（`teamcraft/opencode_usage.py` `_PRODUCTION_VERIFIED=False`），待另行授权的真实 WAL/目标模型对账后开启。
+- OpenCode usage reader 的生产 exact 门禁已开启（`_PRODUCTION_VERIFIED=True`，`550bebf`），但仅经隔离 harness 账本实机验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214）——无独立 provider 账单对账，不能宣称与供应商计费逐 token 一致；手工 `--opencode-model` 启动无冻结 route locality 时 `locality=NULL`，不伪造本地/云端，无本地记录时不估算 savings；strict/unknown 的 NULL 语义不变。
 - 真实云端 harness E2E 与正式 transport 级对照仍未验证（B3 scheduled transport 由自动化测试 + Fake Herdr 验证）；真实 Qwen4/目标模型用量对账未验证；真实 GitHub/oMLX 等既有未验证项维持不变。
 
 ## [0.2.1] - 2026-12-06
