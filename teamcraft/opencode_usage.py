@@ -135,10 +135,25 @@ def _snapshot(db, *, helper=False):
 _SESSION = ("id project_id directory workspace_id parent_id revert time_compacting "
             "time_created time_updated tokens_input tokens_output tokens_reasoning "
             "tokens_cache_read tokens_cache_write").split()
-_COLUMNS = {"session": _SESSION, "project": ("id", "worktree"),
-            "message": ("id", "session_id", "time_created", "time_updated", "data"),
-            "json_each": ("key",)}
+_SESSION_V2 = ("id project_id directory workspace_id parent_id fork_session_id "
+               "fork_boundary revert time_compacting time_archived time_suspended "
+               "time_created time_updated tokens_input tokens_output tokens_reasoning "
+               "tokens_cache_read tokens_cache_write model").split()
+_COLUMNS = {
+    "session": _SESSION,
+    "session_v2": _SESSION_V2,
+    "project": ("id", "worktree"),
+    "message": ("id", "session_id", "time_created", "time_updated", "data"),
+    "session_message": ("id", "session_id", "type", "seq", "time_created",
+                        "time_updated", "data"),
+    "json_each": ("key",),
+}
 _INDEX = "message_session_time_created_id_idx"
+_INDEX_V2 = "session_message_session_time_created_id_idx"
+_SEQ_INDEX_V2 = "session_message_session_seq_idx"
+_PARENT_INDEX_V2 = "session_v2_parent_idx"
+_TYPES_V2 = frozenset(("assistant", "user", "idle", "synthetic", "system",
+                       "compaction", "model-switched", "agent-switched"))
 
 
 def _authorize(action, first, second, schema, source):
@@ -157,12 +172,34 @@ def _schema(conn):
     tables = {name: kind for schema, name, kind, *_ in conn.execute("PRAGMA table_list")
               if schema == "main"}
     _require("json_each" not in tables)
-    for name in ("session", "project", "message"):
-        _require(tables.get(name) == "table")
+    _require(tables.get("project") == "table")
+    for name in ("project",):
         columns = {row[1] for row in conn.execute(f"PRAGMA main.table_info({name})")}
         _require(columns.issuperset(_COLUMNS[name]))
-    for table, index, keys in (("message", _INDEX, ["session_id", "time_created", "id"]),
-                               ("session", "session_parent_idx", ["parent_id"])):
+    has_v1 = tables.get("session") == "table" and tables.get("message") == "table"
+    has_v2 = tables.get("session_v2") == "table" and tables.get("session_message") == "table"
+    _require(has_v1 or has_v2)
+    checks = []
+    if has_v1:
+        for name in ("session", "message"):
+            _require(tables.get(name) == "table")
+            columns = {row[1] for row in conn.execute(f"PRAGMA main.table_info({name})")}
+            _require(columns.issuperset(_COLUMNS[name]))
+        checks.extend((
+            ("message", _INDEX, ["session_id", "time_created", "id"]),
+            ("session", "session_parent_idx", ["parent_id"]),
+        ))
+    if has_v2:
+        for name in ("session_v2", "session_message"):
+            _require(tables.get(name) == "table")
+            columns = {row[1] for row in conn.execute(f"PRAGMA main.table_info({name})")}
+            _require(columns.issuperset(_COLUMNS[name]))
+        checks.extend((
+            ("session_message", _INDEX_V2, ["session_id", "time_created", "id"]),
+            ("session_message", _SEQ_INDEX_V2, ["session_id", "seq"]),
+            ("session_v2", _PARENT_INDEX_V2, ["parent_id"]),
+        ))
+    for table, index, keys in checks:
         _require(any(r[1] == index and not r[4]
                      for r in conn.execute(f"PRAGMA main.index_list({table})")))
         _require([(r[2], r[4]) for r in conn.execute(f"PRAGMA main.index_xinfo({index})")
@@ -170,6 +207,7 @@ def _schema(conn):
     _require(conn.execute("PRAGMA journal_mode").fetchone() == ("wal",), "reader_unavailable")
     _require(conn.execute("PRAGMA query_only").fetchone() == (1,), "reader_unavailable")
     _require(conn.execute("PRAGMA trusted_schema").fetchone() == (0,), "reader_unavailable")
+    return {"v1": has_v1, "v2": has_v2}
 
 
 def _number(x):
@@ -200,9 +238,20 @@ _UNIQUE = " AND ".join(
     for path in ("$", "$.time", "$.tokens", "$.tokens.cache"))
 _FROM = (f" FROM message INDEXED BY {_INDEX} WHERE session_id COLLATE BINARY=?"
          " ORDER BY time_created,id LIMIT 4097")
+_FIELDS_V2 = ("time.created", "time.completed", "finish", "error",
+              "model.id", "model.providerID",
+              "tokens.input", "tokens.output", "tokens.reasoning",
+              "tokens.cache.read", "tokens.cache.write")
+_PROJECTION_V2 = ", ".join(
+    f"json_type(data,'$.{key}'), json_extract(data,'$.{key}')" for key in _FIELDS_V2)
+_UNIQUE_V2 = " AND ".join(
+    f"(SELECT count(key)=count(DISTINCT key) FROM json_each(data,'{path}'))"
+    for path in ("$", "$.time", "$.tokens", "$.tokens.cache", "$.model"))
+_FROM_V2 = (f" FROM session_message INDEXED BY {_INDEX_V2} WHERE session_id COLLATE BINARY=?"
+            " ORDER BY time_created,id LIMIT 4097")
 
 
-def _project(conn, native, root, start, end):
+def _project_v1(conn, native, root, start, end):
     rows = conn.execute(
         "SELECT " + ",".join("s."+key for key in _SESSION) +
         ",p.worktree FROM session s JOIN project p ON p.id COLLATE BINARY=s.project_id "
@@ -271,6 +320,114 @@ def _project(conn, native, root, start, end):
                 count=count, completed=completed, size=size, digest=digest.hexdigest())
 
 
+def _project_v2(conn, native, root, start, end, rows):
+    _require(len(rows) == 1, "ambiguous_session")
+    (sid, project, directory, workspace, parent, fork, boundary, revert, compact,
+     archived, suspended, created, updated, t_in, t_out, t_r, t_cr, t_cw,
+     session_model, worktree) = rows[0]
+    _require(sid == native and isinstance(project, str) and project and directory == root
+             and worktree == ("/" if project == "global" else root)
+             and all(x is None for x in (workspace, parent, fork, boundary, revert,
+                                         compact, archived, suspended)),
+             "ambiguous_session")
+    _interval(created, updated, start, end)
+    session_tokens = [t_in, t_out, t_r, t_cr, t_cw]
+    _require(all(map(_number, session_tokens)))
+    _require(conn.execute(f"SELECT parent_id FROM session_v2 INDEXED BY {_PARENT_INDEX_V2} "
+                          "WHERE parent_id COLLATE BINARY=? LIMIT 1", (native,)).fetchone()
+             is None, "ambiguous_session")
+    session_row = (sid, project, directory, workspace, parent, fork, boundary, revert,
+                   compact, archived, suspended, created, updated, t_in, t_out, t_r,
+                   t_cr, t_cw, session_model)
+    digest = hashlib.sha256(b"[" + _canonical(["opencode", 2, native, session_row]))
+    ids = set()
+    size = 0
+    for mid, kind, seq, first, last, length in conn.execute(
+            "SELECT id,type,seq,time_created,time_updated,length(CAST(data AS BLOB))"
+            + _FROM_V2, (native,)):
+        _require(isinstance(mid, str) and 0 < len(mid) <= 256 and mid not in ids)
+        ids.add(mid)
+        _require(_number(seq))
+        _require(isinstance(kind, str) and kind in _TYPES_V2, "ambiguous_session")
+        _interval(first, last, created, end)
+        _require(_number(length) and length <= _MIB)
+        size += length
+        _require(size <= 16*_MIB and len(ids) <= 4096)
+    sums = [0]*5
+    labels = [set(), set()]
+    count = completed = 0
+    sql = ("SELECT id,type,seq,time_created,time_updated,typeof(data),json_valid(data),"
+           f"{_UNIQUE_V2},json_type(data,'$.retry'),{_PROJECTION_V2}" + _FROM_V2)
+    for mid, kind, seq, first, last, storage, valid, unique, retry_type, *cells in conn.execute(
+            sql, (native,)):
+        _require(storage == "text" and valid and unique and mid in ids)
+        ids.remove(mid)
+        _require(_number(seq))
+        _require(isinstance(kind, str) and kind in _TYPES_V2, "ambiguous_session")
+        _interval(first, last, created, end)
+        types, values = cells[::2], cells[1::2]
+        if kind != "assistant":
+            digest.update(b"," + _canonical([mid, seq, kind, first, last]))
+            continue
+        began, done = values[0], values[1]
+        finish = values[2]
+        error_type = types[3]
+        model_id, provider = values[4], values[5]
+        tokens = values[6:11]
+        _require(types[0] == "integer" and types[1] == "integer"
+                 and types[2] == "text" and isinstance(finish, str) and finish.strip()
+                 and finish.strip().lower() != "error"
+                 and error_type in (None, "null")
+                 and retry_type in (None, "null"), "ledger_invalid")
+        _interval(began, done, created, end)
+        _require(types[4] == "text" and types[5] == "text"
+                 and isinstance(model_id, str) and _label(model_id)
+                 and isinstance(provider, str) and _label(provider), "ledger_invalid")
+        for seen, label in zip(labels, (provider, model_id)):
+            seen.add(label)
+            _require(len(seen) <= 1, "ambiguous_session")
+        _require(types[6:11] == ["integer"]*5 and all(map(_number, tokens)),
+                 "ledger_invalid")
+        _require(tokens[4] == 0 and sum(tokens) > 0, "ledger_invalid")
+        sums = [x+y for x, y in zip(sums, tokens)]
+        _require(sum(sums) <= _MAX)
+        count += 1
+        completed = max(completed, done)
+        digest.update(b"," + _canonical([
+            mid, seq, "assistant", first, last, done, finish,
+            error_type not in (None, "null"), model_id, provider, tokens]))
+    _require(not ids and count)
+    _require(all(t >= s for t, s in zip(session_tokens, sums)), "ambiguous_session")
+    provider = next(iter(labels[0]))
+    model = next(iter(labels[1]))
+    if isinstance(session_model, str):
+        try:
+            declared = json.loads(session_model)
+        except (ValueError, TypeError):
+            declared = None
+        if (isinstance(declared, dict) and isinstance(declared.get("id"), str)
+                and isinstance(declared.get("providerID"), str)):
+            _require(declared["id"] == model and declared["providerID"] == provider,
+                     "ambiguous_session")
+    digest.update(b"]")
+    return dict(native=native, sums=sums, total=sum(sums), provider=provider, model=model,
+                count=count, completed=completed, size=size, digest=digest.hexdigest())
+
+
+def _project(conn, native, root, start, end, schema):
+    if schema["v2"]:
+        rows = conn.execute(
+            "SELECT " + ",".join("s."+key for key in _SESSION_V2) +
+            ",p.worktree FROM session_v2 s LEFT JOIN project p "
+            "ON p.id COLLATE BINARY=s.project_id "
+            "WHERE s.id COLLATE BINARY=? LIMIT 2", (native,)).fetchall()
+        if rows:
+            return _project_v2(conn, native, root, start, end, rows)
+    if schema["v1"]:
+        return _project_v1(conn, native, root, start, end)
+    raise _Failure("ledger_missing")
+
+
 def _query(db, native, root, start, end):
     deadline = time.monotonic() + 0.75
     conn = sqlite3.connect(db.as_uri()+"?mode=ro&cache=private", uri=True,
@@ -283,9 +440,9 @@ def _query(db, native, root, start, end):
                        "mmap_size=0", "cache_size=-2048"):
             conn.execute("PRAGMA "+pragma)
         conn.execute("BEGIN")
-        _schema(conn)
+        schema = _schema(conn)
         conn.set_authorizer(_authorize)
-        result = _project(conn, native, root, start, end)
+        result = _project(conn, native, root, start, end, schema)
         _require(time.monotonic() < deadline, "ledger_changed")
         return result
     finally:
