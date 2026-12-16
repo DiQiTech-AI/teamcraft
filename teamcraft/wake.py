@@ -66,10 +66,9 @@ _PRIORITY_BY_KIND = {
     "attempt.executing": 20,
 }
 _IGNORED_EVENT_PREFIXES = (
-    "wake.", "command.", "leader.", "ceo.initialization.", "scheduler.", "project.", "member."
+    "wake.", "command.", "leader.", "ceo.initialization.", "scheduler.", "project.", "member.",
+    "usage.",
 )
-# These events coordinate terminal usage collection.  They are bookkeeping
-# records, not work requiring the CEO's attention.
 _IGNORED_EVENT_KINDS = frozenset({
     "usage.collection_requested",
     "usage.collection_finalized",

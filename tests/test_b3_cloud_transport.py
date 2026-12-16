@@ -530,7 +530,7 @@ class ScheduledCloudLaunchTests(unittest.TestCase):
             self.invoke("--kind", "codex")
         self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
         self.assertEqual(self.herdr.agents["clouddev"]["agent"], "codex")
-        self.assertEqual(self.herdr.argv, ["-m", "gpt-test"])
+        self.assertEqual(self.herdr.argv, ["--no-daemon", "-m", "gpt-test"])
         self.assertIn(attempt.id, self.herdr.prompt)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
 

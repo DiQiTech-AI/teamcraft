@@ -2056,12 +2056,16 @@ def launch_agent_args(
 ) -> list[str]:
     """Resolve the harness arguments recorded for a new member.
 
-    OpenCode launches default to ``--auto`` so routine, non-denied project
-    commands do not stall on a TUI permission prompt; the role profile's
-    explicit denies (pip/npm/network/destructive/elevated) still apply. An
-    explicit ``--auto`` from the caller is never duplicated.
+    Codex launches default to ``--no-daemon`` so its SessionStart hook runs
+    in the newly created pane rather than inheriting a shared app-server
+    daemon pane identity. OpenCode launches default to ``--auto`` so routine,
+    non-denied project commands do not stall on a TUI permission prompt; the
+    role profile's explicit denies (pip/npm/network/destructive/elevated)
+    still apply. Neither default is duplicated when supplied explicitly.
     """
     args = list(codex_ceo_agent_args(role, kind, user_args))
+    if kind == "codex" and "--no-daemon" not in args:
+        args.append("--no-daemon")
     if kind == "opencode" and "--auto" not in args:
         args.append("--auto")
     return args

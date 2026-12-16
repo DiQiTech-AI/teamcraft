@@ -633,35 +633,7 @@ class TeamctlOpenCodeLaunchTests(unittest.TestCase):
         sleep.assert_not_called()
 
 
-class WorkerNativeCliTests(unittest.TestCase):
-    """Worker-native polling reads the exact requested Herdr targets."""
-
-    def test_worker_native_poll_uses_agent_and_pane_get_with_remaining_timeout(self):
-        member = {"name": "dev", "kind": "codex", "pane_id": "p1",
-                  "terminal_id": "t1", "session_id": "team-session"}
-        store = mock.Mock()
-        store.read_unlocked.return_value = {"herdr_session": {"socket": "s1"}}
-        adapter = mock.Mock()
-        agent = {"name": "dev", "agent": "codex", "pane_id": "p1",
-                 "terminal_id": "t1", "agent_session": {
-                     "kind": "native", "value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-                     "source": "herdr:codex"}}
-        pane = {"pane_id": "p1", "terminal_id": "t1"}
-        adapter.request.side_effect = [
-            {"result": {"agent": agent}}, {"result": {"pane": pane}}]
-        adapter.agent.side_effect = lambda payload: payload["result"]["agent"]
-        adapter.pane.side_effect = lambda payload: payload["result"]["pane"]
-        with mock.patch.object(TEAMCTL, "_herdr_adapter", return_value=adapter), \
-                mock.patch.object(TEAMCTL, "current_session_identity", return_value={"socket": "s1"}), \
-                mock.patch.object(TEAMCTL, "_worker_session", side_effect=[agent["agent_session"], None]), \
-                mock.patch.object(TEAMCTL.time, "monotonic", side_effect=[0.0, 0.0, 0.0, 0.0]):
-            outcome, clean = TEAMCTL._poll_worker(store, member, 1.0)
-        self.assertEqual(outcome, "verified")
-        self.assertEqual(clean["agent_session"]["value"], agent["agent_session"]["value"])
-        self.assertEqual(adapter.request.call_args_list[0].args[0], ["agent", "get", "dev"])
-        self.assertEqual(adapter.request.call_args_list[1].args[0], ["pane", "get", "p1"])
-
-
+class WorkerLaunchMixin:
     def _launch(self, *, wait=False, after=None, start=None, before=None, expected=0):
         from test_b3_cloud_transport import FakeHerdr, PollClock
         folder = tempfile.TemporaryDirectory()
@@ -695,6 +667,35 @@ class WorkerNativeCliTests(unittest.TestCase):
         self.conn = storage.connect(Path(self.root) / ".teamcraft/teamcraft.db")
         self.addCleanup(self.conn.close)
         return runtime_adapter.team_view(self.conn)["members"]["dev"]
+
+
+class WorkerNativeCliTests(WorkerLaunchMixin, unittest.TestCase):
+    """Worker-native polling reads the exact requested Herdr targets."""
+
+    def test_worker_native_poll_uses_agent_and_pane_get_with_remaining_timeout(self):
+        member = {"name": "dev", "kind": "codex", "pane_id": "p1",
+                  "terminal_id": "t1", "session_id": "team-session"}
+        store = mock.Mock()
+        store.read_unlocked.return_value = {"herdr_session": {"socket": "s1"}}
+        adapter = mock.Mock()
+        agent = {"name": "dev", "agent": "codex", "pane_id": "p1",
+                 "terminal_id": "t1", "agent_session": {
+                     "kind": "native", "value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                     "source": "herdr:codex"}}
+        pane = {"pane_id": "p1", "terminal_id": "t1"}
+        adapter.request.side_effect = [
+            {"result": {"agent": agent}}, {"result": {"pane": pane}}]
+        adapter.agent.side_effect = lambda payload: payload["result"]["agent"]
+        adapter.pane.side_effect = lambda payload: payload["result"]["pane"]
+        with mock.patch.object(TEAMCTL, "_herdr_adapter", return_value=adapter), \
+                mock.patch.object(TEAMCTL, "current_session_identity", return_value={"socket": "s1"}), \
+                mock.patch.object(TEAMCTL, "_worker_session", side_effect=[agent["agent_session"], None]), \
+                mock.patch.object(TEAMCTL.time, "monotonic", side_effect=[0.0, 0.0, 0.0, 0.0]):
+            outcome, clean = TEAMCTL._poll_worker(store, member, 1.0)
+        self.assertEqual(outcome, "verified")
+        self.assertEqual(clean["agent_session"]["value"], agent["agent_session"]["value"])
+        self.assertEqual(adapter.request.call_args_list[0].args[0], ["agent", "get", "dev"])
+        self.assertEqual(adapter.request.call_args_list[1].args[0], ["pane", "get", "p1"])
 
     def _delayed(self, wait):
         value = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -1691,7 +1692,8 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
         self.assertNotIn("--standalone", launch.agent_args)
         captured = self._capture_start_agent_argv(launch)
         self.assertEqual(captured[-2:], ["-m", "gpt-test"])
-        self.assertEqual(captured, ["-m", "gpt-test"])
+        self.assertEqual(captured, ["--no-daemon", "-m", "gpt-test"])
+        self.assertEqual(captured.count("--no-daemon"), 1)
         self.assertNotIn("--auto", captured)
         self.assertNotIn("--standalone", captured)
 
@@ -1750,6 +1752,7 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
                     ),
                 )
                 self.assertEqual(launch.agent_args[-2:], ("-m", model))
+                self.assertEqual(launch.agent_args.count("--no-daemon"), 1)
 
     # -- refusals ----------------------------------------------------------
 

@@ -2545,7 +2545,10 @@ def stage_reconcile(
         if resolved_ok:
             return command_core.reconcile_command(
                 conn, command_id, outcome="confirmed", note=audit,
-                result_json=json.dumps({"reconciled": True}, sort_keys=True),
+                result_json=json.dumps(
+                    {"reconciled": True, "evidence": evidence},
+                    sort_keys=True, default=str,
+                ),
                 clock=clock,
             )
         return command_core.reconcile_command(

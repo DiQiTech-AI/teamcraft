@@ -126,7 +126,7 @@ class CloudPhase4Tests(unittest.TestCase):
                         store.release_lease(lease)
         self.assertEqual(fake.effects, ["split", "start", "prompt"])
         self.assertEqual(fake.agents["clouddev"]["agent"], "codex")
-        self.assertEqual(fake.argv, ["-m", "gpt-6"])
+        self.assertEqual(fake.argv, ["--no-daemon", "-m", "gpt-6"])
         (self.aid, status), = c.execute("SELECT id,status FROM attempts WHERE task_id=?", (b.task.id,))
         self.assertEqual(status, "active")
         self.assertIn(self.aid, fake.prompt)

@@ -146,6 +146,21 @@ class WakeM209Tests(unittest.TestCase):
         self.assertEqual({item.last_seq for item in rows}, {first.seq, second.seq})
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM wake_events").fetchone()[0], 2)
 
+    def test_usage_bookkeeping_events_advance_cursor_without_creating_wakes(self):
+        self.event("usage.session_binding", dedupe_key="usage:binding")
+        self.event("usage.recorded", dedupe_key="usage:recorded")
+        self.event("usage.price_snapshot", dedupe_key="usage:price")
+        observed = self.event("watch.task_progress", dedupe_key="task:observed")
+
+        result = wake.ingest_events(self.conn, self.project_id, self.lease, clock=self.clock)
+
+        self.assertEqual(result.cursor.scanned_seq, observed.seq)
+        self.assertEqual((result.scanned_events, result.created_wakes, result.merged_events),
+                         (4, 1, 0))
+        rows = wake.list_wakes(self.conn, self.project_id)
+        self.assertEqual([(item.first_seq, item.last_seq) for item in rows],
+                         [(observed.seq, observed.seq)])
+
     def test_page_limit_persists_cursor_and_next_tick_finishes_remaining_events(self):
         self.event("task.updated", dedupe_key="one")
         self.clock.advance(1)
