@@ -24,6 +24,7 @@
 - **Wake 忽略 `usage.*` 内部事件（`beea156`）**：用量采集事件不再进入 Wake 队列。
 - **stage_reconcile 持久化 evidence（`beea156`）**。
 - **CEO 协议保持 1.0.0（`67372ff`）**：B4 实现（approve_cloud_escalation v2、escalate_cloud_to_human、cloud-decide、domain 转换、Wake 去重）全部保留，但协议文件/manifest 回退到 1.0.0，1.1.0 采纳推迟至授权后的 CEO reset/reinit。
+- **Usage API 自报降级为 unavailable（`dd5c937` 行为变更）**：同一 Attempt 仅有 `worker_report` 自报、无权威 harness session ledger / cloud reservation / binding 证据时，任务/项目 Usage API 的 strict 投影将其渲染为 `precision="unavailable"`、token 为 NULL（不再回退到自报 exact 值），与 strict budget/experiment 口径一致；独立 verifier 与非自报记录不受影响。
 
 ### Fixed
 
