@@ -518,6 +518,19 @@ python -m teamcraft.supervisor status
 
 默认启动模式只观测成员并展示已有通知。要启用自动通知，在已初始化 CEO 的 Herdr 项目中，先停止受管实例，再执行 `python -m teamcraft.supervisor start --dispatch-wakes`。后台使用项目内的 `.agents/skills/teamcraft/scripts/teamctl.py` 核对会话身份，按 Leader 租约投递，CEO 显式确认后才显示为「已确认」。后台投递结果不明确时，可在经典控制台查看 Wake 对账记录。默认观测周期为 5 秒，可用 `--observe-interval` 调整。
 
+启用 `--dispatch-wakes` 后，每轮观测还会通过 `teamctl status --record-worker-activity` 记录持久化 worker 活动证据（可选开启、显式写入；裸 `status` 或未启用投递的观测严格只读）。当一条已确认、版本绑定的 prompt 投递先被观测为 working/blocked、随后同一成员被观测为 idle/done 时，CLI 每条 prompt 投递至多写入一条 `watch.worker_settled` 事件（键来自持久 command binding 的确定性 id）。该通知只表示「观测到本次派工已停止工作——请核实结果」：它不是成功证明、不产生 WorkerReport，也不推进 Task/Attempt 生命周期、ownership、审批或 Wake 准入。settled 事件走既有 Wake 摄取/预算/ack 链（优先级 50、CEO 工作中延迟、每源事件至多投递一次）；新 Attempt 或新 prompt 下的重试可能再次通知。由于观测是轮询，在两轮成功观测之间开始并结束的工作可能完全错过，unknown/missing/身份不匹配样本既不推进也不清除已证实活动——无零漏报保证（零漏报需执行侧回执或可重放的 Herdr 事件源，目前均不存在）。
+
+在真实项目上启用需 CEO 明确确认，且首次启用可能从头扫描历史事件：`wake-status` 为空不代表无事可扫（每轮约扫描 200 条事件、每轮至多一次 pending 投递，积压会分多轮消化）。启用前先复核积压、预算与授权。回滚为 `supervisor stop` 后以原参数（去掉 `--dispatch-wakes`）重新 `start`；事件、游标与对账记录全部保留。投递语义沿用现有 Wake 链：`submitted` ≠ `acknowledged` ≠ `processed`，同一源事件入队一次、至多一次自动发送尝试，外部副作用与本地提交不可原子化——不承诺端到端 exactly-once。结果不明（`unknown`/`blocked`）时停止自动重发，经 `wake-status`、command 证据与 `wake-reconcile` 手工对账。
+
+## 用量计量与严格账本投影
+
+token 用量从 harness 会话账本采集（而非信任 worker 自报），并投影到 M5-04 用量维度，绝不虚构、合并或重复计数。
+
+- **Codex rollout 采集器（Lane A）：** 只读、有界地读取 `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`（或 `$CODEX_HOME/sessions`），不读凭据（拒绝 `auth.json` 与凭据形态内容）。`cached_input_tokens ⊆ input_tokens`、`reasoning_output_tokens ⊆ output_tokens`，`total = input + output` 交叉校验、从不静默修正。Web 用量视图按 harness/model 分组，并提供 estimated 节省面板（仅 estimated `PriceSnapshot`，不硬编码节省百分比）。
+- **终结采集（Lane B/C）：** 终结 Attempt 入队 `usage.collection_requested`，`collect_terminal_usage`/`drain_terminal_usage` 以幂等 `usage.collection_finalized` 标记采集最终账本。Codex worker 在 prompt 提交后对账 native session（`record_worker_native` → `member.native_window`/`member.native_verified`/`member.native_conflict`），共享 native session 会被拒绝。Codex 现默认加 `--no-daemon`，使其 `SessionStart` native-session 上报 hook 在新创建的 pane 内运行。
+- **OpenCode reader（Lane E）：** `read_opencode_session` 通过 macOS `sandbox-exec` profile 只读读取 OpenCode SQLite 库（纯标准库）。生产 exact 采集门禁关闭——`teamcraft/opencode_usage.py` 中 `_PRODUCTION_VERIFIED=False`，exact 路径默认 unavailable，待另行授权的真实 WAL/目标模型对账后开启。
+- **严格账本投影（Usage API）：** Usage API 经 `usage.strict_task_records` 投影，按 Attempt 解析权威来源。凡有 harness 会话账本的 Attempt，以该账本为权威，同一 Attempt 的 advisory `worker_report` 不计入 strict 总计（`split_strict_advisory`）。任务/项目用量、分组与 savings 同源；未知用量为 NULL，绝不当作零。
+
 ## Web 控制台（M3-05 — 已实现，经 API 集成验证）
 
 API 现已通过 `teamcraft/api/web/` 内置一套零依赖的最小 Web 控制台，服务端使用默认静态根时入口为 **`http://127.0.0.1:8765/static/index.html`**（`--static-root` 可覆盖目录，`--no-web-ui` 可关闭）。控制台完全复用既有受限 `/static` 路由——页面本身公开、不含任何数据。
@@ -605,7 +618,8 @@ M4-06 验证与独立验收（2026-11-26，macOS 本机）：定向运行 `pytho
 - ownership 只负责团队协调，不提供安全沙箱。
 - **真实 Herdr Wake：** 已由操作者授权复现 runner 级 `submitted`/`delivered`（§12.54）。**CEO 未 ack 该 Wake**（`ceo_acknowledged=false`、`acknowledged_seq=0`），其余 3 个 wake 保持 pending。重启恢复未单列验证；身份漂移仅部分复现（旧 session-id 重放在身份 gate 即被拒，零 prompt、未重发）。auto-start 保持关闭。
 - **真实 oMLX 推理：** `teamctl providers-probe --inference` 已实现，单次 chat completion 返回非空内容时可记录 `inference_request=supported`（§12.59）。这只证明一次请求成功，**不证明**推理质量、正确性或稳定性；catalog 快照按 D3 继续为 `inference_request=unknown`，该推理事实尚未被 Router 消费。
-- **Router：** 已接入主 dispatch，并以恰好一条不可变的 `route.decided` 事件绑定 Attempt 能力快照（§12.57）；不带 `--route` 的默认 launch 行为不变。路由 fail-closed，当前仅支持 opencode；provider 名称须与快照精确一致，未配置云端候选。**TeamCraft cloud transport 仍然缺失**（`cloud_transport_unavailable`），云端正向派发仍 PENDING。
+- **Router / cloud transport：** 已接入主 dispatch，并以恰好一条不可变的 `route.decided` 事件绑定 Attempt 能力快照（§12.57）；不带 `--route` 的默认 launch 行为不变，仍 fail-closed、本地优先、仅支持 opencode，provider 名称须与快照精确一致。在此之上，Lane B 增加有门控的云路径：provider 只能经 harness 账本 attestation（`providers-probe` → `ledger_attested`，codex/openai 与 claude/anthropic；不读凭据）获准为云端候选；CEO `cloud-decide` 批准（v2）或 `needs-human` 接管，加上精确 catalog 匹配，即可让调度器预留云端 Attempt（`scheduler.cloud_reserved`）并经真实 per-harness transport（`launch --route --scheduled-task-id`）为 Codex 与 Claude 启动。OpenCode 尚无云 transport adapter，仍以 `cloud_transport_unavailable` 拒绝。B3/B4 路径由自动化测试以 Fake Herdr 与注入账本验证；真实云端 harness 端到端运行与正式 transport 级对照仍未验证，真实云端模型 token 对账也未验证。
+- **云决策协议：** CEO `cloud-decide` 双分支规则与 v2 批准/人工接管实现（Lane B B4）已落地，但 CEO 协议仍保持在 1.0.0（`67372ff`）——1.1.0 采纳等待授权后的 CEO reset/reinit。尚未对真实云端 harness 运行过云升级；云路径仅由自动化测试以 Fake Herdr 与注入账本覆盖。
 - **M6-04 模板：** Task Brief 模板已接入 `prepare_attempt_brief` 与 `teamctl launch`，校验 fail-closed，默认 brief 字节不变（§12.55）。真实 Herdr 模板投递未验证，已写入的 Attempt brief 仍不可变。
 - **M6-03 诊断包：** 脱敏诊断包是本地 Python 接口，不是本轮登记的 CLI/HTTP 入口（§12.31/§12.61）。仍有脱敏边界残余（例如凭据本身带引号时，含字面转义引号的凭据尾部可能逃逸；可用 `secrets=` 精确擦除），且它不是安全边界。
 - **M5-06 云端/混合试点：** §12.63 经本地 OpenCode CLI provider 发起真实云端模型调用（`cloud` 8/8、`hybrid` 6/8、totals `$0.002832`；N=1）。TeamCraft 未强制预算、云端温度或模型 pin，且这些数字不可与 §12.56 的本地两臂直接比较。此事实**不是** cloud transport 证据，也不构成任何成本收益结论。

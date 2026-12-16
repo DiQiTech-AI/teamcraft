@@ -8,7 +8,32 @@
 
 ### Added
 
-- 暂无。后续变更在此累积，发布时移入对应版本小节。
+- **Lane A — Codex 用量计量（`17dd5d1`）**：Codex rollout 会话账本采集器（`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`）投影到 M5-04 用量维度，写入 `usage.session_binding` 事件，并以 `split_strict_advisory` 区分权威账本与 advisory worker 自报；Web 用量/节省面板仅提供 estimated `PriceSnapshot`，不硬编码节省百分比。
+- **Lane B P1/P2/P3 — 终结采集与严格口径（`73ededc`、`364ce62`、`ea51baa`）**：终结用量采集（`collect_terminal_usage`/`drain_terminal_usage` + 幂等 final marker）；harness 参数化（codex/opencode/claude）；严格预算与实验口径（按 Attempt 分组的 strict projection，未证明的 worker_report 视为 advisory，pending/unavailable 记为 NULL 而非 0）。
+- **Lane B B1/B2 — 云 provider attestation 与路由启动映射（`cbc71f6`、`8276663`）**：Codex/Claude 云 provider 只读 attestation（harness 账本来源、不读凭据、TTL、`ledger_attested`）；按 harness 路由的 launch argv 构建器（opencode/codex/claude 的原子 argv）。
+- **Lane B B3 — 调度器云预留与 scheduled transport（`93f857f`）**：调度器云预留（`scheduler.cloud_reserved`）、真实 transport（scheduled launch）、`--scheduled-task-id` 启动路径与 staged recheck/reconcile。
+- **Lane B B4 — CEO 云决策与人工接管（`7db42a2`）**：`approve_cloud_escalation` v2、`escalate_cloud_to_human`、`teamctl cloud-decide`（approve|needs-human）与 CEO 协议 1.1.0 双分支规则。
+- **Lane B Phase4 — 云 e2e 回归（`f716b47`）**：临时项目/注入时钟/Fake Herdr 的云 e2e 回归 + 安装目录离线验证。
+- **Lane C — Codex worker 提交后 native session 对账与终结采集（`930ce22`）**：`record_worker_native`、`member.native_window`/`member.native_verified`/`member.native_conflict` 事件，提交后对账并触发终结采集。
+- **Lane D — worker 停稳观察（`84688b3`）**：`watch.worker_settled` Wake 通知（轮询上限、submitted≠acknowledged、首次启用可能扫历史事件、每 prompt 投递至多一次）。
+- **Lane E — OpenCode 只读用量 reader 与共享 worker 身份（`26ff2eb`）**：OpenCode SQLite 只读 usage reader（`read_opencode_session`，macOS `sandbox-exec`）、共享 worker 身份策略与 native 窗口/采集接入。
+
+### Changed
+
+- **Codex 默认 `--no-daemon`（`beea156`）**：使 Codex 的 `SessionStart` hook 在新创建的 pane 内运行，而不是继承共享 app-server daemon pane 身份。
+- **Wake 忽略 `usage.*` 内部事件（`beea156`）**：用量采集事件不再进入 Wake 队列。
+- **stage_reconcile 持久化 evidence（`beea156`）**。
+- **CEO 协议保持 1.0.0（`67372ff`）**：B4 实现（approve_cloud_escalation v2、escalate_cloud_to_human、cloud-decide、domain 转换、Wake 去重）全部保留，但协议文件/manifest 回退到 1.0.0，1.1.0 采纳推迟至授权后的 CEO reset/reinit。
+
+### Fixed
+
+- **Usage API 与严格账本投影对齐（`dd5c937`）**：同 Attempt 的权威 ledger 不被 advisory `worker_report` 叠加；任务/项目 API、分组与 savings 同源。
+
+### Notes
+
+- Protocol 1.1.0（CEO 云决策双分支）代码已落地但未启用——live CEO Attempt 仍 pin 1.0.0，待授权的 reset/reinit 后生效。
+- OpenCode usage reader 的生产 exact 门禁关闭（`teamcraft/opencode_usage.py` `_PRODUCTION_VERIFIED=False`），待另行授权的真实 WAL/目标模型对账后开启。
+- 真实云端 harness E2E 与正式 transport 级对照仍未验证（B3 scheduled transport 由自动化测试 + Fake Herdr 验证）；真实 Qwen4/目标模型用量对账未验证；真实 GitHub/oMLX 等既有未验证项维持不变。
 
 ## [0.2.1] - 2026-12-06
 
