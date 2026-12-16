@@ -60,7 +60,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from . import briefs, domain, events, storage, usage
 from .clock import Clock, SystemClock
@@ -910,6 +910,10 @@ class _Identity:
     session: str | None = None
     terminal: str | None = None
     pane: str | None = None
+    project_root: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    selection: Mapping[str, Any] | None = None
 
 
 class CollectionPending(ConflictError):
@@ -933,11 +937,54 @@ _NATIVE_PREFIX = {
 }
 
 
-def _worker_session_fields(obj):
+def _codex_worker_ledger(identity, root):
+    path = _discover(root, identity.native)
+    return read_session_ledger(identity.harness, path, sessions_root=root)
+
+
+def _opencode_worker_ledger(identity, root):
+    from .opencode_usage import read_opencode_session
+
+    # The Codex sessions root never redirects a SQLite lookup.
+    return read_opencode_session(
+        identity.native, project_root=identity.project_root,
+        started_at=identity.started_at, finished_at=identity.finished_at,
+        selection=identity.selection)
+
+
+@dataclass(frozen=True)
+class _WorkerPolicy:
+    pattern: re.Pattern
+    sources: tuple[str | None, ...]
+    reader: Callable[[_Identity, Path], RolloutUsage | None]
+
+
+_WORKER_POLICIES = {
+    HARNESS_CODEX: _WorkerPolicy(re.compile(_UUID), (None, "herdr:codex"), _codex_worker_ledger),
+    HARNESS_OPENCODE: _WorkerPolicy(re.compile(r"ses_[A-Za-z0-9]{26}"),
+                                    ("herdr:opencode",), _opencode_worker_ledger),
+}
+
+
+def valid_native(kind: str, value: object) -> bool:
+    policy = _WORKER_POLICIES.get(kind)
+    return bool(policy and isinstance(value, str) and policy.pattern.fullmatch(value))
+
+
+def worker_source_valid(kind: str, source: object) -> bool:
+    policy = _WORKER_POLICIES.get(kind)
+    return bool(policy and source in policy.sources)
+
+
+def _worker_session_fields(obj, kind=HARNESS_CODEX):
     """Keep only Herdr's comparable native reference, never response metadata."""
-    if (not isinstance(obj, dict) or obj.get("agent", "codex") != "codex"
-            or obj.get("kind", "id") not in ("id", "native")
-            or obj.get("source", "herdr:codex") != "herdr:codex"):
+    if (kind not in _WORKER_POLICIES
+            or not isinstance(obj, dict)
+            or obj.get("agent", kind) != kind
+            or (obj.get("kind") != "id" if kind == HARNESS_OPENCODE
+                else obj.get("kind", "id") not in ("id", "native"))
+            or not worker_source_valid(kind, obj.get("source"))
+            or (kind == HARNESS_OPENCODE and not valid_native(kind, obj.get("value")))):
         raise ValueError("invalid native origin")
     return {key: obj[key] for key in ("agent", "kind", "value", "source") if key in obj}
 
@@ -954,22 +1001,25 @@ class _WorkerBinding:
     reconciled: bool
     member_json: str | None
     known: tuple[str | None, ...]
+    selection: Mapping[str, Any] | None = None
 
 
 def _worker_binding(conn, project_id, attempt):
     """Reconstruct the binding from durable facts, including during transport."""
     rows = conn.execute(
         """SELECT m.name,m.session_id,m.pane_id,m.terminal_id,m.agent_session_json,
-                  s.native_session_id,r.team_id,m.agent_args_json,m.role
+                  s.native_session_id,r.team_id,m.agent_args_json,m.role,m.kind
            FROM members m JOIN sessions s ON s.id=m.session_id
            JOIN runtime_meta r ON r.id=1 JOIN tasks t ON t.id=m.task_id
            WHERE m.attempt_id=? AND m.task_id=? AND t.project_id=?
-             AND m.role!='ceo' AND m.kind='codex' AND s.backend=m.kind
+             AND m.role!='ceo' AND m.kind IN ('codex','opencode') AND s.backend=m.kind
              AND s.attempt_id=m.attempt_id AND s.pane_id=m.pane_id""",
         (attempt.id, attempt.task_id, project_id)).fetchall()
-    if len(rows) != 1 or _route_identity(conn, project_id, attempt, "codex") is None:
+    if len(rows) != 1:
         raise ValueError("worker binding mismatch")
-    name, session, pane, terminal, raw, stored, team, args, role = rows[0]
+    name, session, pane, terminal, raw, stored, team, args, role, kind = rows[0]
+    if kind not in _WORKER_POLICIES or _route_identity(conn, project_id, attempt, kind) is None:
+        raise ValueError("worker binding mismatch")
     if not all((name, session, pane, terminal, team)):
         raise ValueError("incomplete worker binding")
     selection = None
@@ -981,8 +1031,11 @@ def _worker_binding(conn, project_id, attempt):
         route = json.loads(data)
         target = route["selection"]
         if ((pid, tid, route["attempt_id"]) != (project_id, attempt.task_id, attempt.id)
-                or target["harness"] != "codex" or (selection and target != selection)):
+                or target["harness"] != kind or (selection and target != selection)):
             raise ValueError("worker route mismatch")
+        if kind == HARNESS_OPENCODE and not all(
+                isinstance(target.get(k), str) and target[k] for k in ("provider", "model")):
+            raise ValueError("incomplete worker route")
         if event_kind == "route.decided" and (
                 route["decision"]["selection"] != target
                 or _digest(route["decision"]) != route["decision_digest"]):
@@ -1018,7 +1071,7 @@ def _worker_binding(conn, project_id, attempt):
             raise ValueError("worker command mismatch")
         return cid, json.loads(payload), evidence, json.loads(result or "{}"), state, requested
 
-    start, _, _, started, state, _ = latest("agent.start")
+    start, start_payload, _, started, state, _ = latest("agent.start")
     if state != "confirmed":
         raise ValueError("unconfirmed worker start")
     cid, prompt, evidence, result, state, requested = latest("agent.prompt")
@@ -1057,22 +1110,31 @@ def _worker_binding(conn, project_id, attempt):
         raise ValueError("worker coordinates changed")
     known = [stored]
     for obj in [json.loads(raw or "null"), *(f.get("agent_session") for f in facts)]:
-        known.append(_native(_worker_session_fields(obj)) if obj is not None else None)
-    if any(arg in ("resume", "fork") for arg in json.loads(args)):
+        known.append(_native(_worker_session_fields(obj, kind)) if obj is not None else None)
+    args_value = json.loads(args)
+    if not isinstance(args_value, list) or not all(isinstance(arg, str) for arg in args_value):
+        raise ValueError("invalid worker arguments")
+    if kind == HARNESS_OPENCODE and "argv" in start_payload:
+        argv = start_payload["argv"]
+        if (not isinstance(argv, list) or argv[:7] != [
+                "agent", "start", name, "--kind", kind, "--pane", pane]
+                or (argv[argv.index("--")+1:] if "--" in argv else []) != args_value):
+            raise ValueError("worker launch arguments changed")
+    if kind == HARNESS_CODEX and any(arg in ("resume", "fork") for arg in args_value):
         raise ValueError("shared worker ledger")
     transport = max(15, prompt["timeout_ms"] / 1000 + 5) if prompt.get("wait") else 15
     expires = datetime.fromisoformat(requested) + timedelta(seconds=transport + 25)
     payload = dict(schema_version=1, attempt_id=attempt.id, session_id=session, command_id=cid,
-                   start_command_id=start, member=name, harness="codex", pane_id=pane, terminal_id=terminal)
-    return _WorkerBinding(payload, expires, submitted, reconciled, raw, tuple(known))
+                   start_command_id=start, member=name, harness=kind, pane_id=pane, terminal_id=terminal)
+    return _WorkerBinding(payload, expires, submitted, reconciled, raw, tuple(known), selection)
 
 
 def _worker_value_matches(conn, binding, native):
     p = binding.payload
-    return (isinstance(native, str) and re.fullmatch(_UUID, native)
+    return (valid_native(p["harness"], native)
             and native not in (p["pane_id"], p["terminal_id"], p["session_id"])
             and all(not item or item == native for item in binding.known)
-            and not _shared_native(conn, "codex", native, p["session_id"], p["attempt_id"]))
+            and not _shared_native(conn, p["harness"], native, p["session_id"], p["attempt_id"]))
 
 
 def _worker_native_evidence(conn: storage.TeamCraftConnection, project_id: str,
@@ -1101,19 +1163,21 @@ def _worker_evidence_at(conn, project_id, attempt, *, clock, binding=None):
                 return conflict
             payload = json.loads(raw)
             if kind == "member.native_window":
-                if native or _canonical(payload) != _canonical(dict(base, expires_at=_iso(binding.expires))):
+                if window or native or _canonical(payload) != _canonical(dict(base, expires_at=_iso(binding.expires))):
                     return conflict
                 window = True
             else:
+                if native or (base["harness"] == HARNESS_OPENCODE and not window):
+                    return conflict
                 native = payload["native_session_id"]
                 source = payload["source"]
                 member = json.loads(binding.member_json or "null")
-                if (not binding.submitted or source not in (None, "herdr:codex")
+                if (not binding.submitted or not worker_source_valid(base["harness"], source)
                         or _canonical(payload) != _canonical(dict(base, native_session_id=native, source=source))
                         or _native(member) != native or member.get("source") != source
                         or not _worker_value_matches(conn, binding, native)):
                     return conflict
-        if binding.reconciled and not window:
+        if (binding.reconciled or base["harness"] == HARNESS_OPENCODE) and not window:
             return conflict
         if native:
             return "verified", native
@@ -1180,7 +1244,7 @@ def _shared_native(conn, kind, native, session, owner):
 
 def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
     rows = conn.execute(
-        "SELECT m.name,m.kind,m.role,m.terminal_id,m.pane_id,m.agent_session_json,"
+        "SELECT m.name,m.kind,m.role,m.terminal_id,m.pane_id,m.agent_session_json,m.agent_args_json,"
         "m.task_id,m.session_id,s.attempt_id,s.backend,s.pane_id,s.native_session_id "
         "FROM members m LEFT JOIN sessions s ON s.id=m.session_id WHERE m.attempt_id=?",
         (attempt.id,)).fetchall()
@@ -1190,7 +1254,7 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
     if len(rows) != 1:
         ambiguous = bool(rows) or evidence_state != "absent"
         return _Identity(None, reason="ambiguous_session" if ambiguous else "identity_missing")
-    (name, kind, role, terminal, pane, agent_json, task, session,
+    (name, kind, role, terminal, pane, agent_json, agent_args, task, session,
      owner, backend, session_pane, stored) = rows[0]
     harness = kind if kind in SUPPORTED_HARNESSES else None
     ambiguous = _Identity(harness, reason="ambiguous_session")
@@ -1199,12 +1263,19 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
     if route_identity is None or evidence_state == "conflict":
         return ambiguous
     cloud, locality = route_identity
-    if kind != HARNESS_CODEX:
+    if kind not in _WORKER_POLICIES or (kind == HARNESS_OPENCODE and role == "ceo"):
         return _Identity(harness, reason="reader_unavailable", applicable=cloud)
     if not all((terminal, pane, session, owner, session_pane)):
         return missing
     if (task, owner, backend, session_pane) != (attempt.task_id, attempt.id, kind, pane):
         return ambiguous
+    project_root = None
+    if kind == HARNESS_OPENCODE:
+        project_root = domain.get_project(conn, project_id).repo_path
+        if not project_root or not attempt.started_at or not attempt.finished_at:
+            return missing
+        if not Path(project_root).is_absolute() or attempt.worktree_path not in (None, project_root):
+            return ambiguous
     confirmed = conn.execute(
         "SELECT c.kind,json_extract(c.payload_json,'$.member'),"
         "json_extract(c.evidence_json,'$.task_id'),c.result_json,p.session_id,p.attempt_id "
@@ -1220,14 +1291,36 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
     if evidence_state not in ("absent", "verified"):
         return ambiguous
     ids = set()
-    for _, member, command_task, raw, delivery_session, delivery_attempt in confirmed:
-        result = json.loads(raw or "{}")
+    for stage, member, command_task, raw, delivery_session, delivery_attempt in confirmed:
+        try:
+            result = json.loads(raw or "{}")
+        except (TypeError, json.JSONDecodeError):
+            return ambiguous
         evidence = result.get("evidence") if isinstance(result, dict) else None
         if not isinstance(evidence, dict):
+            if kind == HARNESS_OPENCODE:
+                return ambiguous
             continue
-        native = _native(evidence.get("agent_session"))
-        if not native or not re.fullmatch(_UUID, native):
+        if kind == HARNESS_OPENCODE:
+            if (member, command_task) != (name, task):
+                return ambiguous
+            if stage == "agent.prompt" and (delivery_attempt, delivery_session) != (owner, session):
+                return ambiguous
+            if not result.get("reconciled") and (
+                    evidence.get("terminal_id"), evidence.get("pane_id")) != (terminal, pane):
+                return ambiguous
+        candidate = evidence.get("agent_session")
+        if candidate is None:
             continue
+        if kind == HARNESS_OPENCODE:
+            try:
+                native = _native(_worker_session_fields(candidate, kind))
+            except ValueError:
+                return ambiguous
+        else:
+            native = _native(candidate)
+            if not valid_native(kind, native):
+                continue
         if ((member, command_task, evidence.get("terminal_id"), evidence.get("pane_id"))
                 != (name, task, terminal, pane)
                 or (delivery_attempt and delivery_attempt != owner)
@@ -1235,9 +1328,13 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
             return ambiguous
         ids.add(native)
     if evidence_state == "verified":
-        if not isinstance(evidence_native, str) or not re.fullmatch(_UUID, evidence_native):
+        if not valid_native(kind, evidence_native):
             return ambiguous
         ids.add(evidence_native)
+    # OpenCode has no historical confirmed-only route.  A post-submit Herdr
+    # observation is its sole native-session proof.
+    if kind == HARNESS_OPENCODE and evidence_state != "verified":
+        return missing
     if not ids:
         return missing
     native = next(iter(ids))
@@ -1248,8 +1345,27 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
     shared = _shared_native(conn, kind, native, session, owner)
     if shared:
         return ambiguous
+    selection = None
+    if kind == HARNESS_OPENCODE:
+        try:
+            selection = _worker_binding(conn, project_id, attempt).selection
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, NotFoundError):
+            return ambiguous
+        # An unrouted local worker may have no frozen route selection.  When
+        # present, the reader treats it as an equality constraint.
+        if selection is not None and not isinstance(selection, Mapping):
+            return ambiguous
+        try:
+            native_args = json.loads(agent_args)
+        except (TypeError, json.JSONDecodeError):
+            return ambiguous
+        if (not isinstance(native_args, list) or not all(isinstance(x, str) for x in native_args)
+                or any(x not in ("--standalone", "--auto") for x in native_args)):
+            return ambiguous
     return _Identity(kind, native, role if role in ("ceo", "verifier") else "worker",
-                     locality, session=session, terminal=terminal, pane=pane)
+                     locality, session=session, terminal=terminal, pane=pane,
+                     project_root=project_root, started_at=attempt.started_at,
+                     finished_at=attempt.finished_at, selection=selection)
 
 
 def _request(conn, project_id, attempt_id):
@@ -1286,8 +1402,7 @@ def _observe(identity, root):
     if identity.reason:
         return None, identity.reason
     try:
-        path = _discover(root, identity.native)
-        ledger = read_session_ledger(identity.harness, path, sessions_root=root)
+        ledger = _WORKER_POLICIES[identity.harness].reader(identity, root)
     except FileNotFoundError:
         return None, "ledger_missing"
     except (OSError, ValidationError) as exc:
@@ -1296,16 +1411,27 @@ def _observe(identity, root):
         return None, "reader_unavailable"
     if not ledger.available:
         return None, ledger.reason if ledger.reason in (
-            "ledger_missing", "ledger_changed") else "ledger_invalid"
+            "ledger_missing", "ledger_changed", "ledger_refused",
+            "ambiguous_session", "reader_unavailable") else "ledger_invalid"
     if ledger.forked_from_id or ledger.session_id != identity.native:
         return None, "ambiguous_session"
     return ledger, None
 
 
 def _binding_conflict(conn, project, attempt, identity, ledger):
-    for scope, task, raw in conn.execute(
-            "SELECT project_id,task_id,payload_json FROM events "
-            "WHERE kind=? AND attempt_id=?", (SESSION_BINDING_EVENT, attempt.id)):
+    rows = conn.execute(
+        "SELECT event_id,project_id,task_id,attempt_id,payload_json FROM events "
+        "WHERE kind=? AND (attempt_id=? OR json_extract(payload_json,'$.attempt_id')=?) LIMIT 2",
+        (SESSION_BINDING_EVENT, attempt.id, attempt.id)).fetchall()
+    if len(rows) > 1:
+        return True
+    for key, scope, task, owner, raw in rows:
+        if owner != attempt.id:
+            return True
+        if identity.harness == HARNESS_OPENCODE:
+            digest = _digest({"attempt_id": attempt.id, "ledger_digest": ledger.ledger_digest})
+            if key != "evt-session-binding-" + digest[:40] or task != attempt.task_id:
+                return True
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             return True
@@ -1314,7 +1440,9 @@ def _binding_conflict(conn, project, attempt, identity, ledger):
                 or payload.get("attempt_id") != attempt.id
                 or payload.get("native_session_id") != identity.native
                 or payload.get("harness") != identity.harness
-                or not isinstance(ref, dict) or ref.get("path") != ledger.path):
+                or not isinstance(ref, dict) or ref.get("path") != ledger.path
+                or (identity.harness == HARNESS_OPENCODE
+                    and ref.get("digest") != ledger.ledger_digest)):
             return True
     return False
 
@@ -1443,6 +1571,8 @@ __all__ = [
     "SESSION_BINDING_EVENT",
     "SUPPORTED_HARNESSES",
     "CollectionPending",
+    "valid_native",
+    "worker_source_valid",
     "RolloutUsage",
     "collect_terminal_usage",
     "drain_terminal_usage",

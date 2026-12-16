@@ -1739,7 +1739,7 @@ def start_member(
             raise TeamctlError(
                 f"agent start is ambiguous in existing pane {pane_id}; resume {name} to inspect or reuse that pane. Cause: {exc}"
             ) from exc
-        if _managed_codex(member):
+        if _managed_native_worker(member):
             try:
                 info = _herdr_adapter().get_agent(name)
                 target = _worker_coordinates(store, member, starting=True)
@@ -1868,7 +1868,7 @@ def prompt_member(
                 prepared_member, ceo_bootstrap, require_native_session=False,
             )
             pre_submit_native = _native_session(pre_submit_agent)
-        elif _managed_codex(prepared_member):
+        elif _managed_native_worker(prepared_member):
             window = _worker_window(store, prepared_member["attempt_id"], command.id)
             if window is None or window <= 0:
                 raise TeamctlError("worker observation window unavailable; prompt not sent")
@@ -1940,7 +1940,7 @@ def prompt_member(
             confirmation_evidence=submitted_evidence,
             prompt_delivery_state="submitted",
         )
-        if _managed_codex(prepared_member):
+        if _managed_native_worker(prepared_member):
             _reconcile_worker_native(store, prepared_member, command.id, lease=lease,
                                      wait_s=max(0.0, window_deadline - time.monotonic()))
             return dict(store.read_unlocked()["members"][name])
@@ -3229,7 +3229,7 @@ def _inspect_cloud_history(store, state, member, lease):
                 store.reconcile_submitted_prompt(
                     member["name"], prompt.id, lease=lease, actor="teamctl",
                     reason="resume verified submitted cloud delivery")
-            if delivery and delivery[0] in ("submitted", "acknowledged") and _managed_codex(member):
+            if delivery and delivery[0] in ("submitted", "acknowledged") and _managed_native_worker(member):
                 _reconcile_worker_native(store, member, prompt.id, lease=lease)
             action = "inspect the existing prompt delivery without resending"
         elif (not member.get("pane_id")
@@ -3254,7 +3254,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
         raise TeamctlError("--timeout-ms must be greater than zero")
     root = resolve_project_root(args.cwd)
     store, session, state, member = load_member_for_mutation(root, args.name)
-    if member["phase"] in TERMINAL_PHASES and not _managed_codex(member):
+    if member["phase"] in TERMINAL_PHASES and not _managed_native_worker(member):
         raise TeamctlError(f"member {args.name} is already {member['phase']}")
     _worker_core(member.get("role"), member.get("kind"))
     preflight_kind(member["kind"])
@@ -3284,7 +3284,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
         # prompt.  Reconcile its delayed native report before any split/start
         # path, including an explicit ``--prompt-action send``.
         existing_prompt = (store.latest_stage_command(member["name"], _adapter.STAGE_PROMPT)
-                           if _managed_codex(member) else None)
+                           if _managed_native_worker(member) else None)
         if existing_prompt is not None:
             conn = store._connect()
             try:
@@ -3314,7 +3314,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
         if member["phase"] in TERMINAL_PHASES:
             raise TeamctlError("terminal worker has no submitted prompt to inspect")
         pane, agent = verify_recorded_occupant(member)
-        if _managed_codex(member) and pane and pane.get("pane_id") != member.get("pane_id"):
+        if _managed_native_worker(member) and pane and pane.get("pane_id") != member.get("pane_id"):
             raise TeamctlError("worker pane changed; refusing to adopt a different target")
         if pane:
             _reconcile_observed_stage(
@@ -3363,7 +3363,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
         if agent is None:
             member = start_member(member, store, session, lease=lease)
             agent = _herdr_adapter().get_agent(args.name)
-        elif not _managed_codex(member):
+        elif not _managed_native_worker(member):
             member = update_member(
                 store, session, args.name, lease=lease,
                 terminal_id=agent.get("terminal_id", member.get("terminal_id")),
@@ -3375,7 +3375,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
                 member, store, session, wait=args.wait, timeout_ms=args.timeout_ms,
                 lease=lease,
             )
-            agent = None if _managed_codex(member) else _herdr_adapter().get_agent(args.name)
+            agent = None if _managed_native_worker(member) else _herdr_adapter().get_agent(args.name)
         elif args.prompt_action == "skip":
             member = update_member(
                 store, session, args.name, lease=lease,
@@ -4047,7 +4047,7 @@ def prompt_reconcile_submitted(args: argparse.Namespace) -> int:
                 args.name, args.command_id, lease=lease,
                 actor=args.actor, reason=args.reason,
             )
-            if _managed_codex(member):
+            if _managed_native_worker(member):
                 _reconcile_worker_native(store, member, command.id, lease=lease)
                 member = store.read_unlocked()["members"][args.name]
             else:
@@ -4188,8 +4188,16 @@ def _native_session(member: dict[str, Any]) -> str | None:
 
 
 def _worker_core(role, kind):
-    if kind == "codex" and role != "ceo" and not callable(getattr(_adapter, "record_worker_native", None)):
-        raise TeamctlError("Codex worker observation requires updated TeamCraft Core; reinstall before launch")
+    """Refuse managed native workers before any lifecycle side effect.
+
+    CEO sessions retain their historical initialization path.  Non-CEO Codex
+    and OpenCode workers need the Core method which creates the native
+    observation window and records the verified Herdr identity.
+    """
+    if (kind in NATIVE_SESSION_REPORTING_KINDS and role != "ceo"
+            and (not callable(getattr(_adapter, "record_worker_native", None))
+                 or not callable(getattr(getattr(_adapter, "harness_usage", None), "valid_native", None)))):
+        raise TeamctlError("native worker observation requires updated TeamCraft Core; reinstall before launch")
 
 
 def _managed_codex(member):
@@ -4197,13 +4205,21 @@ def _managed_codex(member):
             and bool(member.get("attempt_id") and member.get("session_id")))
 
 
+def _managed_native_worker(member):
+    """Whether this member has a Core-owned native-session lifecycle."""
+    return (member.get("kind") in NATIVE_SESSION_REPORTING_KINDS
+            and member.get("role") != "ceo"
+            and bool(member.get("attempt_id") and member.get("session_id")))
+
+
 def _worker_session(store, member, info):
     obj = info.get("agent_session")
     if obj is None:
         return None
-    obj = _adapter.harness_usage._worker_session_fields(obj)
+    kind = member.get("kind")
+    obj = _adapter.harness_usage._worker_session_fields(obj, kind=kind)
     value = obj.get("value")
-    if not isinstance(value, str) or not re.fullmatch(_adapter.harness_usage._UUID, value):
+    if not _adapter.harness_usage.valid_native(kind, value):
         return None
     if (value in (member.get("session_id"), member.get("terminal_id"), member.get("pane_id"))
             or _native_session(member) not in (None, value)):
@@ -4211,7 +4227,7 @@ def _worker_session(store, member, info):
     conn = store._connect()
     try:
         if _adapter.harness_usage._shared_native(
-                conn, "codex", value, member["session_id"], member["attempt_id"]):
+                conn, kind, value, member["session_id"], member["attempt_id"]):
             raise ValueError("shared native identity")
     finally:
         conn.close()
@@ -4219,7 +4235,7 @@ def _worker_session(store, member, info):
 
 
 def _worker_layout(member, info):
-    if member.get("kind") != "codex" or member.get("role") == "ceo":
+    if not _managed_native_worker(member):
         return {}
     return {key: info[key] for key in ("tab_id", "workspace_id")
             if isinstance(info.get(key), str) and info[key]}
@@ -4245,7 +4261,7 @@ def _worker_coordinates(store, member, *, starting=False):
 
 def _worker_target(member, agent, pane=None):
     expected = {"pane_id": member.get("pane_id"), "terminal_id": member.get("terminal_id"),
-                "name": member["name"], "agent": "codex"}
+                "name": member["name"], "agent": member.get("kind")}
     if not all(expected.values()):
         raise ValueError("incomplete recorded identity")
     for key, value in expected.items():
@@ -4321,7 +4337,7 @@ def _reconcile_worker_native(
     lease: _leader.Lease, wait_s: float = 15.0,
 ) -> str:
     """Inspect a submitted worker without modifying transport or replaying it."""
-    if not _managed_codex(member):
+    if not _managed_native_worker(member):
         return "sealed"
     attempt_id = member["attempt_id"]
     try:

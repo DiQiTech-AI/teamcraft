@@ -2274,7 +2274,8 @@ def stage_claim(
         # once and thereafter cannot be silently replaced by a later task edit.
             try:
                 prompt_brief = briefs.get_attempt_brief(conn, attempt_id)
-                if member_row and member_row[0] != "ceo" and member_row[1] == "codex":
+                if (member_row and member_row[0] != "ceo"
+                        and member_row[1] in harness_usage._WORKER_POLICIES):
                     try:
                         content = json.loads(prompt_brief.content)
                     except ValueError:
@@ -2382,6 +2383,8 @@ def record_worker_native(
             return "missing"
         prior, previous = harness_usage._worker_evidence_at(
             conn, project_id, attempt, clock=clock, binding=binding)
+        if base["harness"] == "opencode" and prior in ("absent", "missing"):
+            return "missing"
         if prior == "absent" and binding.reconciled:
             return "missing"
         if prior == "conflict":
@@ -2392,12 +2395,13 @@ def record_worker_native(
             live = agent if isinstance(agent, dict) else {}
             obj = live.get("agent_session")
             try:
-                clean = harness_usage._worker_session_fields(obj)
+                worker_kind = base["harness"]
+                clean = harness_usage._worker_session_fields(obj, worker_kind)
             except ValueError:
                 clean = {}
             native = harness_usage._native(clean)
             if (any(live.get(k) != base[k] for k in ("pane_id", "terminal_id"))
-                    or live.get("name") != base["member"] or live.get("agent") != "codex"
+                    or live.get("name") != base["member"] or live.get("agent") != worker_kind
                     or not harness_usage._worker_value_matches(conn, binding, native)
                     or (previous and previous != native)):
                 outcome = "conflict"

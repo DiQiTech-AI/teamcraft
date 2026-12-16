@@ -632,14 +632,58 @@ class TeamctlOpenCodeLaunchTests(unittest.TestCase):
         self.assertEqual(adapter.process_info.call_count, 1)
         sleep.assert_not_called()
 
+    def test_opencode_core_preflight_precedes_worker_effects(self) -> None:
+        member = {"role": "developer", "kind": "opencode"}
+        with mock.patch.object(runtime_adapter, "record_worker_native", None):
+            with self.assertRaisesRegex(TEAMCTL.TeamctlError, "updated TeamCraft Core"):
+                TEAMCTL.split_for_member(member, mock.Mock(), {})
+        with mock.patch.object(runtime_adapter.harness_usage, "valid_native", None):
+            with self.assertRaisesRegex(TEAMCTL.TeamctlError, "updated TeamCraft Core"):
+                TEAMCTL.split_for_member(member, mock.Mock(), {})
+
+    def test_opencode_target_rejects_agent_or_pane_coordinate_conflicts(self) -> None:
+        member = {"name": "dev", "kind": "opencode", "pane_id": "p1",
+                  "terminal_id": "t1"}
+        valid = {"name": "dev", "agent": "opencode", "pane_id": "p1",
+                 "terminal_id": "t1"}
+        self.assertTrue(TEAMCTL._worker_target(member, valid, dict(valid)))
+        for changed in ({"agent": "codex"}, {"terminal_id": "t2"},
+                        {"pane_id": "p2"}):
+            with self.subTest(changed=changed):
+                conflicting = dict(valid, **changed)
+                with self.assertRaises(ValueError):
+                    TEAMCTL._worker_target(member, conflicting, dict(valid))
+
 
 class WorkerLaunchMixin:
-    def _launch(self, *, wait=False, after=None, start=None, before=None, expected=0):
+    def _launch(self, *, kind="codex", extra=(), wait=False, after=None,
+                start=None, before=None, expected=0):
         from test_b3_cloud_transport import FakeHerdr, PollClock
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = str(Path(folder.name).resolve())
         fresh_start.initialize_project_root(self.root)
+        if kind == "opencode":
+            profile = Path(self.root) / ".opencode" / "agents" / "herdr-developer.md"
+            profile.parent.mkdir(parents=True)
+            profile.write_text("# isolated test profile\n", encoding="utf-8")
+        if "--route" in extra:
+            from teamcraft import dispatch_routing, providers
+            store = TEAMCTL.StateStore(Path(self.root))
+            project_id = store.ensure_project()
+            catalog = Path(self.root) / ".teamcraft" / dispatch_routing.CATALOG_FILENAME
+            catalog.write_text(json.dumps([dict(harness="opencode", provider="qwen4",
+                model="Qwen4-35B-A3B", locality="local", assurance=2, cost_rank=0)]))
+            now = datetime.now(timezone.utc)
+            with contextlib.closing(store._connect()) as conn:
+                for entity, name, models, discovery, capabilities in (
+                        ("harness", "opencode", (), {"skill_rules": "supported"}, {}),
+                        ("provider", "qwen4", ("Qwen4-35B-A3B",), {},
+                         {"inference_request": "supported"})):
+                    providers.record_capability_probe(conn, project_id, providers.CapabilitySnapshot(
+                        entity, name, "1.0", None, models, discovery, capabilities,
+                        "healthy", "ok", "test", now.isoformat(),
+                        (now + timedelta(minutes=5)).isoformat()))
         self.fake = fake = FakeHerdr()
         self.timer = PollClock()
         def started():
@@ -659,8 +703,8 @@ class WorkerLaunchMixin:
                 mock.patch.object(TEAMCTL, "current_session_identity", return_value={"socket_path": "/fake"})):
             patch.start()
             self.addCleanup(patch.stop)
-        args = ["launch", "--role", "developer", "--kind", "codex", "--name", "dev",
-                "--read-only", "--task", "look", "--cwd", self.root]
+        args = ["launch", "--role", "developer", "--kind", kind, "--name", "dev",
+                "--read-only", "--task", "look", "--cwd", self.root, *extra]
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(TEAMCTL.main(args + (["--wait"] if wait else [])), expected, err.getvalue())
         self.assertNotIn("DO_NOT_LOG", err.getvalue())
@@ -780,6 +824,43 @@ class WorkerNativeCliTests(WorkerLaunchMixin, unittest.TestCase):
                 self.assertEqual(member["terminal_id"], "t1")
                 self.assertEqual(self.conn.execute(
                     "SELECT count(*) FROM events WHERE kind='member.native_conflict'").fetchone(), (1,))
+
+    def test_opencode_launch_modes_submit_once_and_inspect_without_replay(self):
+        """All supported OpenCode CLI forms use the managed native lifecycle."""
+        native = "ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        modes = (
+            (),
+            ("--agent-arg=--standalone",),
+            ("--opencode-model", "qwen4/Qwen4-35B-A3B"),
+            ("--route",),
+        )
+        for extra in modes:
+            with self.subTest(extra=extra):
+                def after(fake, agent):
+                    agent.update(agent_session={
+                        "agent": "opencode", "kind": "id", "value": native,
+                        "source": "herdr:opencode",
+                    })
+                member = self._launch(kind="opencode", extra=extra, after=after)
+                self.assertEqual(member["kind"], "opencode")
+                self.assertEqual(member["agent_session"]["value"], native)
+                self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
+                self.assertEqual(self.fake.agents["dev"]["agent"], "opencode")
+                persisted_args = json.loads(self.conn.execute(
+                    "SELECT agent_args_json FROM members WHERE name='dev'"
+                ).fetchone()[0])
+                self.assertEqual(persisted_args, self.fake.argv)
+                self.assertEqual(self.fake.argv.count("--auto"), 1)
+                if "--route" in extra:
+                    self.assertEqual(self.conn.execute(
+                        "SELECT count(*) FROM events WHERE kind='route.decided'").fetchone(), (1,))
+                if extra:
+                    self.assertEqual(self.fake.argv.count("--standalone"), 1)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(TEAMCTL.main([
+                        "resume", "dev", "--prompt-action", "inspect", "--cwd", self.root,
+                    ]), 0)
+                self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
 
 
 class TeamctlParserTests(unittest.TestCase):
