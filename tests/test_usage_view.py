@@ -127,18 +127,18 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         # -- priced: complete local tokens + a registered snapshot --------
         # L1 estimate: 1e6*2.5e6 + 1e5*1e7 + 0*2.5e5 = 3.5e12 -> 3_500_000
         self._record(fx["priced"], usage.UsageRecord(
-            role="worker", source="worker_report", precision="exact",
+            role="worker", source="usage_api", precision="exact",
             harness="herdr", model="m-priced", locality="local",
             input_tokens=1_000_000, output_tokens=100_000, cache_tokens=0,
             total_tokens=1_100_000, recorded_at=STAMP))
         # L2 estimate: 5e5*2.5e6 + 5e4*1e7 + 1e3*2.5e5 = 1_750_250
         self._record(fx["priced"], usage.UsageRecord(
-            role="worker", source="worker_report", precision="exact",
+            role="worker", source="usage_api", precision="exact",
             harness="herdr", model="m-priced", locality="local",
             input_tokens=500_000, output_tokens=50_000, cache_tokens=1_000,
             total_tokens=551_000, recorded_at=STAMP))
         self._record(fx["priced"], usage.UsageRecord(
-            role="worker", source="worker_report", precision="exact",
+            role="worker", source="usage_api", precision="exact",
             harness="opencode", model="cloud-m", locality="cloud",
             input_tokens=2_000_000, output_tokens=200_000, cache_tokens=0,
             total_tokens=2_200_000, recorded_at=STAMP))
@@ -150,19 +150,19 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
 
         # -- unpriced: local tokens complete, NO snapshot ever registered --
         self._record(fx["unpriced"], usage.UsageRecord(
-            role="worker", source="worker_report", precision="exact",
+            role="worker", source="usage_api", precision="exact",
             harness="herdr", model="m-noprice", locality="local",
             input_tokens=1_000, output_tokens=200, cache_tokens=0,
             total_tokens=1_200, recorded_at=STAMP))
 
         # -- partial: one local record missing output/cache tokens ---------
         self._record(fx["partial"], usage.UsageRecord(
-            role="worker", source="worker_report", precision="exact",
+            role="worker", source="usage_api", precision="exact",
             harness="herdr", model="m-priced", locality="local",
             input_tokens=1_000, output_tokens=200, cache_tokens=0,
             total_tokens=1_200, recorded_at=STAMP))
         self._record(fx["partial"], usage.UsageRecord(
-            role="worker", source="worker_report", precision="exact",
+            role="worker", source="usage_api", precision="exact",
             harness="herdr", model="m-priced", locality="local",
             input_tokens=300, recorded_at=STAMP))
         # a DIFFERENT snapshot identity per project (the event id is derived
@@ -178,12 +178,12 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         fx["task_id"] = task.id
         # estimate: 1e4*2.5e6 + 1e3*1e7 + 0 = 3.5e10 -> 35_000
         self._record(fx["taskscope"], usage.UsageRecord(
-            role="worker", source="worker_report", precision="exact",
+            role="worker", source="usage_api", precision="exact",
             harness="herdr", model="m-priced", locality="local",
             input_tokens=10_000, output_tokens=1_000, cache_tokens=0,
             total_tokens=11_000, task_id=task.id, recorded_at=STAMP))
         self._record(fx["taskscope"], usage.UsageRecord(
-            role="worker", source="worker_report", precision="exact",
+            role="worker", source="usage_api", precision="exact",
             harness="opencode", model="cloud-m", locality="cloud",
             input_tokens=5_000, output_tokens=500, cache_tokens=0,
             total_tokens=5_500, recorded_at=STAMP))

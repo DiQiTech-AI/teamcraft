@@ -774,67 +774,11 @@ def _usage_grouping_dto(
         for bucket, group in buckets.items()}
 
 
-def _usage_window_bound(value: str | None, field: str) -> datetime | None:
-    if value is None:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except (TypeError, ValueError) as exc:
-        raise ValidationError(
-            f"{field} must be a timezone-aware ISO-8601 timestamp") from exc
-    if parsed.tzinfo is None:
-        raise ValidationError(f"{field} must include a timezone")
-    return parsed.astimezone(timezone.utc)
-
-
-def _usage_in_window(
-    record: usage_core.UsageRecord, since: datetime | None,
-    until: datetime | None,
-) -> bool:
-    """Mirror of ``QueryService._in_usage_window``.
-
-    Unparsable or naive record timestamps are never shown as in-window; the
-    bounds themselves were already validated by the QueryService call (a bad
-    window fails 422 there before this projection runs).
-    """
-
-    try:
-        when = datetime.fromisoformat(record.recorded_at)
-    except (TypeError, ValueError):
-        return False
-    if when.tzinfo is None:
-        return False
-    when = when.astimezone(timezone.utc)
-    if since is not None and when < since:
-        return False
-    if until is not None and when > until:
-        return False
-    return True
-
-
 def _usage_enrichment(
-    service: QueryService, project_id: str, *,
-    role: str | None, locality: str | None, precision: str | None,
-    since: str | None, until: str | None, task_id: str | None,
+    service: QueryService, project_id: str, records: list[usage_core.UsageRecord],
 ) -> dict[str, Any]:
-    """Re-read the SAME filtered ledger slice; derive grouping + savings.
-
-    The QueryService call already validated the filters/time window and
-    produced the page + totals; pagination narrows ``items`` only, never the
-    aggregates, so the full filtered set is re-derived here over one fresh
-    strict ``mode=ro`` channel.  Corrupt ledger rows degrade the same way
-    the service degrades them (lenient scan; they are withheld from every
-    projection, never served as facts).
-    """
-
-    since_dt = _usage_window_bound(since, "since")
-    until_dt = _usage_window_bound(until, "until")
+    """Use the exact unpaginated projection that produced the response totals."""
     with _ro_channel(service) as conn:
-        rows, _corrupt = usage_core.list_usage_lenient(
-            conn, project_id, role=role, locality=locality,
-            precision=precision, task_id=task_id)
-        records = [row for row in rows
-                   if _usage_in_window(row, since_dt, until_dt)]
         snapshots, snapshot_error = _price_snapshots_by_model(conn, project_id)
     return {
         "breakdown": _usage_grouping_dto(records),
@@ -857,12 +801,11 @@ def _project_usage_view(
     since: str | None, until: str | None,
     limit: int | None, offset: int | None,
 ) -> dict[str, Any]:
+    records: list[usage_core.UsageRecord] = []
     payload = service.get_project_usage(
         project_id, role=role, locality=locality, precision=precision,
-        since=since, until=until, limit=limit, offset=offset)
-    enrichment = _usage_enrichment(
-        service, project_id, role=role, locality=locality,
-        precision=precision, since=since, until=until, task_id=None)
+        _records=records, since=since, until=until, limit=limit, offset=offset)
+    enrichment = _usage_enrichment(service, project_id, records)
     payload.setdefault("breakdown", {}).update(enrichment["breakdown"])
     payload["savings"] = enrichment["savings"]
     payload["notes"] = [*payload.get("notes", []), *enrichment["notes"]]
@@ -874,12 +817,11 @@ def _task_usage_view(
     role: str | None, locality: str | None, precision: str | None,
     since: str | None, until: str | None,
 ) -> dict[str, Any]:
+    records: list[usage_core.UsageRecord] = []
     payload = service.get_task_usage(
         task_id, role=role, locality=locality, precision=precision,
-        since=since, until=until)
-    enrichment = _usage_enrichment(
-        service, str(payload["project_id"]), role=role, locality=locality,
-        precision=precision, since=since, until=until, task_id=task_id)
+        _records=records, since=since, until=until)
+    enrichment = _usage_enrichment(service, str(payload["project_id"]), records)
     payload.setdefault("breakdown", {}).update(enrichment["breakdown"])
     payload["savings"] = enrichment["savings"]
     payload["notes"] = [*payload.get("notes", []), *enrichment["notes"]]

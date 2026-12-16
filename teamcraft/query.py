@@ -51,6 +51,7 @@ import os
 import re
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,7 @@ from . import milestones, providers, storage, usage
 from .commands import COMMAND_STATES
 from .domain import (
     ATTEMPT_STATUSES,
+    TERMINAL_ATTEMPT_STATUSES,
     SESSION_STATES,
     TASK_KINDS,
     TASK_STATUSES,
@@ -826,6 +828,106 @@ def _recovery_action_dto(row: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # The Query Service
 # ---------------------------------------------------------------------------
+
+
+def _strict_usage_rows(
+    conn: sqlite3.Connection, project_id: str, task_id: str | None,
+    rows: tuple[usage.UsageRecord, ...],
+) -> list[tuple[usage.UsageRecord, usage.UsageRecord | None]]:
+    """Batch equivalent of strict_task_records over a lenient ledger scan.
+
+    The core reader re-decodes the entire project per task and raises on
+    corrupt rows. Keep append order and original event identities here,
+    including when a projected locality or billing source changes the digest.
+    """
+    attempts = conn.execute(
+        "SELECT a.id,t.id,a.status,a.finished_at,t.created_at,"
+        "(SELECT role FROM members WHERE attempt_id=a.id LIMIT 1) "
+        "FROM attempts a JOIN tasks t ON t.id=a.task_id "
+        "WHERE t.project_id=? AND (? IS NULL OR t.id=?) ORDER BY t.id,a.attempt_no",
+        (project_id, task_id, task_id)).fetchall()
+    groups = {a[0]: [] for a in attempts}
+    projected = {}
+    for row in rows:
+        if row.attempt_id in groups:
+            groups[row.attempt_id].append(row)
+        elif row.attempt_id is None and (task_id is None or row.task_id == task_id):
+            # Project-only records have no Task/Attempt authority to resolve.
+            if row.source not in usage.ADVISORY_USAGE_SOURCES:
+                projected[row] = row
+
+    evidence = {}
+    for aid, eid, kind, owner, raw in conn.execute(
+            "SELECT attempt_id,event_id,kind,task_id,payload_json FROM events "
+            "WHERE project_id=? AND attempt_id IS NOT NULL AND kind IN "
+            "('scheduler.cloud_reserved','route.decided','usage.session_binding',"
+            "'usage.collection_requested','usage.collection_finalized')",
+            (project_id,)):
+        if aid in groups:
+            evidence.setdefault(aid, []).append((eid, kind, owner, raw))
+
+    missing = []
+    for aid, tid, status, finished, created, member_role in attempts:
+        group = groups[aid]
+        bindings = {}
+        marker = None
+        requested = cloud = local = False
+        for eid, kind, owner, raw in evidence.get(aid, ()):
+            try:
+                data = json.loads(raw)
+            except (TypeError, ValueError) as exc:
+                raise ConflictError("malformed usage evidence") from exc
+            if (not isinstance(data, dict) or owner not in (None, tid)
+                    or data.get("attempt_id", aid) != aid):
+                raise ConflictError("invalid usage evidence scope")
+            if kind == "usage.session_binding":
+                bindings[eid] = data
+            elif kind == "usage.collection_finalized":
+                if marker is not None or data.get("attempt_id") != aid or owner != tid:
+                    raise ConflictError("inconsistent terminal marker")
+                marker = data
+            elif kind == "usage.collection_requested":
+                requested = True
+            elif kind == "scheduler.cloud_reserved" or data.get("locality") == "cloud":
+                cloud = True
+            elif data.get("catalog_digest") and data.get("locality") == "local":
+                local = True
+        state = marker.get("status") if marker else None
+        required = (cloud or bindings or
+                    any(r.source == usage.HARNESS_SESSION_LEDGER_SOURCE for r in group)
+                    or ((requested or marker is not None) and state != "not_applicable"))
+        if not required:
+            for row in group:
+                if row.source not in usage.ADVISORY_USAGE_SOURCES or row.locality == "local":
+                    projected[row] = row
+                elif local and row.locality is None:
+                    projected[row] = replace(row, locality="local")
+            continue
+
+        sealed = None
+        # A corrupt ledger row may have been withheld by the lenient scan.
+        # Never substitute the report for an unreadable sealed measurement.
+        if state == "exact" and any(r.usage_id == marker.get("usage_id") for r in group):
+            sealed = usage._sealed_record(conn, project_id, tid, aid, marker, bindings, group)
+        role = sealed.role if sealed else ("ceo" if member_role == "ceo" else "worker")
+        bills = []
+        for row in group:
+            if row.source in usage.ADVISORY_USAGE_SOURCES:
+                continue
+            if row.role != role or row.source == "wake_ledger":
+                projected[row] = row
+            elif row.source_attests_cost:
+                bills.append(row)
+        place = "cloud" if cloud else "local" if local else None
+        if sealed:
+            projected[sealed] = usage._with_billing(
+                replace(sealed, locality=place or sealed.locality), bills)
+        elif status in TERMINAL_ATTEMPT_STATUSES or requested or marker is not None:
+            missing.append(usage.UsageRecord(
+                role=role, source=usage.HARNESS_SESSION_LEDGER_SOURCE, precision="unavailable",
+                locality=place, task_id=tid, attempt_id=aid, recorded_at=finished or created))
+    return ([(projected[r], r) for r in rows if r in projected]
+            + [(r, None) for r in missing])
 
 
 class QueryService:
@@ -2154,7 +2256,7 @@ class QueryService:
         return True
 
     @staticmethod
-    def _usage_row_dto(record: Any) -> dict[str, Any]:
+    def _usage_row_dto(record: Any, original: Any) -> dict[str, Any]:
         """One ledger row with explicit source/precision/currency labels."""
 
         quantities = {}
@@ -2172,9 +2274,9 @@ class QueryService:
         else:
             currency_label = "unavailable"
         return {
-            "usage_id": record.usage_id,
+            "usage_id": original.usage_id if original else record.usage_id,
             #: durable trace: the exact append that carries this record.
-            "event_id": "evt-usage-" + record.record_digest[:40],
+            "event_id": "evt-usage-" + original.record_digest[:40] if original else None,
             "role": record.role,
             "source": record.source,
             "precision": record.precision,
@@ -2201,20 +2303,17 @@ class QueryService:
 
     def _usage_filtered_records(
         self, conn: sqlite3.Connection, project_id: str, *,
-        role: str | None, locality: str | None, precision: str | None,
-        since: datetime | None, until: datetime | None,
-    ) -> tuple[list[Any], int]:
-        """Decoded in-window records + the count of corrupt rows skipped.
-
-        One corrupt ledger record degrades (skip + count) instead of
-        failing the whole projection; healthy records keep flowing.
-        """
-
-        rows, corrupt = usage.list_usage_lenient(
-            conn, project_id, role=role, locality=locality,
-            precision=precision)
-        return ([row for row in rows
-                 if self._in_usage_window(row, since, until)], corrupt)
+        task_id: str | None, role: str | None, locality: str | None,
+        precision: str | None, since: datetime | None, until: datetime | None,
+    ) -> tuple[list[usage.UsageRecord], int, dict]:
+        rows, corrupt = usage.list_usage_lenient(conn, project_id)
+        pairs = _strict_usage_rows(conn, project_id, task_id, rows)
+        records = [row for row, _ in pairs
+                   if (role is None or row.role == role)
+                   and (locality is None or row.locality == locality)
+                   and (precision is None or row.precision == precision)
+                   and self._in_usage_window(row, since, until)]
+        return records, corrupt, dict(pairs)
 
     @classmethod
     def _usage_trend(cls, records: list[Any]) -> list[dict[str, Any]]:
@@ -2258,6 +2357,7 @@ class QueryService:
         precision: str | None = None,
         since: str | None = None, until: str | None = None,
         limit: int | None = None, offset: int | None = None,
+        _records: list[usage.UsageRecord] | None = None,
     ) -> dict[str, Any]:
         """Usage/cost view over the durable ledger for one project.
 
@@ -2276,9 +2376,11 @@ class QueryService:
         page_limit, page_offset = _page(limit, offset)
         with self._read() as conn:
             self._require_project(conn, project_id)
-            records, corrupt_records = self._usage_filtered_records(
-                conn, project_id, role=role, locality=locality,
+            records, corrupt_records, originals = self._usage_filtered_records(
+                conn, project_id, task_id=None, role=role, locality=locality,
                 precision=precision, since=since_dt, until=until_dt)
+            if _records is not None:
+                _records.extend(records)
             totals = usage.UsageTotals.compute(records)
             page = records[page_offset:page_offset + page_limit]
             outcomes = self._attempt_outcomes(
@@ -2297,7 +2399,7 @@ class QueryService:
             for bucket, group in breakdown.items()}
         items = []
         for record in page:
-            dto = self._usage_row_dto(record)
+            dto = self._usage_row_dto(record, originals[record])
             outcome = outcomes.get(record.attempt_id or "", "unknown")
             dto["attempt_outcome"] = outcome
             dto["failure_included"] = outcome in ("failed", "blocked")
@@ -2324,8 +2426,7 @@ class QueryService:
                 "unknown quantities are null and labelled unavailable — never"
                 " summed as zero",
                 "partial totals list how many contributors were unknown",
-                "failed and blocked attempts are included (the ledger records"
-                " every final WorkerReport regardless of outcome)",
+                "failed and blocked attempts follow the same authority rules",
                 "costs aggregate only within one currency; unattributed costs"
                 " and missing price versions are counted as traceability gaps",
                 *([
@@ -2341,6 +2442,7 @@ class QueryService:
         role: str | None = None, locality: str | None = None,
         precision: str | None = None,
         since: str | None = None, until: str | None = None,
+        _records: list[usage.UsageRecord] | None = None,
     ) -> dict[str, Any]:
         """Task-level usage detail across every Attempt — failures included."""
 
@@ -2353,16 +2455,17 @@ class QueryService:
         with self._read() as conn:
             row = self._require_task(conn, task_id)
             project_id = str(row[1])
-            records, corrupt_records = self._usage_filtered_records(
-                conn, project_id, role=role, locality=locality,
+            records, corrupt_records, originals = self._usage_filtered_records(
+                conn, project_id, task_id=task_id, role=role, locality=locality,
                 precision=precision, since=since_dt, until=until_dt)
-            records = [r for r in records if r.task_id == task_id]
+            if _records is not None:
+                _records.extend(records)
             totals = usage.UsageTotals.compute(records)
             outcomes = self._attempt_outcomes(
                 conn, sorted({r.attempt_id for r in records if r.attempt_id}))
         items = []
         for record in records:
-            dto = self._usage_row_dto(record)
+            dto = self._usage_row_dto(record, originals[record])
             outcome = outcomes.get(record.attempt_id or "", "unknown")
             dto["attempt_outcome"] = outcome
             dto["failure_included"] = outcome in ("failed", "blocked")
@@ -2392,9 +2495,8 @@ class QueryService:
             "notes": [
                 "no rows means nothing was durably recorded — this is"
                 " unavailable, not zero usage",
-                "failed attempts' final reports are included with the same"
-                " NULL-preserving rules",
-                "every item traces to its usage_id and durable event_id",
+                "failed attempts follow the same authority rules",
+                "projected gaps have no durable usage event_id",
                 *([
                     "corrupt_records counts stored ledger rows that failed"
                     " decoding (malformed payload or digest mismatch); they"
@@ -2465,7 +2567,7 @@ class QueryService:
                 "recorded_at": wake_view.recorded_at,
             },
             "wake_states": wake_states,
-            "ledger_items": [self._usage_row_dto(r) for r in records],
+            "ledger_items": [self._usage_row_dto(r, r) for r in records],
             "ledger_totals": self._usage_totals_dto(totals),
             "notes": [
                 "wake_count = delivered-or-possibly-delivered wakes"

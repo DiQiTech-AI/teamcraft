@@ -103,7 +103,7 @@ class UsageCostM505Tests(unittest.TestCase):
                 wake_count=3,
                 recorded_at="2026-11-21T09:45:00+00:00"),
             usage.UsageRecord(
-                role="worker", source="worker_report", precision="exact",
+                role="worker", source="usage_api", precision="exact",
                 locality="local", input_tokens=700,
                 recorded_at="2026-11-19T09:00:00+00:00"),  # outside window
             usage.UsageRecord(
@@ -208,11 +208,11 @@ class UsageCostM505Tests(unittest.TestCase):
         dims = body["totals"]["dimensions"]
         # unfiltered: 7 rows (2 hook finals — one completed with usage, one
         # failed without — plus 5 explicit ledger rows).  input known on
-        # completed-hook, verifier and early rows = 2100.
+        # verifier and early rows only. Both unsealed attempts are unknown.
         self.assertEqual(body["record_count"], 7)
-        self.assertEqual(dims["input_tokens"]["known_sum"], 2100)
+        self.assertEqual(dims["input_tokens"]["known_sum"], 1100)
         self.assertEqual(dims["input_tokens"]["completeness"], "partial")
-        self.assertEqual(dims["input_tokens"]["unknown_count"], 4)
+        self.assertEqual(dims["input_tokens"]["unknown_count"], 5)
         # cache: nobody reported any -> unavailable, and the strict total is
         # NULL (never 0)
         self.assertEqual(dims["cache_tokens"]["completeness"], "unavailable")
@@ -221,12 +221,12 @@ class UsageCostM505Tests(unittest.TestCase):
         costs = body["totals"]["cost_by_currency"]
         self.assertEqual(costs["EUR"]["known_sum"], 450)
         self.assertEqual(costs["USD"]["known_sum"], 250)
-        self.assertEqual(costs["UNATTRIBUTED"]["known_sum"], 900)
+        self.assertNotIn("UNATTRIBUTED", costs)
         self.assertTrue(body["totals"]["mixed_currencies"])
-        self.assertEqual(body["totals"]["unattributed_cost_count"], 1)
-        self.assertEqual(body["totals"]["missing_price_version_cost_count"], 1)
+        self.assertEqual(body["totals"]["unattributed_cost_count"], 0)
+        self.assertEqual(body["totals"]["missing_price_version_cost_count"], 0)
         self.assertEqual(body["totals"]["price_versions"], ["2026-10", "2026-11"])
-        self.assertTrue(body["totals"]["has_traceability_gap"])
+        self.assertFalse(body["totals"]["has_traceability_gap"])
         self.assertTrue(any("never summed as zero" in n for n in body["notes"]))
         # the overall label must reflect ACTUAL dimension verdicts, never a
         # blanket "partial" (M5-05 QA WARN): this set has partial dimensions
@@ -353,7 +353,7 @@ console.log("render-clean:" + out.length);
         windowed = self.ok(self.get(base, since="2026-11-21T00:00:00%2B00:00"))
         self.assertNotIn("2026-11-19", [t["date"] for t in windowed["trend"]])
         self.assertEqual(windowed["totals"]["dimensions"]["input_tokens"
-                                             ]["known_sum"], 1400)
+                                             ]["known_sum"], 400)
         # closed-set + timestamp validation -> uniform 422, no data leak
         self.uniform_error(self.get(base, role="observer"), 422,
                           VALIDATION_FAILED)
@@ -370,7 +370,7 @@ console.log("render-clean:" + out.length);
         self.assertEqual(page["total"], 7)
         # totals cover the WHOLE scope even though items are one page
         self.assertEqual(page["totals"]["dimensions"]["input_tokens"
-                                             ]["known_sum"], 2100)
+                                             ]["known_sum"], 1100)
         for item in page["items"]:
             self.assertTrue(item["event_id"].startswith("evt-usage-"))
             self.assertTrue(item["usage_id"].startswith("usage-"))
@@ -385,12 +385,11 @@ console.log("render-clean:" + out.length);
         self.assertEqual(done["record_count"], 1)
         item = done["items"][0]
         self.assertEqual(item["role"], "worker")
-        self.assertEqual(item["precision"], "exact")
+        self.assertEqual(item["precision"], "unavailable")
         self.assertEqual(item["attempt_outcome"], "completed")
         self.assertFalse(item["failure_included"])
-        self.assertEqual(item["quantities"]["input_tokens"]["value"], 1000)
-        # the hook carries no currency -> labeled, never invented
-        self.assertIn("unattributed", item["currency_label"])
+        self.assertIsNone(item["quantities"]["input_tokens"]["value"])
+        self.assertEqual(item["currency_label"], "unavailable")
         self.assertEqual(item["quantities"]["cache_tokens"]["label"],
                          "unavailable")
 
