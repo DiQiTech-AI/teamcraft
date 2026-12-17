@@ -24,6 +24,7 @@ _PROFILE = """(version 1)
 (allow process-exec (literal (param "PY")) (literal (param "APP")))
 (allow sysctl-read)
 (allow file-read-metadata (subpath "/opt") (literal (param "JOURNAL"))
+    {prefix_parents}
     (literal (param "DIR0"))
     (literal (param "DIR1"))
     (literal (param "DIR2"))
@@ -59,10 +60,18 @@ def _command(db):
     _require(len(db.parents) <= 16, "ledger_refused")
     for n in range(16):
         params[f"DIR{n}"] = str(db.parents[n]) if n < len(db.parents) else "/"
+    # The macOS framework launcher calls realpath on bin/ before exec.
+    # Only grant metadata on exact ancestors. Keep paths out of profile text.
+    parents = []
+    for n, parent in enumerate(prefix.parents):
+        key = f"PREFIX_PARENT{n}"
+        params[key] = str(parent)
+        parents.append(f'(literal (param "{key}"))')
+    profile = _PROFILE.format(prefix_parents=" ".join(parents))
     args = ["/usr/bin/sandbox-exec"]
     for key, value in params.items():
         args.extend(["-D", key+"="+value])
-    return [*args, "-p", _PROFILE, params["PY"], "-I", "-B", "-S", str(script)]
+    return [*args, "-p", profile, params["PY"], "-I", "-B", "-S", str(script)]
 
 
 class _Failure(Exception):
@@ -428,13 +437,49 @@ def _project(conn, native, root, start, end, schema):
     raise _Failure("ledger_missing")
 
 
-def _query(db, native, root, start, end):
-    deadline = time.monotonic() + 0.75
-    conn = sqlite3.connect(db.as_uri()+"?mode=ro&cache=private", uri=True,
-                           timeout=0.05, isolation_level=None)
-    try:
+def _connect(uri):
+    options = dict(uri=True, timeout=0.05, isolation_level=None)
+    if hasattr(sqlite3.Connection, "setlimit"):
+        conn = sqlite3.connect(uri, **options)
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2*_MIB)
         conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        return conn
+
+    # Python 3.10 lacks setlimit. In this single-connection helper, use
+    # SQLite's open hook to get the handle without relying on CPython layout.
+    import _sqlite3
+    import ctypes
+
+    lib = ctypes.CDLL(_sqlite3.__file__)
+    limit = lib.sqlite3_limit
+    limit.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    applied = False
+
+    @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+    def configure(handle, error, api):
+        nonlocal applied
+        for category, value in ((0, 2*_MIB), (7, 0)):  # LENGTH, ATTACHED
+            limit(handle, category, value)
+            if limit(handle, category, -1) != value:
+                return sqlite3.SQLITE_DENY
+        applied = True
+        return sqlite3.SQLITE_OK
+
+    _require(lib.sqlite3_auto_extension(configure) == 0, "reader_unavailable")
+    try:
+        conn = sqlite3.connect(uri, **options)
+    finally:
+        lib.sqlite3_cancel_auto_extension(configure)
+    if not applied:
+        conn.close()
+        raise _Failure("reader_unavailable")
+    return conn
+
+
+def _query(db, native, root, start, end):
+    deadline = time.monotonic() + 0.75
+    conn = _connect(db.as_uri()+"?mode=ro&cache=private")
+    try:
         conn.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
         for pragma in ("query_only=ON", "trusted_schema=OFF", "temp_store=MEMORY",
                        "mmap_size=0", "cache_size=-2048"):
@@ -477,10 +522,14 @@ def _helper():
         return _query(db, *params)
     except sqlite3.Error as exc:
         code = getattr(exc, "sqlite_errorcode", 0) & 255
-        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT):
+        # Python 3.10 exposes neither sqlite_errorcode nor result constants.
+        if code in (5, 6, 9) or (not code and str(exc) in (  # BUSY, LOCKED, INTERRUPT
+                "database is locked", "database table is locked", "interrupted")):
             raise _Failure("ledger_changed") from None
-        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_TOOBIG) or (
-                str(exc) == "malformed JSON"):
+        if code in (11, 26, 18) or str(exc) == "malformed JSON" or (
+                not code and str(exc) in (  # CORRUPT, NOTADB, TOOBIG
+                "database disk image is malformed", "file is not a database",
+                "string or blob too big")):
             raise _Failure("ledger_invalid") from None
         raise _Failure("reader_unavailable") from None
     finally:

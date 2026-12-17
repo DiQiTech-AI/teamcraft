@@ -338,6 +338,34 @@ class OpenCodeTerminalCollectionTests(unittest.TestCase):
                 harness_usage._worker_session_fields(invalid, "opencode")
 
 
+class OpenCodeSandboxTests(unittest.TestCase):
+    def test_framework_ancestors_only_get_metadata(self):
+        from teamcraft import opencode_usage as reader
+
+        prefix = Path("/Library/Frameworks/Python.framework/Versions/3.13")
+        with mock.patch.object(reader.sys, "base_prefix", str(prefix)):
+            command = reader._command(Path("/tmp/opencode.db"))
+        profile = command[command.index("-p") + 1]
+        self.assertIn("(deny default)", profile)
+        self.assertNotIn("file-write", profile)
+        metadata = profile.split("(allow file-read-metadata")[1].split("(allow")[0]
+        for n, parent in enumerate(prefix.resolve().parents):
+            key = f"PREFIX_PARENT{n}"
+            self.assertIn(f"{key}={parent}", command)
+            self.assertIn(f'(literal (param "{key}"))', metadata)
+            self.assertEqual(profile.count(f'"{key}"'), 1)
+
+    def test_sqlite_limits(self):
+        from teamcraft import opencode_usage as reader
+
+        conn = reader._connect(":memory:")
+        self.addCleanup(conn.close)
+        with self.assertRaisesRegex(reader.sqlite3.Error, "too big"):
+            conn.execute("SELECT zeroblob(2097153)").fetchone()
+        with self.assertRaisesRegex(reader.sqlite3.Error, "too many attached"):
+            conn.execute("ATTACH ':memory:' AS extra")
+
+
 class OpenCodeReaderTests(unittest.TestCase):
     native = "ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
