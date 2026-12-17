@@ -6,7 +6,7 @@ What this script does
 It produces a repeatable, honest answer to one narrow question:
 
     Does a real, model-driven ``opencode run`` observe the ``teamcraft-ceo``
-    Skill and report its pinned protocol identity (``1.0.0`` and the canonical
+    Skill and report its pinned protocol identity (``1.1.0`` and the canonical
     SHA-256)?
 
 The default mode is **offline and inert**.  It prints the exact command that
@@ -83,9 +83,9 @@ else:
 # silently changing what "pass" means).
 # ---------------------------------------------------------------------------
 
-PINNED_PROTOCOL_VERSION = "1.0.0"
+PINNED_PROTOCOL_VERSION = "1.1.0"
 PINNED_PROTOCOL_SHA256 = (
-    "c5c358bf5e1654bc902579972acda4b29984ffde171a547559d289b20ef0a742")
+    "256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451")
 
 DEFAULT_PROTOCOL_DIR = (
     REPO_ROOT / ".agents" / "skills" / "teamcraft-ceo" / "references")

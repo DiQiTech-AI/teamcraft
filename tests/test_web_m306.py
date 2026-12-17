@@ -2489,7 +2489,7 @@ class M306FakeHerdrCeoWakeTests(_E2EBase):
         self.assertIn("assumed_default", body,
                      "the temporary assumed receipt must be visible, never"
                      " presented as host-trusted")
-        self.assertIn("1.0.0", body, "protocol version from the real files")
+        self.assertIn("1.1.0", body, "protocol version from the real files")
         # protocol facts (version + sha256 + both harnesses available)
         self.page.wait("__e2e.mainText().indexOf('Protocol discovery') !== -1",
                       what="protocol section")

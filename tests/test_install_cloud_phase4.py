@@ -11,7 +11,7 @@ import unittest
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 INSTALLER = REPOSITORY / "scripts" / "install.sh"
-PROTOCOL_SHA256 = "c5c358bf5e1654bc902579972acda4b29984ffde171a547559d289b20ef0a742"
+PROTOCOL_SHA256 = "256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451"
 
 
 class InstalledCloudSurfaceTests(unittest.TestCase):
@@ -106,7 +106,7 @@ for module, names in required.items():
 
             references = target / ".agents/skills/teamcraft-ceo/references"
             manifest = json.loads((references / "protocol.manifest.json").read_text())
-            self.assertEqual(manifest["protocol_version"], "1.0.0")
+            self.assertEqual(manifest["protocol_version"], "1.1.0")
             self.assertEqual(manifest["sha256"], PROTOCOL_SHA256)
             self.assertEqual(
                 hashlib.sha256((references / "CEO_PROTOCOL.md").read_bytes()).hexdigest(),

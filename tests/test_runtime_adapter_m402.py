@@ -386,9 +386,9 @@ class AdapterRoutingTests(unittest.TestCase):
             )
 
 
-CANONICAL_CEO_PROTOCOL_VERSION = "1.0.0"
+CANONICAL_CEO_PROTOCOL_VERSION = "1.1.0"
 CANONICAL_CEO_PROTOCOL_SHA256 = (
-    "c5c358bf5e1654bc902579972acda4b29984ffde171a547559d289b20ef0a742"
+    "256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451"
 )
 CANONICAL_CEO_SKILL = (
     Path(__file__).resolve().parents[1] / ".agents/skills/teamcraft-ceo"
@@ -457,11 +457,11 @@ class ClaudeCeoProtocolPinTests(unittest.TestCase):
 
         refs = self.project / ".claude/skills/teamcraft-ceo/references"
         changed = (refs / "CEO_PROTOCOL.md").read_bytes().replace(
-            b"protocol_version: 1.0.0", b"protocol_version: 1.1.0", 1,
+            b"protocol_version: 1.1.0", b"protocol_version: 1.2.0", 1,
         )
         (refs / "CEO_PROTOCOL.md").write_bytes(changed)
         (refs / "protocol.manifest.json").write_text(json.dumps({
-            "protocol_version": "1.1.0",
+            "protocol_version": "1.2.0",
             "sha256": hashlib.sha256(changed).hexdigest(),
         }))
         with self.assertRaisesRegex(
