@@ -68,3 +68,25 @@ Updated: 2026-11-08
   was sent in any of these runs.
 - No real Herdr prompt was sent as part of this implementation; actual delivery
   and host-receipt verification remain deferred.
+
+## Later updates (2026-12-17, see `TEAMCRAFT_2_0_M0_REVIEW.md` §12.66)
+
+- Runner-level real-Herdr delivery of a Wake was later reproduced (`submitted`/
+  `delivered`, §12.54), but the CEO did not ack it (`ceo_acknowledged=false`,
+  `acknowledged_seq=0`); restart recovery was not separately demonstrated and
+  identity drift was only partially reproduced.
+- Lane B B3 (`93f857f`) implemented gated Codex/Claude scheduled cloud
+  transport (`scheduler.cloud_reserved` + `launch --route --scheduled-task-id`),
+  superseding the earlier "no outbound cloud transport" statements; it is
+  exercised only with automated tests, Fake Herdr and injected ledgers. Real
+  cloud-harness end-to-end dispatch, real cloud token reconciliation and a
+  formal transport-level cloud-vs-mixed comparison remain unverified. OpenCode
+  still has no cloud transport adapter and refuses with
+  `cloud_transport_unavailable`.
+- Lane C (Codex native-session reconciliation + terminal usage collection) and
+  Lane D (`watch.worker_settled` worker-settled notification, opt-in via
+  `--dispatch-wakes`) are implemented and covered by automated/Fake Herdr tests;
+  see §12.66 for evidence and the polling/no-zero-miss and submitted ≠
+  acknowledged boundaries. Auto-start remains off. Lane A–D have no recorded
+  independent tester PASS; Lane E has a CTO read-only review approval and an
+  isolated real-machine OpenCode harness-ledger validation only.

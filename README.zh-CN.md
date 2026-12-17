@@ -342,7 +342,7 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py wake-reconcile --wake-id WAK
   --evidence-json '{"observed": "..."}'
 ```
 
-投递结果不明的 Wake 会转为 `unknown`，绝不自动重发；`--resolution not-submitted` 会阻断该 Wake 而不触发重发；确认（ack）必须携带 Wake 提示中打印的 native CEO Session ID，确认游标单调递增。真实 Herdr 投递已复现到 runner 级 `submitted`/`delivered`（§12.54），但 **CEO 未 ack**（`ceo_acknowledged=false`、`acknowledged_seq=0`）；重启恢复未单列验证，身份漂移仅部分复现（旧 session-id 重放在身份 gate 即被拒、零 prompt 发送、无重发）；auto-start 保持关闭，云端正向派发仍 PENDING。见 [`doc/M2-09_WAKE_DISPATCH_STATUS.md`](doc/M2-09_WAKE_DISPATCH_STATUS.md)。
+投递结果不明的 Wake 会转为 `unknown`，绝不自动重发；`--resolution not-submitted` 会阻断该 Wake 而不触发重发；确认（ack）必须携带 Wake 提示中打印的 native CEO Session ID，确认游标单调递增。真实 Herdr 投递已复现到 runner 级 `submitted`/`delivered`（§12.54），但 **CEO 未 ack**（`ceo_acknowledged=false`、`acknowledged_seq=0`）；重启恢复未单列验证，身份漂移仅部分复现（旧 session-id 重放在身份 gate 即被拒、零 prompt 发送、无重发）；auto-start 保持关闭。Codex/Claude 的云端正向派发现已通过带门禁的 scheduled transport 实现（Lane B B3；§12.66），但真实云端 harness 端到端路径仍未验证，OpenCode 仍无 cloud transport adapter。见 [`doc/M2-09_WAKE_DISPATCH_STATUS.md`](doc/M2-09_WAKE_DISPATCH_STATUS.md)。
 
 ## Report-only 验证与审批
 
@@ -527,9 +527,9 @@ python -m teamcraft.supervisor status
 token 用量从 harness 会话账本采集（而非信任 worker 自报），并投影到 M5-04 用量维度，绝不虚构、合并或重复计数。
 
 - **Codex rollout 采集器（Lane A）：** 只读、有界地读取 `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`（或 `$CODEX_HOME/sessions`），不读凭据（拒绝 `auth.json` 与凭据形态内容）。`cached_input_tokens ⊆ input_tokens`、`reasoning_output_tokens ⊆ output_tokens`，`total = input + output` 交叉校验、从不静默修正。Web 用量视图按 harness/model 分组，并提供 estimated 节省面板（仅 estimated `PriceSnapshot`，不硬编码节省百分比）。
-- **终结采集（Lane B/C）：** 终结 Attempt 入队 `usage.collection_requested`，`collect_terminal_usage`/`drain_terminal_usage` 以幂等 `usage.collection_finalized` 标记采集最终账本。Codex worker 在 prompt 提交后对账 native session（`record_worker_native` → `member.native_window`/`member.native_verified`/`member.native_conflict`），共享 native session 会被拒绝。Codex 现默认加 `--no-daemon`，使其 `SessionStart` native-session 上报 hook 在新创建的 pane 内运行。
+- **终结采集（Lane B/C）：** 终结 Attempt 入队 `usage.collection_requested`，`collect_terminal_usage`/`drain_terminal_usage` 以幂等 `usage.collection_finalized` 标记采集最终账本。Codex worker 在 prompt 提交后对账 native session（`record_worker_native` → `member.native_window`/`member.native_verified`/`member.native_conflict`），共享 native session 会被拒绝。Codex 现默认加 `--no-daemon`，使其 `SessionStart` native-session 上报 hook 在新创建的 pane 内运行；该路径依赖配套的 Herdr Codex integration v10 上报 `agent_session`。
 - **OpenCode reader（Lane E）：** `read_opencode_session` 通过 macOS `sandbox-exec` profile 只读读取 OpenCode SQLite 库（纯标准库）。支持 OpenCode 2.4.1 的 `session_v2`/`session_message` 新 schema（按 session id 优先走 v2），并回退到旧 v1 `session`/`message` 表。v2 无逐消息 `tokens.total`：主计量按 assistant 消息五维求和（input、output、reasoning、cache read、cache write），模型取自嵌套的 `model.id`/`providerID`；`session_v2.tokens_*` 为含 title/aux 调用的超集，仅作 `delta >= 0` 交叉校验；error、未完成、缺 tokens、多模型与 fork 等均 fail-closed。`_PRODUCTION_VERIFIED=True` 已在隔离实机验证后开启（OpenCode 2.4.1 + `deepseek/deepseek-flash`，显示为 DeepSeek V4.1 Flash 1214）：2 条 assistant 响应求和为 total 15919（input 15551、output 368、cache 14464），记录为 1 条 exact `harness_session_ledger` 用量记录。边界：该验证只证明隔离 harness 账本一致——无独立 provider 账单对账；手工 `--opencode-model` 启动没有冻结的 route locality，`locality=NULL`（不伪造本地/云端）；无本地记录时不估算 savings；strict/unknown 的 NULL 语义不变；真实云端 transport 等其他未验证项仍未验证。
-- **严格账本投影（Usage API）：** Usage API 经 `usage.strict_task_records` 投影，按 Attempt 解析权威来源。凡有 harness 会话账本的 Attempt，以该账本为权威，同一 Attempt 的 advisory `worker_report` 不计入 strict 总计（`split_strict_advisory`）。任务/项目用量、分组与 savings 同源；未知用量为 NULL，绝不当作零。
+- **严格账本投影（Usage API）：** Usage API 经 `usage.strict_task_records` 投影，按 Attempt 解析权威来源。凡有 harness 会话账本的 Attempt，以该账本为权威，同一 Attempt 的 advisory `worker_report` 不计入 strict 总计（`split_strict_advisory`）。仅有未证明 `worker_report` 自报的 Attempt 渲染为 `precision="unavailable"` 且 token 为 NULL，而非自报 exact 值。任务/项目用量、分组与 savings 同源；未知用量为 NULL，绝不当作零。Lane A–E 的实现与验证状态登记于 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` §12.66；Lane E 的隔离验证只证明 harness 账本一致，不证明与供应商账单一致。
 
 ## Web 控制台（M3-05 — 已实现，经 API 集成验证）
 
@@ -569,19 +569,20 @@ API 现已通过 `teamcraft/api/web/` 内置一套零依赖的最小 Web 控制�
 
 ## 验证
 
-当前本机记录：2026-11-29，macOS arm64，Python 3.13.14。**CI 已存在并通过。** GitHub Actions workflow `CI` 在本仓库持续运行（全分支 push、每个 pull request、以及手动 dispatch）。Run [`46279978536`](https://github.com/DiQiTech-AI/teamcraft/actions/runs/46279978536) 为 **4/4 jobs 全绿**：`ubuntu-latest / Python 3.10 (M1-07 gate)`（mandatory，5m02s）、`ubuntu-latest / Python 3.13 (baseline)`（4m41s）、`macos-latest / Python 3.13 (baseline)`（12m26s）、`package (ubuntu-latest, Python 3.13)`（11s）。CI 覆盖范围：完整离线 `unittest` 套件（`python -B -m unittest discover -s tests`）、skill contract 套件（`.agents/skills/teamcraft/tests`），以及安装/打包检查（`pip install .[test]`、安装包导入探针、隔离的 `scripts/install.sh` 冒烟、以及断言随包 web 资产与 `LICENSE` 的 sdist/wheel 构建）。该次运行中 CI 与下方本机数字完全一致：**三条测试腿均为 1845 项核心测试 + 95 项 skill 测试通过**。CI **不覆盖**：真实 Herdr Harness、真实云端 transport、真实 oMLX/OpenCode 调用——这些仍属本机记录，不是 CI 结果。失败历史一句：run [`46258065509`](https://github.com/DiQiTech-AI/teamcraft/actions/runs/46258065509) 曾在 macOS 3.13 腿因 M3-06 的 `<select>` 竞态变红（`tests/test_web_m306.py`，`AssertionError: '' not found in []`），已在该测试文件中以有界轮询修复。
+当前本机记录：2026-12-17，macOS arm64，Python 3.15.2。**CI 近期已记录通过。** GitHub Actions workflow `CI` 在本仓库持续运行（全分支 push、每个 pull request、以及手动 dispatch）。Run [`46279978536`](https://github.com/DiQiTech-AI/teamcraft/actions/runs/46279978536) @ `e98e74b`（2026-11-29）为 **4/4 jobs 全绿**：`ubuntu-latest / Python 3.10 (M1-07 gate)`（mandatory，5m02s）、`ubuntu-latest / Python 3.13 (baseline)`（4m41s）、`macos-latest / Python 3.13 (baseline)`（12m26s）、`package (ubuntu-latest, Python 3.13)`（11s）。CI 覆盖范围：完整离线 `unittest` 套件（`python -B -m unittest discover -s tests`）、skill contract 套件（`.agents/skills/teamcraft/tests`），以及安装/打包检查（`pip install .[test]`、安装包导入探针、隔离的 `scripts/install.sh` 冒烟、以及断言随包 web 资产与 `LICENSE` 的 sdist/wheel 构建）。该次运行中 CI 与当时本机数字一致：**三条测试腿均为 1845 项核心测试 + 95 项 skill 测试通过**。CI **不覆盖**：真实 Herdr Harness、真实云端 transport、真实 oMLX/OpenCode 调用——这些仍属本机记录，不是 CI 结果。`e98e74b` 之后的 Lane A–E 提交不在本 README 声称有新的 CI 证据。失败历史一句：run [`46258065509`](https://github.com/DiQiTech-AI/teamcraft/actions/runs/46258065509) 曾在 macOS 3.13 腿因 M3-06 的 `<select>` 竞态变红（`tests/test_web_m306.py`，`AssertionError: '' not found in []`），已在该测试文件中以有界轮询修复。
 
-本 README 较早版本曾记录「M2–M6 无 E 级 CI」「GitHub Actions 未在本工作树运行」；该历史表述与上述事实冲突，现以 run `46279978536` 为准。另：§12.63 的云端/混合试点经**本地 OpenCode CLI provider** 调用云端模型，**不是 TeamCraft cloud transport**。
+本 README 较早版本曾记录「M2–M6 无 E 级 CI」「GitHub Actions 未在本工作树运行」；该历史表述与上述事实冲突，现以截至该提交的 run `46279978536` 为准。另：§12.63 的云端/混合试点经**本地 OpenCode CLI provider** 调用云端模型，**不是 TeamCraft cloud transport**。
 
 ```bash
 python3 -B -m unittest discover -s tests
 python3 -B -m unittest discover -s .agents/skills/teamcraft/tests -p 'test_*.py'
 ```
 
-- 全量仓库套件：**1845 tests OK（4 skipped）**（§12.63/§12.64；pytest 口径 1841 passed / 4 skipped + 724 subtests 为同一集合）。
-- Skill 套件：**95 tests OK**。
+- 全量仓库套件（2026-12-17 本机，Python 3.15.2）：**2150 passed, 4 skipped, 985 subtests passed**（1 warning，568.62s，exit 0；4 个 skip 为既有 M606 live-bridge 环境跳过）。§12.63/§12.64 的 **1845 tests OK（4 skipped）**（pytest 口径 1841 passed / 4 skipped + 724 subtests）为历史与上次 CI 记录，保留不删。
+- Lane A–E 定向套件（2026-12-17，19 文件清单见 §12.66）：**399 passed / 413 subtests passed**（1 warning，38.97s，exit 0）。
+- Skill 套件：**95 tests OK**（§12.55 历史记录；本轮文档轮未复跑）。
 - CI（GitHub Actions）：run [`46279978536`](https://github.com/DiQiTech-AI/teamcraft/actions/runs/46279978536) — **4/4 jobs 全绿**（ubuntu 3.10 M1-07 gate 5m02s、ubuntu 3.13 4m41s、macOS 3.13 12m26s、package 11s），每条测试腿同样是 1845 项核心测试 + 95 项 skill 测试通过。CI 仅覆盖离线 unittest 套件、skill 套件与安装/打包检查；**不**覆盖真实 Herdr Harness、真实云端 transport 与真实 oMLX/OpenCode 调用。较早有一次 CI 失败（`46258065509`，macOS 3.13 的 M3-06 `<select>` 竞态，已由 `tests/test_web_m306.py` 的有界轮询修复）。
-- 关键定向：providers **25** / router **17** / dispatch_routing **17** / teamctl **34** / templates **50** / diagnostics **53** / web **35 + 21** / wake **32** / escalation **30** / m506_pilot **62**（§12.56；加入 cloud/hybrid 两臂后 §12.63 为 **83**）。
+- 关键定向（§12.51–§12.63 历史数字）：providers **25** / router **17** / dispatch_routing **17** / teamctl **34** / templates **50** / diagnostics **53** / web **35 + 21** / wake **32** / escalation **30** / m506_pilot **62**（§12.56；加入 cloud/hybrid 两臂后 §12.63 为 **83**）。
 - 较新的命令入口：
 
 ```bash
@@ -620,6 +621,7 @@ M4-06 验证与独立验收（2026-11-26，macOS 本机）：定向运行 `pytho
 - **真实 oMLX 推理：** `teamctl providers-probe --inference` 已实现，单次 chat completion 返回非空内容时可记录 `inference_request=supported`（§12.59）。这只证明一次请求成功，**不证明**推理质量、正确性或稳定性；catalog 快照按 D3 继续为 `inference_request=unknown`，该推理事实尚未被 Router 消费。
 - **Router / cloud transport：** 已接入主 dispatch，并以恰好一条不可变的 `route.decided` 事件绑定 Attempt 能力快照（§12.57）；不带 `--route` 的默认 launch 行为不变，仍 fail-closed、本地优先、仅支持 opencode，provider 名称须与快照精确一致。在此之上，Lane B 增加有门控的云路径：provider 只能经 harness 账本 attestation（`providers-probe` → `ledger_attested`，codex/openai 与 claude/anthropic；不读凭据）获准为云端候选；CEO `cloud-decide` 批准（v2）或 `needs-human` 接管，加上精确 catalog 匹配，即可让调度器预留云端 Attempt（`scheduler.cloud_reserved`）并经真实 per-harness transport（`launch --route --scheduled-task-id`）为 Codex 与 Claude 启动。OpenCode 尚无云 transport adapter，仍以 `cloud_transport_unavailable` 拒绝。B3/B4 路径由自动化测试以 Fake Herdr 与注入账本验证；真实云端 harness 端到端运行与正式 transport 级对照仍未验证，真实云端模型 token 对账也未验证。
 - **云决策协议：** CEO `cloud-decide` 双分支规则与 v2 批准/人工接管实现（Lane B B4）已落地，但 CEO 协议仍保持在 1.0.0（`67372ff`）——1.1.0 采纳等待授权后的 CEO reset/reinit。尚未对真实云端 harness 运行过云升级；云路径仅由自动化测试以 Fake Herdr 与注入账本覆盖。
+- **Lane A–E 用量/Wake 工作流（2026-12-17，§12.66）：** Lane A–E 已实现并单独于 M2–M6 34/34 里程碑验收登记。Lane A–D 只有自动化/Fake Herdr 与开发记录——未登记独立 tester PASS；Lane E 有 CTO 只读评审 approve，并完成 OpenCode 2.4.1 + `deepseek/deepseek-flash`（DeepSeek V4.1 Flash 1214）隔离实机验证，2 条 assistant 响应求和 total 15919（input 15551、output 368、cache 14464），仅证明 harness 账本一致。残余：OpenCode 无独立 provider 账单对账；手工 `--opencode-model` 启动 `locality=NULL`；Qwen4/目标模型用量对账未验证；Lane D 轮询可能漏采短任务且需 `--dispatch-wakes` 显式开启；Lane B 云 transport 仅由 Fake Herdr/注入账本测试覆盖；Protocol 1.1.0 仍需授权后的 CEO reset/reinit 才生效。
 - **M6-04 模板：** Task Brief 模板已接入 `prepare_attempt_brief` 与 `teamctl launch`，校验 fail-closed，默认 brief 字节不变（§12.55）。真实 Herdr 模板投递未验证，已写入的 Attempt brief 仍不可变。
 - **M6-03 诊断包：** 脱敏诊断包是本地 Python 接口，不是本轮登记的 CLI/HTTP 入口（§12.31/§12.61）。仍有脱敏边界残余（例如凭据本身带引号时，含字面转义引号的凭据尾部可能逃逸；可用 `secrets=` 精确擦除），且它不是安全边界。
 - **M5-06 云端/混合试点：** §12.63 经本地 OpenCode CLI provider 发起真实云端模型调用（`cloud` 8/8、`hybrid` 6/8、totals `$0.002832`；N=1）。TeamCraft 未强制预算、云端温度或模型 pin，且这些数字不可与 §12.56 的本地两臂直接比较。此事实**不是** cloud transport 证据，也不构成任何成本收益结论。

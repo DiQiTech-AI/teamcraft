@@ -11,8 +11,8 @@
 - **Lane A — Codex 用量计量（`17dd5d1`）**：Codex rollout 会话账本采集器（`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`）投影到 M5-04 用量维度，写入 `usage.session_binding` 事件，并以 `split_strict_advisory` 区分权威账本与 advisory worker 自报；Web 用量/节省面板仅提供 estimated `PriceSnapshot`，不硬编码节省百分比。
 - **Lane B P1/P2/P3 — 终结采集与严格口径（`73ededc`、`364ce62`、`ea51baa`）**：终结用量采集（`collect_terminal_usage`/`drain_terminal_usage` + 幂等 final marker）；harness 参数化（codex/opencode/claude）；严格预算与实验口径（按 Attempt 分组的 strict projection，未证明的 worker_report 视为 advisory，pending/unavailable 记为 NULL 而非 0）。
 - **Lane B B1/B2 — 云 provider attestation 与路由启动映射（`cbc71f6`、`8276663`）**：Codex/Claude 云 provider 只读 attestation（harness 账本来源、不读凭据、TTL、`ledger_attested`）；按 harness 路由的 launch argv 构建器（opencode/codex/claude 的原子 argv）。
-- **Lane B B3 — 调度器云预留与 scheduled transport（`93f857f`）**：调度器云预留（`scheduler.cloud_reserved`）、真实 transport（scheduled launch）、`--scheduled-task-id` 启动路径与 staged recheck/reconcile。
-- **Lane B B4 — CEO 云决策与人工接管（`7db42a2`）**：`approve_cloud_escalation` v2、`escalate_cloud_to_human`、`teamctl cloud-decide`（approve|needs-human）与 CEO 协议 1.1.0 双分支规则。
+- **Lane B B3 — 调度器云预留与 scheduled transport（`93f857f`）**：调度器云预留（`scheduler.cloud_reserved`）、Codex/Claude 的 gated scheduled transport（`launch --route --scheduled-task-id`，仅自动化 + Fake Herdr 验证；OpenCode 无 adapter）、`--scheduled-task-id` 启动路径与 staged recheck/reconcile。
+- **Lane B B4 — CEO 云决策与人工接管（`7db42a2`）**：`approve_cloud_escalation` v2、`escalate_cloud_to_human`、`teamctl cloud-decide`（approve|needs-human）与 CEO 双分支规则代码（协议仍保持 1.0.0，见 Changed）。
 - **Lane B Phase4 — 云 e2e 回归（`f716b47`）**：临时项目/注入时钟/Fake Herdr 的云 e2e 回归 + 安装目录离线验证。
 - **Lane C — Codex worker 提交后 native session 对账与终结采集（`930ce22`）**：`record_worker_native`、`member.native_window`/`member.native_verified`/`member.native_conflict` 事件，提交后对账并触发终结采集。
 - **Lane D — worker 停稳观察（`84688b3`）**：`watch.worker_settled` Wake 通知（轮询上限、submitted≠acknowledged、首次启用可能扫历史事件、每 prompt 投递至多一次）。
@@ -32,11 +32,16 @@
 
 - **Usage API 与严格账本投影对齐（`dd5c937`）**：同 Attempt 的权威 ledger 不被 advisory `worker_report` 叠加；任务/项目 API、分组与 savings 同源。
 
+### Docs
+
+- **Lane A–E 正式验收登记与边界同步（2026-12-17）**：在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 新增 §12.66，在 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 新增 §2.7，并同步 README/README.zh-CN/`doc/M2-09_WAKE_DISPATCH_STATUS.md` 的当前状态：Lane A–D 仅有自动化/Fake Herdr/开发记录（未登记独立 tester PASS）；Lane E 有 CTO 独立只读评审 approve 与 2026-12-16 隔离实机 harness 账本验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214；total 15919 / input 15551 / output 368 / cache 14464）；这些不并入 M2–M6 34/34 统计。
+
 ### Notes
 
 - Protocol 1.1.0（CEO 云决策双分支）代码已落地但未启用——live CEO Attempt 仍 pin 1.0.0，待授权的 reset/reinit 后生效。
 - OpenCode usage reader 的生产 exact 门禁已开启（`_PRODUCTION_VERIFIED=True`，`550bebf`），但仅经隔离 harness 账本实机验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214）——无独立 provider 账单对账，不能宣称与供应商计费逐 token 一致；手工 `--opencode-model` 启动无冻结 route locality 时 `locality=NULL`，不伪造本地/云端，无本地记录时不估算 savings；strict/unknown 的 NULL 语义不变。
-- 真实云端 harness E2E 与正式 transport 级对照仍未验证（B3 scheduled transport 由自动化测试 + Fake Herdr 验证）；真实 Qwen4/目标模型用量对账未验证；真实 GitHub/oMLX 等既有未验证项维持不变。
+- 云端正向派发路径已实现（Lane B B3，Codex/Claude scheduled transport），但真实云端 harness E2E、真实云端模型 token 对账与正式 transport 级 cloud-vs-mixed 对照仍未验证；B3/B4 仅由自动化测试 + Fake Herdr/注入账本覆盖，OpenCode 无 cloud transport adapter。
+- Lane A–D 未登记独立 tester PASS；Lane E 有 CTO 独立只读评审 approve + 隔离 harness 账本验证（非里程碑独立 tester PASS）。真实 Qwen4/atower/目标模型用量对账未验证；GAP-7 人类第二方安全评审仍 OPEN；真实 GitHub/oMLX 等既有未验证项维持不变。
 
 ## [0.2.1] - 2026-12-06
 
