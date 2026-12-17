@@ -12,7 +12,7 @@
 - **Lane B P1/P2/P3 — 终结采集与严格口径（`73ededc`、`364ce62`、`ea51baa`）**：终结用量采集（`collect_terminal_usage`/`drain_terminal_usage` + 幂等 final marker）；harness 参数化（codex/opencode/claude）；严格预算与实验口径（按 Attempt 分组的 strict projection，未证明的 worker_report 视为 advisory，pending/unavailable 记为 NULL 而非 0）。
 - **Lane B B1/B2 — 云 provider attestation 与路由启动映射（`cbc71f6`、`8276663`）**：Codex/Claude 云 provider 只读 attestation（harness 账本来源、不读凭据、TTL、`ledger_attested`）；按 harness 路由的 launch argv 构建器（opencode/codex/claude 的原子 argv）。
 - **Lane B B3 — 调度器云预留与 scheduled transport（`93f857f`）**：调度器云预留（`scheduler.cloud_reserved`）、Codex/Claude 的 gated scheduled transport（`launch --route --scheduled-task-id`，仅自动化 + Fake Herdr 验证；OpenCode 无 adapter）、`--scheduled-task-id` 启动路径与 staged recheck/reconcile。
-- **Lane B B4 — CEO 云决策与人工接管（`7db42a2`）**：`approve_cloud_escalation` v2、`escalate_cloud_to_human`、`teamctl cloud-decide`（approve|needs-human）与 CEO 双分支规则代码（协议仍保持 1.0.0，见 Changed）。
+- **Lane B B4 — CEO 云决策与人工接管（`7db42a2`）**：`approve_cloud_escalation` v2、`escalate_cloud_to_human`、`teamctl cloud-decide`（approve|needs-human）与 CEO 双分支规则代码（协议仍保持 1.0.0，见 Changed；后续更新 2026-12-17，见 §12.67：Protocol 1.1.0 已由 `8edaa2b` 准备并经运行库 reset/reinit 后由新 CEO 初始化启用）。
 - **Lane B Phase4 — 云 e2e 回归（`f716b47`）**：临时项目/注入时钟/Fake Herdr 的云 e2e 回归 + 安装目录离线验证。
 - **Lane C — Codex worker 提交后 native session 对账与终结采集（`930ce22`）**：`record_worker_native`、`member.native_window`/`member.native_verified`/`member.native_conflict` 事件，提交后对账并触发终结采集。
 - **Lane D — worker 停稳观察（`84688b3`）**：`watch.worker_settled` Wake 通知（轮询上限、submitted≠acknowledged、首次启用可能扫历史事件、每 prompt 投递至多一次）。
@@ -25,7 +25,8 @@
 - **Codex 默认 `--no-daemon`（`beea156`）**：使 Codex 的 `SessionStart` hook 在新创建的 pane 内运行，而不是继承共享 app-server daemon pane 身份。
 - **Wake 忽略 `usage.*` 内部事件（`beea156`）**：用量采集事件不再进入 Wake 队列。
 - **stage_reconcile 持久化 evidence（`beea156`）**。
-- **CEO 协议保持 1.0.0（`67372ff`）**：B4 实现（approve_cloud_escalation v2、escalate_cloud_to_human、cloud-decide、domain 转换、Wake 去重）全部保留，但协议文件/manifest 回退到 1.0.0，1.1.0 采纳推迟至授权后的 CEO reset/reinit。
+- **CEO 协议保持 1.0.0（`67372ff`）**：B4 实现（approve_cloud_escalation v2、escalate_cloud_to_human、cloud-decide、domain 转换、Wake 去重）全部保留，但协议文件/manifest 回退到 1.0.0，1.1.0 采纳推迟至授权后的 CEO reset/reinit。（后续更新 2026-12-17，见 §12.67：`8edaa2b` 已准备 Protocol 1.1.0，运行库 reset/reinit 后新 CEO 初始化 pin 住 `1.1.0` / `256baa3f…6451` 并生效；`receipt_source=assumed_default` 为临时假设，非 host-trusted receipt。）
+- **CEO Protocol 1.1.0 实际采纳（`8edaa2b`，2026-12-17 reset/reinit；§12.67）**：`8edaa2b`（2026-12-17 11:25:05 +0800，`feat: prepare CEO Protocol 1.1.0 adoption`）将 `CEO_PROTOCOL.md` 版本改为 `1.1.0`、`protocol.manifest.json` 更新为 `protocol_version=1.1.0` / `sha256=256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451`，并同步 `scripts/install.sh`、`scripts/m606_opencode_e2e.py`、`scripts/m606_verify_opencode_skill.py` 及相关测试。2026-12-17 15:01（CST）运行库已重置，旧运行库归档于 `.teamcraft/archive-20261217T150155-caaa1d18`；15:03（CST）新 CEO 初始化成功（`ceo_initializations`）：`state=initialized`、`protocol_version=1.1.0`、`protocol_hash=256baa3f…6451`、`runtime_skill_hash=087f6c8b0ed3e09e85dedadc76c1d3f0648caa04e6fab720b412be953cdec08c`、`snapshot_digest=ba059e4dcb027aff6dea0a817b52840327f6b3500826c4d521e3094617bb7f9c`、`identity_mode=native`（`ses_d7d3000e3ffe0J8e2ObIuH6Stj`、`term_662cefc1344ab53`），审计事件 `ceo.initialization.assumed`（`native_session_bound=true`）；当前 CEO Task `b108185a-3e3f-4ea2-b721-98a6b64a95a3` / Attempt `d260e51e-60ea-4050-ad62-9830e8a4b4b4` 已 pin `1.1.0` / `256baa…6451`。**边界**：`receipt_source=assumed_default` 是临时假设，**不是** host-trusted receipt；真实云端 harness E2E、真实云端 token 对账、经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍 PENDING；GAP-7 仍 OPEN；上述采纳不改变 M2–M6 34/34 里程碑验收结论。
 - **Usage API 自报降级为 unavailable（`dd5c937` 行为变更）**：同一 Attempt 仅有 `worker_report` 自报、无权威 harness session ledger / cloud reservation / binding 证据时，任务/项目 Usage API 的 strict 投影将其渲染为 `precision="unavailable"`、token 为 NULL（不再回退到自报 exact 值），与 strict budget/experiment 口径一致；独立 verifier 与非自报记录不受影响。
 
 ### Fixed
@@ -35,10 +36,11 @@
 ### Docs
 
 - **Lane A–E 正式验收登记与边界同步（2026-12-17）**：在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 新增 §12.66，在 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 新增 §2.7，并同步 README/README.zh-CN/`doc/M2-09_WAKE_DISPATCH_STATUS.md` 的当前状态：Lane A–D 仅有自动化/Fake Herdr/开发记录（未登记独立 tester PASS）；Lane E 有 CTO 独立只读评审 approve 与 2026-12-16 隔离实机 harness 账本验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214；total 15919 / input 15551 / output 368 / cache 14464）；这些不并入 M2–M6 34/34 统计。
+- **Protocol 1.1.0 采纳文档同步（2026-12-17，§12.67）**：在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 新增 §12.67 登记 `8edaa2b` 准备与 2026-12-17 reset/reinit 后的 1.1.0 初始化事实，并同步 README/README.zh-CN/本文件与 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 的当前边界；仅文档同步，不改代码、测试、协议、配置或运行库，不改变 M2–M6 34/34 统计与任何 PENDING/OPEN 项。
 
 ### Notes
 
-- Protocol 1.1.0（CEO 云决策双分支）代码已落地但未启用——live CEO Attempt 仍 pin 1.0.0，待授权的 reset/reinit 后生效。
+- Protocol 1.1.0（CEO 云决策双分支）已由 `8edaa2b` 准备，并在 2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住（`protocol_version=1.1.0` / `protocol_hash=256baa3f…6451`）并生效；当前 CEO Task/Attempt 已 pin 该版本/hash（§12.67）。`receipt_source=assumed_default` 仅是临时假设，**不是** host-trusted receipt。真实云端 harness E2E、真实云端 token 对账与经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍未验证（PENDING）；GAP-7 仍 OPEN。
 - OpenCode usage reader 的生产 exact 门禁已开启（`_PRODUCTION_VERIFIED=True`，`550bebf`），但仅经隔离 harness 账本实机验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214）——无独立 provider 账单对账，不能宣称与供应商计费逐 token 一致；手工 `--opencode-model` 启动无冻结 route locality 时 `locality=NULL`，不伪造本地/云端，无本地记录时不估算 savings；strict/unknown 的 NULL 语义不变。
 - 云端正向派发路径已实现（Lane B B3，Codex/Claude scheduled transport），但真实云端 harness E2E、真实云端模型 token 对账与正式 transport 级 cloud-vs-mixed 对照仍未验证；B3/B4 仅由自动化测试 + Fake Herdr/注入账本覆盖，OpenCode 无 cloud transport adapter。
 - Lane A–D 未登记独立 tester PASS；Lane E 有 CTO 独立只读评审 approve + 隔离 harness 账本验证（非里程碑独立 tester PASS）。真实 Qwen4/atower/目标模型用量对账未验证；GAP-7 人类第二方安全评审仍 OPEN；真实 GitHub/oMLX 等既有未验证项维持不变。
