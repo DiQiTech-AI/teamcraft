@@ -35,7 +35,8 @@
 
 ### Docs
 
-- **Lane A–E 正式验收登记与边界同步（2026-12-17）**：在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 新增 §12.66，在 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 新增 §2.7，并同步 README/README.zh-CN/`doc/M2-09_WAKE_DISPATCH_STATUS.md` 的当前状态：Lane A–D 仅有自动化/Fake Herdr/开发记录（未登记独立 tester PASS）；Lane E 有 CTO 独立只读评审 approve 与 2026-12-16 隔离实机 harness 账本验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214；total 15919 / input 15551 / output 368 / cache 14464）；这些不并入 M2–M6 34/34 统计。
+- **Lane A–D 独立只读 tester 验收登记（2026-12-17）**：M0 评审 §12.68 与 `.teamcraft/tester_lanes_acceptance.md` 分列 `tester_lanes` 的判定和 CEO 复跑证据。PASS 不涵盖生产、真实云端或真实 Herdr 实机验证。
+- **Lane A–E 正式验收登记与边界同步（2026-12-17）**：在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 新增 §12.66，在 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 新增 §2.7，并同步 README/README.zh-CN/`doc/M2-09_WAKE_DISPATCH_STATUS.md` 的当前状态：Lane A–D 仅有自动化/Fake Herdr/开发记录（未登记独立 tester PASS）；Lane E 有 CTO 独立只读评审 approve 与 2026-12-16 隔离实机 harness 账本验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214；total 15919 / input 15551 / output 368 / cache 14464）；这些不并入 M2–M6 34/34 统计。**后续更新（2026-12-17，见 §12.68）**：Lane A–D 已分范围登记独立只读 tester PASS。
 - **Protocol 1.1.0 采纳文档同步（2026-12-17，§12.67）**：在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 新增 §12.67 登记 `8edaa2b` 准备与 2026-12-17 reset/reinit 后的 1.1.0 初始化事实，并同步 README/README.zh-CN/本文件与 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 的当前边界；仅文档同步，不改代码、测试、协议、配置或运行库，不改变 M2–M6 34/34 统计与任何 PENDING/OPEN 项。
 
 ### Notes
@@ -43,7 +44,7 @@
 - Protocol 1.1.0（CEO 云决策双分支）已由 `8edaa2b` 准备，并在 2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住（`protocol_version=1.1.0` / `protocol_hash=256baa3f…6451`）并生效；当前 CEO Task/Attempt 已 pin 该版本/hash（§12.67）。`receipt_source=assumed_default` 仅是临时假设，**不是** host-trusted receipt。真实云端 harness E2E、真实云端 token 对账与经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍未验证（PENDING）；GAP-7 仍 OPEN。
 - OpenCode usage reader 的生产 exact 门禁已开启（`_PRODUCTION_VERIFIED=True`，`550bebf`），但仅经隔离 harness 账本实机验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214）——无独立 provider 账单对账，不能宣称与供应商计费逐 token 一致；手工 `--opencode-model` 启动无冻结 route locality 时 `locality=NULL`，不伪造本地/云端，无本地记录时不估算 savings；strict/unknown 的 NULL 语义不变。
 - 云端正向派发路径已实现（Lane B B3，Codex/Claude scheduled transport），但真实云端 harness E2E、真实云端模型 token 对账与正式 transport 级 cloud-vs-mixed 对照仍未验证；B3/B4 仅由自动化测试 + Fake Herdr/注入账本覆盖，OpenCode 无 cloud transport adapter。
-- Lane A–D 未登记独立 tester PASS；Lane E 有 CTO 独立只读评审 approve + 隔离 harness 账本验证（非里程碑独立 tester PASS）。真实 Qwen4/atower/目标模型用量对账未验证；GAP-7 人类第二方安全评审仍 OPEN；真实 GitHub/oMLX 等既有未验证项维持不变。
+- Lane A–D 已登记独立只读 tester PASS（§12.68），范围分别为 A 自动化/API/Web、B Fake Herdr/注入账本/离线、C 自动化、D 契约/自动化；Lane E 有 CTO 独立只读评审 approve + 隔离 harness 账本验证（非里程碑独立 tester PASS）。真实 Qwen4/atower/目标模型用量对账未验证；GAP-7 人类第二方安全评审仍 OPEN；真实 GitHub/oMLX 等既有未验证项维持不变。
 
 ## [0.2.1] - 2026-12-06
 
