@@ -31,6 +31,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -40,11 +41,14 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "teamctl.py"
 SPEC = importlib.util.spec_from_file_location("herdr_teamctl_compat", SCRIPT)
 assert SPEC and SPEC.loader
 teamctl = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = teamctl
 SPEC.loader.exec_module(teamctl)
 
 PARENT_PANE_ID = "w1:p1"
 CHILD_PANE_ID = "w1:p2"
-AGENT_SESSION = {"kind": "id", "value": "native-1"}
+# Native-worker admission accepts only a provider-native session identifier.
+# Keep the fixture representative of the UUID returned by Herdr.
+AGENT_SESSION = {"kind": "id", "value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
 # Layout large enough for either split axis. Since v0.2.1 launch --direction
 # defaults to "down" (Owner-requested top/bottom layout), choose_direction()
 # returns "down" regardless of width; an explicit "right" remains available.
@@ -86,7 +90,7 @@ class HerdrDouble:
             pane_id = args[args.index("--pane") + 1]
             payload = make_agent_payload(
                 self.occupant_name, kind=self.kind, pane_id=pane_id,
-                status=self.status,
+                status=self.status, session=self.agent_session(),
             )
             return {"result": {"pane": payload}}
         if head == ("pane", "layout"):
@@ -99,14 +103,33 @@ class HerdrDouble:
                 "pane_id": CHILD_PANE_ID, "terminal_id": "term-2",
             }}}
         if head == ("pane", "get"):
-            return {"result": {"pane": {"pane_id": args[2]}}}
+            # Managed workers bind the prompt to both the named agent and its
+            # split-pane terminal.  A real `pane get` supplies the terminal
+            # coordinate, so the offline double must do the same.
+            return {"result": {"pane": {
+                "pane_id": args[2], "terminal_id": "term-2",
+            }}}
+        if head == ("pane", "rename"):
+            return {"result": {"pane": {
+                "pane_id": args[2], "label": args[3],
+            }}}
         if head in {("agent", "start"), ("agent", "prompt")}:
             return {"result": {}}
         if head == ("agent", "get"):
             return {"result": {"agent": make_agent_payload(
                 args[2], kind=self.kind, status=self.status,
+                session=self.agent_session(),
             )}}
         raise AssertionError(f"unexpected Herdr call: {args}")
+
+    def agent_session(self):
+        if self.kind == "opencode":
+            return {
+                "agent": "opencode", "kind": "id",
+                "value": "ses_abcdefghijklmnopqrstuvwxyz",
+                "source": "herdr:opencode",
+            }
+        return AGENT_SESSION
 
 
 def make_member(name, ownership, **changes):
@@ -166,7 +189,7 @@ class CompatContractTests(unittest.TestCase):
 
     def launch(self, extra=None, double=None, *, role="developer", name="dev",
                kind="codex", ownership=("--ownership", "src/api/**")):
-        double = double or HerdrDouble()
+        double = double or HerdrDouble(kind=kind)
         argv = ["launch", "--role", role, "--kind", kind, "--name", name,
                 "--task", "Implement the assigned scope.",
                 "--cwd", str(self.root_resolved), *ownership]
@@ -293,14 +316,18 @@ class CompatContractTests(unittest.TestCase):
             ["pane", "split", "--pane", PARENT_PANE_ID, "--direction", "down",
              "--cwd", root, "--no-focus"],
             ["agent", "start", "dev", "--kind", "codex", "--pane", CHILD_PANE_ID,
-             "--timeout", "30000", "--", "--standalone"],
+             "--timeout", "30000", "--", "--standalone", "--no-daemon"],
             ["agent", "get", "dev"],
         ]
         self.assertEqual(double.calls[:7], expected_prefix)
-        # f189ba7 inserts a pane-label rename between agent get and prompt.
+        # Pane labels and native target observation precede the prompt.
         self.assertEqual(double.calls[7][:3], ["pane", "rename", CHILD_PANE_ID])
-        self.assertEqual(double.calls[8][:3], ["agent", "prompt", "dev"])
-        self.assertEqual(double.calls[9], ["agent", "get", "dev"])
+        self.assertEqual(len(double.calls), 13)
+        self.assertEqual(double.calls[8], ["agent", "get", "dev"])
+        self.assertEqual(double.calls[9], ["pane", "get", CHILD_PANE_ID])
+        self.assertEqual(double.calls[10][:3], ["agent", "prompt", "dev"])
+        self.assertEqual(double.calls[11], ["agent", "get", "dev"])
+        self.assertEqual(double.calls[12], ["pane", "get", CHILD_PANE_ID])
         # Codex launches must not carry OpenCode env injection.
         self.assertNotIn("--env", double.calls[4])
 
@@ -605,13 +632,25 @@ class CompatContractTests(unittest.TestCase):
         ):
             with self.subTest(action):
                 self.temp_reset()
-                teamctl.reserve_member(
+                member = teamctl.reserve_member(
                     self.store, self.session,
-                    make_member("dev", ["src/**"], pane_id=CHILD_PANE_ID,
-                              terminal_id="term-2", agent_session=AGENT_SESSION,
-                              phase="prompt_ambiguous",
-                              prompt_may_have_been_delivered=True),
+                    make_member("dev", ["src/**"]),
                 )
+                # Current managed-native resume requires the durable split and
+                # start command evidence that a real interrupted launch leaves
+                # behind.  Seed those lifecycle stages through production
+                # helpers, then leave the member agent_started, as happens if
+                # interruption occurs immediately before prompt claim.
+                seed = HerdrDouble()
+                lease = self.store.acquire_lease("dev", 60)
+                try:
+                    with mock.patch.object(teamctl, "run_herdr", side_effect=seed):
+                        member = teamctl.split_for_member(
+                            member, self.store, self.session, lease=lease)
+                        member = teamctl.start_member(
+                            member, self.store, self.session, lease=lease)
+                finally:
+                    self.store.release_lease(lease)
                 double = HerdrDouble()
                 with mock.patch.object(teamctl, "preflight_kind"), \
                         mock.patch.object(teamctl, "run_herdr", side_effect=double):

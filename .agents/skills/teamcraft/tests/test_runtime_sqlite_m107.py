@@ -207,20 +207,21 @@ class SqliteRuntimeTests(unittest.TestCase):
         self.assertTrue(
             view["members"]["dev"]["prompt_may_have_been_delivered"])
 
-        # Resume inspection must NOT blindly resend the prompt.
+        # An unresolved native-worker delivery blocks every resume action,
+        # including the default inspect action.  It must neither reconcile
+        # the ambiguous command from a synthetic observation nor resend it.
         double = HerdrDouble()
         argv = ["resume", "dev", "--cwd", str(self.root_resolved)]
         with mock.patch.object(teamctl, "run_herdr", side_effect=double):
             code, out, err = self.run_main(argv)
-        self.assertEqual(code, 0, err)
-        payload = json.loads(out)
-        self.assertEqual(payload["phase"], "prompt_ambiguous")
-        self.assertIn("prompt-action", payload["next_action_required"])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("worker delivery unresolved; inspect without resending", err)
         called = [call[:2] for call in double.calls]
         self.assertNotIn(["agent", "prompt"], called)
         self.assertEqual(self.stage_states("agent.prompt"), ["unknown"])
 
-    def test_resume_send_creates_fresh_confirmed_prompt_command(self):
+    def test_resume_send_refuses_unresolved_native_prompt_command(self):
         class PromptLoss(HerdrDouble):
             def __call__(self, arguments, **kwargs):
                 args = [str(item) for item in arguments]
@@ -228,18 +229,21 @@ class SqliteRuntimeTests(unittest.TestCase):
                     raise teamctl.HerdrCommandError(args, 1, "connection reset")
                 return super().__call__(arguments, **kwargs)
 
-        self.launch(PromptLoss())
+        code, _out, err = self.launch(PromptLoss())
+        self.assertEqual(code, 1)
+        self.assertIn("prompt outcome for dev is ambiguous", err)
+        self.assertEqual(self.stage_states("agent.prompt"), ["unknown"])
         double = HerdrDouble()
         argv = ["resume", "dev", "--cwd", str(self.root_resolved),
                 "--prompt-action=send"]
         with mock.patch.object(teamctl, "run_herdr", side_effect=double):
             code, out, err = self.run_main(argv)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["phase"], "prompt_submitted")
-        self.assertEqual(self.stage_states("agent.prompt"),
-                        ["unknown", "confirmed"])
-        self.assertIn(["agent", "prompt"],
-                      [call[:2] for call in double.calls])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("worker delivery unresolved; inspect without resending", err)
+        self.assertEqual(self.stage_states("agent.prompt"), ["unknown"])
+        self.assertNotIn(["agent", "prompt"],
+                         [call[:2] for call in double.calls])
 
     def test_split_ambiguous_requires_explicit_retry_never_blind_resplit(self):
         class SplitLoss(HerdrDouble):
@@ -280,6 +284,7 @@ class SqliteRuntimeTests(unittest.TestCase):
         # inspect-mode resume never sends a prompt on its own: it stops at
         # agent_started for the CEO's explicit send/skip decision.
         self.assertEqual(json.loads(out)["phase"], "agent_started")
+        self.assertEqual(self.stage_states("agent.prompt"), [])
         # The retry is a NEW command (seq 2); the lost one stays unknown.
         self.assertEqual(self.stage_states("pane.split"),
                         ["unknown", "confirmed"])
@@ -292,6 +297,8 @@ class SqliteRuntimeTests(unittest.TestCase):
             code, out, err = self.run_main(argv)
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["phase"], "prompt_submitted")
+        self.assertEqual(self.stage_states("agent.prompt"), ["confirmed"])
+        self.assertEqual([call[:2] for call in double.calls].count(["agent", "prompt"]), 1)
 
     # ------------------------------------------------------ lease / fencing
 
@@ -354,6 +361,7 @@ class SqliteRuntimeTests(unittest.TestCase):
     def test_scheduler_lease_flows_through_member_helper_without_release(self):
         member = make_member(
             "dev", ["src/api/**"], pane_id=CHILD_PANE_ID,
+            terminal_id="term-2",
             phase="pane_created",
         )
         teamctl.reserve_member(self.store, self.session, member)
@@ -732,7 +740,7 @@ class SqliteRuntimeTests(unittest.TestCase):
         code, _out, err = self.run_main(
             ["resume", "dev", "--cwd", str(self.root_resolved)])
         self.assertEqual(code, 1)
-        self.assertIn("already completed", err)
+        self.assertIn("terminal worker has no submitted prompt to inspect", err)
 
 
 if __name__ == "__main__":

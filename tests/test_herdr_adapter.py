@@ -1,3 +1,4 @@
+import sys
 import unittest
 import importlib.util
 from pathlib import Path
@@ -27,6 +28,7 @@ class HerdrAdapterTests(unittest.TestCase):
                   / ".agents/skills/teamcraft/scripts/teamctl.py")
         spec = importlib.util.spec_from_file_location("teamctl_m201_test", source)
         cls.teamctl = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = cls.teamctl
         spec.loader.exec_module(cls.teamctl)
 
     def test_request_normalizes_shape_and_fake_runs_offline(self):

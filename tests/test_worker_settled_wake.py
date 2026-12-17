@@ -16,6 +16,7 @@ import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 import uuid
@@ -42,6 +43,7 @@ def _load_teamctl():
         "teamctl_worker_settled_wake", TEAMCTL_SCRIPT)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

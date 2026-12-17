@@ -13,6 +13,7 @@ import contextlib
 import importlib.util
 import io
 import types
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,6 +28,7 @@ def _load_teamctl():
     spec = importlib.util.spec_from_file_location("teamctl_pane_label_test", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

@@ -2,6 +2,7 @@
 
 import importlib.util
 from types import SimpleNamespace
+import sys
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -15,6 +16,7 @@ def load_teamctl():
     spec = importlib.util.spec_from_file_location("teamctl_m405_test", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

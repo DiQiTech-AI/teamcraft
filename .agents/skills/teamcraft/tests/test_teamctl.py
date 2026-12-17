@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -18,6 +19,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "teamctl.py"
 SPEC = importlib.util.spec_from_file_location("herdr_teamctl", SCRIPT)
 assert SPEC and SPEC.loader
 teamctl = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = teamctl
 SPEC.loader.exec_module(teamctl)
 
 
@@ -437,7 +439,9 @@ class TeamctlTests(unittest.TestCase):
             with self.assertRaises(StopAtReserve):
                 teamctl._launch_operation(args)
         reserve.assert_called_once()
-        self.assertEqual(reserve.call_args.args[2]["agent_args"], ["-c", "socket-allow"])
+        self.assertEqual(
+            reserve.call_args.args[2]["agent_args"], ["-c", "socket-allow", "--no-daemon"]
+        )
         self.assertIs(store.asserted_lease, lease)
 
     def test_diQi_worker_resume_requires_project_initialization_before_lifecycle_effects(self):
@@ -1265,7 +1269,11 @@ class TeamctlTests(unittest.TestCase):
         )
         self.assertEqual(
             teamctl.launch_agent_args("developer", "codex", ["--search"]),
-            ["--search"],
+            ["--search", "--no-daemon"],
+        )
+        self.assertEqual(
+            teamctl.launch_agent_args("developer", "codex", ["--no-daemon", "--search"]),
+            ["--no-daemon", "--search"],
         )
 
     def test_opencode_launch_records_auto_before_reserve(self):

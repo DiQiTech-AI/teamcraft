@@ -21,6 +21,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -38,6 +39,7 @@ SCRIPT = (
 SPEC = importlib.util.spec_from_file_location("m604_teamctl", SCRIPT)
 assert SPEC and SPEC.loader
 teamctl = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = teamctl
 SPEC.loader.exec_module(teamctl)
 
 ROLE = "developer"

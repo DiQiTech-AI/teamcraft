@@ -21,6 +21,7 @@ import importlib.util
 import io
 import json
 import shutil
+import sys
 import tempfile
 import time
 import unittest
@@ -37,6 +38,7 @@ def _load_teamctl():
     spec = importlib.util.spec_from_file_location("teamctl_m404_test", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

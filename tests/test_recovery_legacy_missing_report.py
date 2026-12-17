@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import importlib.util
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,7 @@ def load_teamctl():
     spec = importlib.util.spec_from_file_location("teamctl_legacy_test", TEAMCTL_PATH)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 

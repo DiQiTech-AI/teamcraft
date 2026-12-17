@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import types
 import unittest
@@ -44,6 +45,7 @@ def _load_teamctl():
     spec = importlib.util.spec_from_file_location("teamctl_m304_test", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
