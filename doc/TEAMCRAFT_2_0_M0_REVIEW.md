@@ -4,7 +4,7 @@
 >
 > 报告版本：v2.9（M4-06 集成冲突与安全清理独立验收 PASS 登记，第 12.32 节）
 >
-> 后续状态索引（2026-12-17）：M2–M6 整体验收、CI 更正与全绿记录见 §12.60–§12.65；Lane A–E 后 2.0 工作流、云端正向派发路径更正与 OpenCode 隔离实机验证见 §12.66。
+> 后续状态索引（2026-12-17）：M2–M6 整体验收、CI 更正与全绿记录见 §12.60–§12.65；Lane A–E 后 2.0 工作流、云端正向派发路径更正与 OpenCode 隔离实机验证见 §12.66。CI 恢复与当前全绿基线见 §12.69。
 >
 > 审计日期：2026-10-21；ADR-001 设计修订：2026-10-22；M1-01 门禁与规划一致性修订：2026-10-23；M1-02 实施记录：2026-10-23；M1-02 有条件验收登记：2026-10-24；运行目录统一及 CEO Protocol 规划复核：2026-10-27；M1-05 验收与旧 M1-06 授权：2026-11-01；SQLite-only Fresh Start 决策与 M1-06 验收：2026-11-02；M1-07 授权及运行环境门禁：2026-11-02；M1-07 最终验收关闭：2026-11-04；M1-08 CEO Protocol 接受及实施：2026-11-04；M2-02–M2-06 验收关闭：2026-11-04 至 2026-11-05；M2-08 首次启动修正与 M2-09 状态登记：2026-11-07；M2-07–M2-09 实现完成登记与 M3-01 验收关闭：2026-11-08；M3-04 实现完成登记：2026-11-10；M3-05 Web 控制台实现完成登记：2026-11-10；M3-05 package-data 打包缺口关闭登记：2026-11-10；M3-06 Chromium 浏览器 E2E 实现完成登记：2026-11-11；M4-06 集成冲突与安全清理独立验收 PASS 登记：2026-11-26
 >
@@ -1940,6 +1940,8 @@ TeamCraft 2.0 的整体验收总结登记于新文档 `doc/TEAMCRAFT_2_0_ACCEPTA
 
 **本次文档变更**：仅改 `doc/TEAMCRAFT_2_0_M0_REVIEW.md`（新增本节，并在 §12.58、§12.63、§12.64 各追加一行后续更新标记）与 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md`（§1 图例 E 行、§2.6 统计备注、§3 的"GitHub Actions / E 级 CI"行、§4 新增 CI 取证命令行与 §5 的范围限定改述）；**未改代码、测试、README 或 `.github/workflows/`**；未 commit/push；历史 §12.x 记录与各里程碑验收结论一条未删改。
 
+**后续更新（2026-12-17，见 §12.69）**：run `50017980274` @ `5d2baf4` 已取得 4/4 全绿，仅限测试级证据。
+
 ### 12.66 Lane A–E 后 2.0 工作流实现与验证登记（2026-12-17）
 
 **登记口径**：本节登记 2026-12-11 至 2026-12-16 已合入并推送的 Lane A–E 后 2.0 工作流（Codex/OpenCode 用量计量、终结采集、云预留与 scheduled transport、CEO 云决策代码、worker 停稳 Wake、Usage API strict 投影）的实现、提交与验证状态。证据基准为当前 `main` HEAD `3648f3c`（工作树干净，`main == origin/main`）的代码、测试与提交记录，`.teamcraft/laneE_review.md`、`.teamcraft/laneE_real_validation.md`、`.teamcraft/laneE_v2_schema_spec.md`、`.teamcraft/laneC_usage_spec.md`、`.teamcraft/laneD_wake_spec.md`、`.teamcraft/laneB_spec.md`，以及本轮文档轮复跑的测试结果（见下）。**Lane A–E 不并入 M2–M6 的 34/34 里程碑验收统计**；本节是它们的正式后 2.0 登记，不改变 §9.x、§12.1–§12.65 的历史记录与既有里程碑结论。**本次只改文档（本文件、验收总结、README/CHANGELOG 与 M2-09 状态文档），不改代码、测试、Schema、协议、配置或运行数据库，未发起真实模型调用或真实 Herdr prompt。**
@@ -1950,7 +1952,7 @@ TeamCraft 2.0 的整体验收总结登记于新文档 `doc/TEAMCRAFT_2_0_ACCEPTA
 2. **CEO Protocol 仍为 1.0.0。** Lane B B4（`7db42a2`）的 `approve_cloud_escalation` v2、`escalate_cloud_to_human`、`teamctl cloud-decide` 与双分支规则代码保留，但协议/manifest 已由 `67372ff` 保持在 1.0.0；1.1.0 采纳等待授权后的 CEO reset/reinit。不得把 B4 代码存在写成协议 1.1.0 已生效或已有真实云升级 E2E。**后续更新（2026-12-17，见 §12.67）**：Protocol 1.1.0 已由 `8edaa2b` 准备，并在 2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住 `1.1.0` / `256baa3f…6451` 并生效；`receipt_source=assumed_default` 是临时假设、非 host-trusted receipt；真实云升级 E2E 仍未运行。
 3. **OpenCode 实机验证仅证明 harness 账本一致。** `_PRODUCTION_VERIFIED=True`（`550bebf`）已开启，但依据仅为隔离项目/独立 TeamCraft SQLite 上的一次真实 OpenCode 2.4.1 + `deepseek/deepseek-flash`（显示为 DeepSeek V4.1 Flash 1214）验证；**没有独立 provider 账单对账，不能宣称与供应商计费逐 token 一致**。手工 `--opencode-model` 启动没有冻结 `route.decided` locality，`locality=NULL`（不伪造本地/云端），无本地记录时不估算 savings；真实 Qwen4/atower 目标模型用量对账未验证（atower/`127.0.0.1:8001` 在上一会话不可达）。
 4. **Lane A–D 未登记独立 tester PASS。** Lane A–D 的验证依据是自动化/Fake Herdr 测试与开发/修复记录；Lane E 有 CTO 独立只读评审 `approve`（`.teamcraft/laneE_review.md`，基线 `26ff2eb`）及隔离实机 harness 账本验证，但该 `approve` 不等同于 M2–M6 的独立 tester PASS 里程碑验收。需要“独立验收 PASS”时须另行安排只读 tester；本节不把自动化验证写成独立验收。**后续更新（2026-12-17，见 §12.68）**：Lane A–D 已分范围登记独立只读 tester PASS。
-5. **其余既有未验证项不变**：GAP-7 人类第二方威胁模型评审仍 OPEN；真实 Herdr 重启恢复与 CEO ack 未完成；GitHub Actions 最近已记录全绿仍是 §12.65 的 run `46279978536` @ `e98e74b`（1845 tests，2026-11-29），不代表后续 Lane A–E 提交已取得新的 CI 证据。
+5. **其余既有未验证项不变**：GAP-7 人类第二方威胁模型评审仍 OPEN；真实 Herdr 重启恢复与 CEO ack 未完成；GitHub Actions 最近已记录全绿仍是 §12.65 的 run `46279978536` @ `e98e74b`（1845 tests，2026-11-29），不代表后续 Lane A–E 提交已取得新的 CI 证据。 **后续更新（2026-12-17，见 §12.69）**：run `50017980274` @ `5d2baf4` 已取得 4/4 全绿，仅限测试级证据。
 
 **Lane 交付与提交**：
 
@@ -1985,7 +1987,7 @@ TeamCraft 2.0 的整体验收总结登记于新文档 `doc/TEAMCRAFT_2_0_ACCEPTA
 - 未声称真实云端 harness E2E、真实云端模型 token 对账或经 TeamCraft transport 的正式 cloud-vs-mixed 对照成立；B3/B4 仅有 Fake Herdr/注入账本自动化证据，OpenCode 无云 transport adapter。
 - 未声称 Protocol 1.1.0 已启用；未声称真实云升级/真人接管 E2E；未声称 GAP-7 已通过人类第二方评审（仍 OPEN）。**后续更新（2026-12-17，见 §12.67）**：Protocol 1.1.0 已于 2026-12-17 经运行库 reset/reinit 后由新 CEO 初始化并 pin 住生效（`receipt_source=assumed_default` 是临时假设、非 host-trusted receipt）；仍未声称真实云升级/真人接管 E2E，GAP-7 仍 OPEN。
 - 未声称 Lane A–D 有独立 tester PASS；Lane E 的 CTO `approve` 为只读代码评审，实机验证为隔离 harness 账本一致性，均不等同于独立 provider 对账或里程碑独立 tester 验收。**后续更新（2026-12-17，见 §12.68）**：Lane A–D 已分范围登记独立只读 tester PASS。
-- 未声称后续 Lane A–E 提交已取得新的 GitHub Actions 全绿证据；§12.65 的 `46279978536` @ `e98e74b` 仍是已记录的最新全绿基线。
+- 未声称后续 Lane A–E 提交已取得新的 GitHub Actions 全绿证据；§12.65 的 `46279978536` @ `e98e74b` 仍是已记录的最新全绿基线。 **后续更新（2026-12-17，见 §12.69）**：run `50017980274` @ `5d2baf4` 已取得 4/4 全绿，仅限测试级证据。
 - 未进行发布/版本号变更；`[Unreleased]` 仍待后续发布整理。
 
 **本次文档变更**：仅改 `doc/TEAMCRAFT_2_0_M0_REVIEW.md`（新增本节；在 §9.5 M5-03/M5-06 行注追加当前状态更正）、`doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md`（新增 §2.7、更新 §1/§2.4/§2.5/§2.6/§3/§4/§5 的当前状态与 PENDING 表述）、`README.md`、`README.zh-CN.md`、`CHANGELOG.md`、`doc/M2-09_WAKE_DISPATCH_STATUS.md`（追加后 2.0 更新注记）；未改代码、测试、Schema、协议、配置、CI workflow 或运行库；本次文档变更随主 Agent 提交入库；历史记录与 34/34 里程碑验收结论不删改。
@@ -2016,7 +2018,7 @@ TeamCraft 2.0 的整体验收总结登记于新文档 `doc/TEAMCRAFT_2_0_ACCEPTA
 
 1. **`assumed_default` 是临时假设，不是 host-trusted receipt。** 初始化 `receipt_source=assumed_default`、审计事件 `ceo.initialization.assumed` 与 `detail="bootstrap transport succeeded; trusted host receipt assumed by temporary default"` 只表示 bootstrap transport 成功、临时以默认值假设可信宿主回执；**不得写成“可信宿主回执已验证”**，可信宿主回执仍未验证（与 §12.17/§12.18/§12.62 口径一致）。
 2. **协议 1.1.0 已实际启用仅指运行库初始化与当前 CEO Task/Attempt pin。** 不据此声称真实云端 harness E2E、真实云端升级或真人接管 E2E 已运行/通过。
-3. **未验证/未关闭项不变**：真实云端 harness E2E、真实云端模型 token 对账、经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍 **PENDING**；GAP-7 仍 **OPEN**；OpenCode 无 cloud transport adapter；Lane B 云路径仍仅由自动化/Fake Herdr/注入账本覆盖；Lane A–D 未登记独立 tester PASS；真实 Herdr 重启恢复与 CEO ack 仍未完成；最新已记录 CI 全绿基线仍为 §12.65 的 run `46279978536` @ `e98e74b`。**后续更新（2026-12-17，见 §12.68）**：Lane A–D 已分范围登记独立只读 tester PASS。
+3. **未验证/未关闭项不变**：真实云端 harness E2E、真实云端模型 token 对账、经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍 **PENDING**；GAP-7 仍 **OPEN**；OpenCode 无 cloud transport adapter；Lane B 云路径仍仅由自动化/Fake Herdr/注入账本覆盖；Lane A–D 未登记独立 tester PASS；真实 Herdr 重启恢复与 CEO ack 仍未完成；最新已记录 CI 全绿基线仍为 §12.65 的 run `46279978536` @ `e98e74b`。**后续更新（2026-12-17，见 §12.68）**：Lane A–D 已分范围登记独立只读 tester PASS。 **后续更新（2026-12-17，见 §12.69）**：run `50017980274` @ `5d2baf4` 已取得 4/4 全绿，仅限测试级证据。
 4. 本节不改变 M2–M6 的 34/34 里程碑验收统计与既有历史结论。
 
 **本轮实际复跑的验证命令与结果（2026-12-17，本机）**：
@@ -2051,4 +2053,25 @@ TeamCraft 2.0 的整体验收总结登记于新文档 `doc/TEAMCRAFT_2_0_ACCEPTA
 - PASS 仅限表中范围，不涵盖生产、真实云端、真实 Herdr 或其他真实 harness 实机验证。真实云端 harness E2E、真实云端 token 对账、经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍 **PENDING**。
 - GAP-7 人类第二方安全评审仍 **OPEN**。真实 Herdr 重启恢复与 CEO ack 未完成。可信宿主回执仍未验证，`receipt_source=assumed_default` 仅为临时假设，非 host-trusted receipt。
 - Lane E 不在本次 tester 验收范围内，沿用 §12.66 的 CTO 只读评审 approve 与隔离实机 harness 账本验证。M2–M6 里程碑统计仍为 **34/34**。
-- 最新已记录 CI 全绿基线仍为 §12.65 的 run `46279978536` @ `e98e74b`。本轮未查询 CI，不声称新结果。
+- 最新已记录 CI 全绿基线仍为 §12.65 的 run `46279978536` @ `e98e74b`。本轮未查询 CI，不声称新结果。 **后续更新（2026-12-17，见 §12.69）**：run `50017980274` @ `5d2baf4` 已取得 4/4 全绿，仅限测试级证据。
+
+### 12.69 CI 恢复与当前 4/4 全绿基线（run 50017980274 @ 5d2baf4，2026-12-17）
+
+**恢复过程**（时间均为 UTC）
+
+1. Run `49999545996` @ `dfd5507`（2026-12-17T07:18:38Z 创建）两条 Ubuntu 腿失败，随后因并发 push 取消。Python 3.10–3.14 下，测试加载器未注册 `sys.modules[spec.name]`，导致 `@dataclass HarnessLaunchArgs` 触发 `AttributeError: 'NoneType' object has no attribute '__dict__'`（22 errors）。`cbde2a3` 更新了 14 个测试加载器和 3 个 Skill 契约测试文件，未削弱断言。
+2. Run `50001830394` @ `cbde2a3`（2026-12-17T07:33:51Z 创建）的 `package` 和 Ubuntu Python 3.10、3.13 均成功。macOS Python 3.13 报告 `Ran 2145 tests` → `FAILED (failures=100, skipped=5)`，100 项失败均为 OpenCode reader 测试返回 `reader_unavailable`。针对 sandbox-exec helper 的兼容问题，`5d2baf4` 在 `teamcraft/opencode_usage.py` 对 framework Python 祖先目录仅授予 metadata-only 权限，适配 Python 3.10 SQLite limit，并在 `tests/test_opencode_usage.py` 增加回归测试。保留 `(deny default)` 与写拒绝检查，无 unsandboxed fallback。
+3. Run `50017980274` @ `5d2baf4` 恢复 **4/4 jobs success**。workflow `CI`（id `404607146`），event `push`，branch `main`，head `5d2baf49518e569486d19c99d1a60d811397a09b`，`createdAt=2026-12-17T09:12:35Z`。§12.65 的 `46279978536` @ `e98e74b` 保留为首个 4/4 全绿历史记录。
+
+| Job | 结果与起止时间（UTC） | 耗时 | CPython | 核心 unittest | Skill | 安装烟测中的 Skill |
+|---|---|---|---|---|---|---|
+| package (ubuntu-latest, Python 3.13) | success 09:12:38→09:12:50 | 12s | 3.13 | 见下文 | — | — |
+| ubuntu-latest / Python 3.10 (M1-07 gate) | success 09:12:38→09:18:46 | 6m08s | 3.10.22 | 2147 / 325.429s，OK (skipped=7) | 95 / 8.780s，OK | 95 / 8.474s，OK |
+| ubuntu-latest / Python 3.13 (baseline) | success 09:12:39→09:18:23 | 5m44s | 3.13.18 | 2147 / 305.291s，OK (skipped=7) | 95 / 7.898s，OK | 95 / 7.943s，OK |
+| macos-latest / Python 3.13 (baseline) | success 09:17:40→09:28:39 | 10m59s | 3.13.17 | 2147 / 613.530s，OK (skipped=5) | 95 / 12.157s，OK | 95 / 11.817s，OK |
+
+`package` 构建 `teamcraft-0.2.1.tar.gz` 和 `teamcraft-0.2.1-py3-none-any.whl`，wheel 资产与 LICENSE 校验通过，离线 bundle 测试 `test_bundle_m405.py` 结果为 OK。已核实记录提供 job 结论和测试结果，未列出逐命令数字退出码。
+
+**证据范围**：本次全绿仅为测试级证据，跳过项（7/7/5）不计为证据。仅覆盖离线 unittest、Skill 套件与安装/打包检查，不覆盖真实 Herdr Harness、真实云端 transport 或真实 oMLX/OpenCode 调用。`package` 只构建与断言，**不发布**。`main` 未配置 branch protection 或 required status checks，"mandatory" 仅为 workflow 内声明。
+
+本轮仅作文档登记，不改变 M2–M6 **34/34** 统计、Lane A–E 状态或任何 PENDING/OPEN 项。真实云端 harness E2E、token 对账及正式 transport 级 cloud-vs-mixed 对照仍 PENDING，GAP-7 仍 OPEN。真实 Herdr 重启恢复与 CEO ack、可信宿主回执仍未验证。

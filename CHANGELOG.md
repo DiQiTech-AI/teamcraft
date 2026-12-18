@@ -35,6 +35,7 @@
 
 ### Docs
 
+- **CI 恢复与新全绿基线登记（2026-12-17，§12.69）**：记录 `cbde2a3` 修复测试加载器及 `5d2baf4` 修复 OpenCode reader 兼容问题后的结果。当前 CI 基线（§12.69）为 run `50017980274` @ `5d2baf4`，4/4 jobs 全绿。三条测试腿各运行 2147 项核心测试和 95 项 Skill 测试，跳过项（7/7/5）不计为证据。仅覆盖离线 unittest、Skill 套件与安装/打包检查，不覆盖真实 Herdr Harness、真实云端 transport 或真实 oMLX/OpenCode 调用。`package` 只构建与断言，**不发布**。`main` 未配置 branch protection 或 required status checks，"mandatory" 仅为 workflow 内声明。
 - **Lane A–D 独立只读 tester 验收登记（2026-12-17）**：M0 评审 §12.68 与 `.teamcraft/tester_lanes_acceptance.md` 分列 `tester_lanes` 的判定和 CEO 复跑证据。PASS 不涵盖生产、真实云端或真实 Herdr 实机验证。
 - **Lane A–E 正式验收登记与边界同步（2026-12-17）**：在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 新增 §12.66，在 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 新增 §2.7，并同步 README/README.zh-CN/`doc/M2-09_WAKE_DISPATCH_STATUS.md` 的当前状态：Lane A–D 仅有自动化/Fake Herdr/开发记录（未登记独立 tester PASS）；Lane E 有 CTO 独立只读评审 approve 与 2026-12-16 隔离实机 harness 账本验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214；total 15919 / input 15551 / output 368 / cache 14464）；这些不并入 M2–M6 34/34 统计。**后续更新（2026-12-17，见 §12.68）**：Lane A–D 已分范围登记独立只读 tester PASS。
 - **Protocol 1.1.0 采纳文档同步（2026-12-17，§12.67）**：在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 新增 §12.67 登记 `8edaa2b` 准备与 2026-12-17 reset/reinit 后的 1.1.0 初始化事实，并同步 README/README.zh-CN/本文件与 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md` 的当前边界；仅文档同步，不改代码、测试、协议、配置或运行库，不改变 M2–M6 34/34 统计与任何 PENDING/OPEN 项。
