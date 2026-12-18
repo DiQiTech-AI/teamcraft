@@ -2254,3 +2254,77 @@ CEO 执行的首个真实 Codex/OpenAI 云端 transport 只读样本通过。前
 仅覆盖一个 provider、一个模型、一次只读调度，无法推断其他模型或多次运行的稳定性。独立 OpenAI 账单对账、正式 transport 级 cloud-vs-mixed 对照、Claude 和 OpenCode 真实云端 transport 调用仍 **PENDING**。Claude 原生格式未核实。成本和节省比例均为估算。
 
 GAP-7 仍 **OPEN**。M2–M6 **34/34** 与 Lane A–E 状态不变，无新增独立 tester PASS。原验证期间变更了运行库 `.teamcraft/teamcraft.db` 和 `.teamcraft/routes.json`。本轮仅登记文档，未改运行库、代码、测试、协议或 CI。
+
+**后续更新（2026-12-18，见 §12.73）** 新增 Codex 重复只读、可写、第二模型及 OpenCode 真实通过样本。Claude、独立账单对账、完整人工接管和正式 transport 对照仍 PENDING。
+
+### 12.73 A 类任务执行登记（2026-12-18）
+
+以下按预算基线、真实执行、未闭环事项及验收顺序登记。样本仅验证对应调用与原生账本，成本为估算。M2–M6 **34/34**、Lane A–E 和 GAP-7 **OPEN** 不变。本次文档同步未改运行库、代码、测试、协议或 CI。
+
+#### A8 零用量基线产品流程（提交 `0dd7f07`）
+
+- 新增 `teamcraft/usage.py::record_zero_baseline` 与 `.agents/skills/teamcraft/scripts/teamctl.py` 命令 `teamctl task-usage-baseline --task-id ID --actor ACTOR --reason REASON`；新增 `tests/test_task_usage_baseline.py`（231 行）；`teamcraft/usage.py` +70，`teamctl.py` +33。合计 3 个文件新增 334 行，无 schema 或 migration 变更。
+- 行为：仅允许无 Attempt 且无其他 usage 的任务；写 `source=budget_baseline`, `precision=exact`, input/output/total/cache 均为 0，`attempt_id=null`, `cost_microunits=0`, `currency=USD`, `price_version=zero-baseline-v1`, `role=worker`；审计 actor/reason 存入 usage 事件 `payload["audit"]`；同任务重放幂等返回原记录（replayed=true，无新事件）；已有 Attempt 或非基线 usage 时拒绝且零写入；不弱化通用 unknown=NULL 语义。
+- 验证命令（CEO 复跑）：`.teamcraft/venv/bin/python -m pytest -q tests/test_task_usage_baseline.py tests/test_teamctl.py tests/test_usage_m504.py tests/test_strict_budget_p3.py tests/test_b3_cloud_transport.py tests/test_b4_approval.py tests/test_cloud_e2e_phase4.py` → **173 passed, 105 subtests passed** (21.55s)；`git diff --check` 通过。
+- 真实验证：后续 OpenCode/Codex E2E 均用 `task-usage-baseline` + all-three-caps cloud budget（input 100000 / output 20000 / cost 500000）审批成功，证明不再需要手工 seed/input-only 绕行。
+
+#### A3 真实 OpenCode 云端 transport E2E（通过）
+
+- 真实 OpenCode v2.4.1 `deepseek/deepseek-flash`（DeepSeek V4.1 Flash 1214）；前置真实 `opencode run --format json --model deepseek/deepseek-flash ...` 生成 attestation 用会话 `ses_d77420be6ffe9dLrsHt2YL0TD3`（cost 0.000104274；input 439/output 2/reasoning 23/cache read 7808）。
+- `.teamcraft/routes.json` 运行时增加 `opencode/deepseek/deepseek-flash` cloud 条目（保留 qwen4 local、codex 条目；运行库文件未入库）。
+- `providers-probe --harness opencode`：harness healthy opencode v2.4.1，digest `b206bcea2000e5df61dc95b7570ae0fb9221491ff9dfc54f732b99955200ac50`；`--attest-opencode-session ses_d77420be6ffe9dLrsHt2YL0TD3`：provider deepseek healthy ledger_attested，models `["deepseek-flash"]`，digest `fc1461d98d390b7e8fc27359eb3fe5171dfd1208ef6c7e1311a92993a51ab45e`。
+- Task `8f183ee1-298a-473c-aa8b-def7550f4ee0`（read-only，kind scout）；`task-usage-baseline` usage_id `usage-3582aefa15c8b7123abef8d670655dad88fe9d1d`；`cloud-decide approve` command `1d514e6f-a2e6-4dfb-a02e-a3b78be6fd38`（binding_digest `ef0bd44a5cab1a7dce19f298ae0ed8303dec9730c1f3468d00669b4dce4611fb`）；`escalation.cloud_approved` seq 2329；`route.decided` seq 2332；`escalation.cloud_decision` seq 2333 authorized/reserved；`scheduler.cloud_reserved` seq 2334 transport `teamctl.launch_reserved`。
+- 首次 launch 因 shell 环境继承 `OPENCODE_CONFIG_CONTENT` 被安全拒绝 `cloud OpenCode config override refused`；清除 `OPENCODE_CONFIG_CONTENT/OPENCODE_CONFIG` 后成功（预期安全边界）。
+- Attempt `9568ab62-94a9-45c8-8a88-e96259a32405`，member `cloud_e2e_oc` pane `w9:p38`，真实 native session `ses_d7741be44ffe29Oas0JSxWneh2`，真实回复 `OK`（约 1.2s）；`teamctl complete cloud_e2e_oc` 后 Attempt finished、Task verifying v3。
+- 事件：`usage.collection_requested` seq 2521；`usage.session_binding` seq 2523；`usage.recorded` seq 2524 usage_id `usage-7bf101f6fb65679a7b542804377707516138d371`；`usage.collection_finalized` seq 2525 status exact reason collected，ledger_digest `b342c672c3e7e7800584e2a89364e30a644cf15b733d0afd7e7e71c2d55d38a7`。
+- 对账 raw OpenCode session（`read_opencode_session`）：available true，provider deepseek，model deepseek-flash，attested_model deepseek-flash，response_count 1，input 7574，output 85，total 7659，cached_input 2944，reasoning 83，digest `b342c672...`；与 `usage.recorded` 完全一致；Task Usage API 真实 item exact + cloud，savings cloud_records 1 / unknown 1（baseline），estimated_cloud_cost_microunits 324。
+
+#### A6 真实 Codex 扩大样本（重复 + 可写 + 第二模型）
+
+##### A6a `gpt-6.3-astra` 重复只读样本（通过）
+
+- 新真实 attestation rollout session `01a288be-a196-7bb0-9681-a684cbcf7312`（用于 provider attestation，非 worker 用量记录）；provider openai digest `278063bc7f1b4b727061909089c8d0fdabd4662e00109e86e2fedeb97eb78b6e`，harness codex digest `c2cf43d2a5dd3c16477a5d4dfc4221b68bf3d66de6ac59d5c0985803d870f854`。
+- Task `9e03886a-2db6-4ee8-8da7-c86436ad9dca`，baseline `usage-81295b4e876a1e88c4f19ef836a6b262390f0eb0`，attempt `f8a8d761-e639-4f18-841e-ba02a6fc8ff0`，native `01a288be-f726-73e3-80a0-aa2ec25e9d8c`，回复 OK；usage_id `usage-8a3a383c4ed3480f91dc7ed8c6e55e364f16a5d6`，input 14258 / output 5 / total 14263 / cache 6272 / rsp 1，digest `d09d6a70e161d7688463464b65f90bf1d9937309abbb3b3d7614963ef37d4d91`；与原始 rollout 完全一致，usage events seq 2743/2745/2746/2747，final status exact。
+- Usage API：真实 item exact + cloud；savings cloud_records 1、unknown 1（baseline）、estimated_cloud_cost 116773。
+
+##### A6b `gpt-6.3-astra` 可写任务（通过）
+
+- Task `55493483-fd52-4580-8c82-f0b9716d18f9` ownership `.teamcraft/e2e_artifacts/**`（非只读）；baseline `usage-56110114eb978fa957cb9e159eca4cd6d44e33cc`；attempt `7e27fda3-b6e1-4cee-b709-2916716e7145`；native `01a288bf-38bf-7940-8e47-4c94321dce2e`；真实写入 `.teamcraft/e2e_artifacts/codex_nonreadonly.txt` 内容 `OK\n` 并回复 DONE；usage_id `usage-327101bc888e7042990fe831949ae022480f5518`，input 28760 / output 273 / total 29033 / cache 20566 / rsp 2，digest `21727e582194146db728dbcad653538e57c89fd51875d11f58705eaa78203475`；与原始 rollout 完全一致；events seq 2955/2957/2958/2959，final exact。
+- Usage API：真实 item exact + cloud；savings cloud_records 1、unknown 1（baseline）、estimated_cloud_cost 249227。
+
+##### A6c 第二模型 gpt-6.1-terra（通过）
+
+- `codex exec -m gpt-6.1-terra` 真实 rollout session `01a288c0-8059-7213-abcf-aca30e2ea623`，attested_model gpt-6.1-terra，digest `bb3f95f85dfa60a9f66330ecd450853396a23972ebaf5ba8f3b0dbaa27903455`；provider openai snapshot digest `8187e2c104e2d3da56a75dfb7c7539c7e907396f799c1203aed36f0a19b53eb5`；harness codex digest `5b6f4038d1c4797fef1ac306e1e5718a689ed05b23116b820b0cf3d7b225ebbe`。
+- Task `6fdac1c3-2325-4887-b2ad-b2be83485835`；baseline `usage-ec8cd11f0970ca67424a872f407feb176eb58cab`；attempt `ca60a82d-e584-4929-8f0d-ffc852a3f11c`；native `01a288c0-c2c2-7463-8ebb-cad1c0730559`；回复 OK；usage_id `usage-1916fbb2bd97d2dbcd4b21285d4d7dc4b3cd12a3`，input 15125/output 5/total 15130/cache 6400/rsp 1，digest `78ac0ede719980a7eb5eddbaf44514272cd44230cff8cfe23434a48446902624`；raw rollout 完全一致；events seq 3426/3429/3430/3431，final exact；Usage API exact + cloud，estimated_cloud_cost 15470。
+
+##### A6d 失败负样本：另一次 `gpt-5.6-terra` 调度
+
+- Task `ac917fd4-0cef-4fdd-8963-8d485437ae4f`，attempt `ba0b1cad-a84b-47d8-8d62-4c4ce65e92d9`；pane 显示 CLI 将模型改为 `gpt-6.1-terra low`，native identity missing，未产生真实模型用量记录（仅保留事前 zero baseline）；`usage.collection_requested` seq 3191，最终 `usage.collection_finalized` seq 3428 `status=unavailable, reason_code=identity_missing, usage_id=null`（未伪造 0/未封存错误记录）。不作为通过样本，仅记录模型名称、交互 CLI 行为及 native 身份缺失，不归因于 reader。
+
+#### A4 Claude 真实格式核查（只读，sanitized）
+
+- Claude CLI `2.1.348`；`~/.claude/projects` 8 project dirs / 44 jsonl；当前项目目录 3 文件。经授权只统计结构，不读取或输出消息正文、工具参数或凭据。详细 sanitized 报告 `.teamcraft/claude_real_format_report.md`。
+- 真实 assistant 行带大量额外字段（cwd/version/requestId/...）且无 `message.provider`；message keys/usage keys 远超 C1；`stop_reason` 为 tool_use/end_turn；sessionId 与 stem 有 mismatch；parentUuid 非严格线性链。
+- 当前 `read_session_ledger('claude', real_file, sessions_root=...)` 返回 `ledger_unattributed`；`probe_attested_provider('claude','anthropic',...)` 返回 unknown/ledger_unattributed、models=()。
+- 决定：不启用 CLAUDE_COMPATIBLE_VERSIONS / Claude harness gate；真实 Claude 云端 attestation/E2E 仍 PENDING（需要单独真实格式 reader 规格、usage/cache 语义与安全评审）。未改代码/测试/协议/CI，未输出消息正文/凭据。
+
+#### A5 独立供应商账单对账（BLOCKED，未完成）
+
+- 本轮没有 OpenAI/DeepSeek/Anthropic 官方账单导出或 billing API 授权；禁止读取凭据文件。未伪造账单对账结果。
+- 当前仅完成 harness 账本 ↔ TeamCraft `usage.recorded` 对账（Codex/OpenCode，Claude 仅核查格式）；独立 provider 账单对账仍 PENDING/需要用户提供脱敏账单或授权 billing API 访问。
+
+#### A7 真实云端 needs-human / 人工接管（部分）
+
+- Task `3f1748c0-05b0-4413-bf03-d4b8b70332fe`，`cloud-decide --decision needs-human` command `a0ae3210-1afd-49a9-8006-7fbc5bdbd94c` kind `cloud.review_requested` confirmed；Task status `needs_human` version 2；事件 `escalation.cloud_needs_human` seq 2965 reason_code `ceo_uncertain`、actor `ceo:04e6ebb8-80ad-47f3-88f7-d0712120daea`、dedupe_key `cloud-review:3f1748c0-05b0-4413-bf03-d4b8b70332fe`；Wake `dcdd5489-5553-4881-98ec-f240537589cb` state `pending`, priority 100, target ceo。
+- 生产代码在 `teamcraft/api/command.py:1265` 调用 `approve_retry`，可通过 `human_reconciled` 将任务恢复到 `ready`（`teamcraft/recovery.py:1031`），但要求已有 Attempt（同文件第 960–962 行）。A7 样本在首次云审批前尚无 Attempt，缺少适用的恢复路径和产品 CLI 表单化入口。任务保持 `needs_human` 等待人工处理，完整人工接管 E2E 仅部分通过。
+
+#### A1 CI
+
+- CI run `50276702095` @ `6725ecd` 已 **4/4 success**（测试级，package、Ubuntu 3.10、Ubuntu 3.13、macOS 3.13）。更早的 `50265981760` @ `75107f8` 4/4 success。
+- 本地提交 `0dd7f07` 尚未推送，推送后将触发新 CI，结果待定。
+
+#### A2 独立只读 tester
+
+- Task `d3a3d9dd-c46b-4d6b-80f6-53d497b65fc9`（`tester_a_tasks`，attempt `2989e4e4-cb98-4d8a-8f86-48e8fb9bc1e1`）判定 **PASS（离线只读验收）**。
+- 独立复跑指定 7 个文件的测试，**173 passed, 105 subtests passed**（20.50s）。`git diff --check`、工作树检查和 6 个 Task 的运行库证据核对均通过。
+- tester 仅做离线测试和只读证据复核，未重新执行真实云调用，未修改文件或运行库。本轮文档已修正两项低严重度措辞观察，分别涉及 A6d 的事前零基线和 A7 的恢复条件。

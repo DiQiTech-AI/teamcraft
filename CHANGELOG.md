@@ -8,6 +8,8 @@
 
 ### Added
 
+- **2026-12-18** 本地提交 `0dd7f07` 新增 `teamctl task-usage-baseline --task-id ID --actor ACTOR --reason REASON`。首次写入 `budget_baseline` 要求无 Attempt、无 usage，事件保留审计信息，重放幂等。
+
 - **首个真实 Codex 云端 transport 样本（2026-12-18，§12.72）** 新增 `codex/openai/gpt-6.3-astra` 单次 E2E 通过记录。rollout 与 `usage.recorded` 一致（input 14255、output 5、total 14260、cache 6272），Usage API 返回 `exact` + `cloud`。
 - **默认模型价格目录与项目覆盖（`972829d`）**：新增代码内置的 OpenRouter 2026-12-18 价格目录，覆盖 35 个 canonical 模型和 81 个名称/别名；仓库根提供 `model_prices.example.json`，项目可用 `.teamcraft/model_prices.json` 覆盖单模型价格。每模型合并顺序为内置默认、项目覆盖、已注册 DB `PriceSnapshot`，未覆盖的默认项继续保留。
 - **local/cloud 标签与云端模型列表（`0a81870`、`972829d`）**：用量 strict projection 与 API 提供 `locality_label`。`CLOUD_HARNESSES` 中的 `codex`、`claude` 一律归为 cloud，`default_cloud_models()` 提供 77 个明确云端模型名或别名，且排除本地专用的 Qwen4-35B-A3B 家族。冻结 route/cloud 证据和 sealed record locality 仍优先，无法证明的记录保持 unavailable。
@@ -40,10 +42,14 @@
 
 ### Fixed
 
+- **2026-12-18** A8 解决新任务同时设输入、输出和成本上限时需要手工 seed 的问题，未知用量仍为 NULL。CEO 复跑 173 passed、105 subtests passed。
+
 - **最小 launch 参数的手动云任务检查（`7a9bc44`）**：`teamctl._launch_operation` 对 `kind` 使用守卫读取，避免最小参数或缺少 `kind` 时出现 `AttributeError`，原有 `cloud_task_required` 拒绝语义保持。
 - **Usage API 与严格账本投影对齐（`dd5c937`）**：同 Attempt 的权威 ledger 不被 advisory `worker_report` 叠加；任务/项目 API、分组与 savings 同源。
 
 ### Docs
+
+- **2026-12-18** §12.73 登记 A1–A8。OpenCode `deepseek/deepseek-flash`（7659）、Codex `gpt-6.3-astra` 重复只读（14263）和可写（29033）、`gpt-6.1-terra`（15130）均与原生账本一致。`gpt-5.6-terra` 未产生真实模型用量记录（仅保留事前 zero baseline）。`usage.collection_finalized` seq 3428 为 `unavailable` / `identity_missing` / `usage_id=null`，不计通过。
 
 - **文档轮（2026-12-18）** M0 §12.72、验收摘要及双语 README 登记 CEO 的审批、预留、派发和终结采集证据。预算仅设输入上限，zero usage seed 仅提供基线。本轮无代码改动。
 - **用量价格、标签、节省比例与控制台同步登记（2026-12-18，§12.71）**：登记 `7a9bc44`–`749409d` 的范围、验证与边界。CEO 定向 pytest 覆盖包括 66 passed/32 subtests、290 passed/320 subtests、189 passed/251 subtests、102 passed、129 passed；两份控制台脚本 `node --check` 通过。CI run `50265981760` @ `75107f8` 为 4/4 success。run `50274366711` @ `749409d` 在本次登记时仅 package success，三条测试腿仍 in_progress，未登记为全绿。
@@ -55,7 +61,10 @@
 
 ### Notes
 
-- 独立 OpenAI 账单对账、Claude/OpenCode 真实云端 transport 调用、正式 transport 级 cloud-vs-mixed 对照仍 PENDING。单次只读任务无法证明重复运行稳定性。GAP-7 仍 OPEN，34/34 与 Lane A–E 不变，无新增独立 tester PASS。
+- **2026-12-18** A4 Claude 格式不兼容，门禁关闭。A5 账单对账阻塞，正式对照 PENDING。A7 样本在首次云审批前尚无 Attempt，缺少适用的恢复路径和产品 CLI 表单化入口，仍处于 `needs_human`。
+- **2026-12-18** A1 CI run `50276702095` @ `6725ecd` 已 **4/4 success**（测试级，package、Ubuntu 3.10、Ubuntu 3.13、macOS 3.13）。本地提交 `0dd7f07` 尚未推送，推送后将触发新 CI，结果待定。本轮文档尚未提交或推送，由 CEO 统一处理。A2 独立只读验收 PASS（离线）。
+
+- **§12.72 时点** 独立 OpenAI 账单对账、Claude/OpenCode 真实云端 transport 调用、正式 transport 级 cloud-vs-mixed 对照仍 PENDING。单次只读任务无法证明重复运行稳定性。GAP-7 仍 OPEN，34/34 与 Lane A–E 不变，无新增独立 tester PASS。
 - 价格目录是 OpenRouter Models API 于 2026-12-18 的快照，版本为 `openrouter-2026-12-18`，货币为 USD，价格单位为 microunits / 百万 tokens。NULL rate 仍阻断估算，不作 0；损坏的项目覆盖 fail-closed 为 `snapshot_error` 和 reasons，同时 token 事实继续返回。目录不写入 DB 或事件，不构成供应商账单对账。
 - 2026-12-18 对项目 `558a2f45-bdb4-4e04-a1c8-8fcbd0ea1b52` 的只读 HTTP 查询快照为 local_records=3、cloud_records=12、locality_unknown_records=1，本地/云端 known_sum 分别为 32,194,916/15,422,985，avoided/cloud cost 为 2,000,182/109,514,458 microunits，`estimated_saved_ratio=0.017936`，UI 显示 1.8%。该查询未写 DB，数值会随新增用量变化。Qwen4 样本仅与 TeamCraft harness 账本一致，不构成独立供应商账单对账。
 - **§12.72 前的历史记录** 真实云 E2E、真实云端 token 对账与正式 transport 对照仍 PENDING，GAP-7 仍 OPEN。此次文档登记不改变 M2–M6 的 34/34 统计。
