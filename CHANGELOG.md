@@ -8,6 +8,7 @@
 
 ### Added
 
+- **首个真实 Codex 云端 transport 样本（2026-12-18，§12.72）** 新增 `codex/openai/gpt-6.3-astra` 单次 E2E 通过记录。rollout 与 `usage.recorded` 一致（input 14255、output 5、total 14260、cache 6272），Usage API 返回 `exact` + `cloud`。
 - **默认模型价格目录与项目覆盖（`972829d`）**：新增代码内置的 OpenRouter 2026-12-18 价格目录，覆盖 35 个 canonical 模型和 81 个名称/别名；仓库根提供 `model_prices.example.json`，项目可用 `.teamcraft/model_prices.json` 覆盖单模型价格。每模型合并顺序为内置默认、项目覆盖、已注册 DB `PriceSnapshot`，未覆盖的默认项继续保留。
 - **local/cloud 标签与云端模型列表（`0a81870`、`972829d`）**：用量 strict projection 与 API 提供 `locality_label`。`CLOUD_HARNESSES` 中的 `codex`、`claude` 一律归为 cloud，`default_cloud_models()` 提供 77 个明确云端模型名或别名，且排除本地专用的 Qwen4-35B-A3B 家族。冻结 route/cloud 证据和 sealed record locality 仍优先，无法证明的记录保持 unavailable。
 - **cloud 侧成本与预估节省比例（`75107f8`）**：`savings` 新增 `estimated_cloud_cost_microunits` 与 `estimated_saved_ratio`。比例以 `round(avoided / (avoided + cloud_cost), 6)` 返回 0..1 小数，只有本地 avoided cost、云端估算和币种完整一致且分母为正时才给值。
@@ -44,6 +45,7 @@
 
 ### Docs
 
+- **文档轮（2026-12-18）** M0 §12.72、验收摘要及双语 README 登记 CEO 的审批、预留、派发和终结采集证据。预算仅设输入上限，zero usage seed 仅提供基线。本轮无代码改动。
 - **用量价格、标签、节省比例与控制台同步登记（2026-12-18，§12.71）**：登记 `7a9bc44`–`749409d` 的范围、验证与边界。CEO 定向 pytest 覆盖包括 66 passed/32 subtests、290 passed/320 subtests、189 passed/251 subtests、102 passed、129 passed；两份控制台脚本 `node --check` 通过。CI run `50265981760` @ `75107f8` 为 4/4 success。run `50274366711` @ `749409d` 在本次登记时仅 package success，三条测试腿仍 in_progress，未登记为全绿。
 - **CI 恢复与新全绿基线登记（2026-12-17，§12.69）**：记录 `cbde2a3` 修复测试加载器及 `5d2baf4` 修复 OpenCode reader 兼容问题后的结果。当前 CI 基线（§12.69）为 run `50017980274` @ `5d2baf4`，4/4 jobs 全绿。三条测试腿各运行 2147 项核心测试和 95 项 Skill 测试，跳过项（7/7/5）不计为证据。仅覆盖离线 unittest、Skill 套件与安装/打包检查，不覆盖真实 Herdr Harness、真实云端 transport 或真实 oMLX/OpenCode 调用。`package` 只构建与断言，**不发布**。`main` 未配置 branch protection 或 required status checks，"mandatory" 仅为 workflow 内声明。
 - **Lane A–D 独立只读 tester 验收登记（2026-12-17）**：M0 评审 §12.68 与 `.teamcraft/tester_lanes_acceptance.md` 分列 `tester_lanes` 的判定和 CEO 复跑证据。PASS 不涵盖生产、真实云端或真实 Herdr 实机验证。
@@ -53,12 +55,13 @@
 
 ### Notes
 
+- 独立 OpenAI 账单对账、Claude/OpenCode 真实云端 transport 调用、正式 transport 级 cloud-vs-mixed 对照仍 PENDING。单次只读任务无法证明重复运行稳定性。GAP-7 仍 OPEN，34/34 与 Lane A–E 不变，无新增独立 tester PASS。
 - 价格目录是 OpenRouter Models API 于 2026-12-18 的快照，版本为 `openrouter-2026-12-18`，货币为 USD，价格单位为 microunits / 百万 tokens。NULL rate 仍阻断估算，不作 0；损坏的项目覆盖 fail-closed 为 `snapshot_error` 和 reasons，同时 token 事实继续返回。目录不写入 DB 或事件，不构成供应商账单对账。
 - 2026-12-18 对项目 `558a2f45-bdb4-4e04-a1c8-8fcbd0ea1b52` 的只读 HTTP 查询快照为 local_records=3、cloud_records=12、locality_unknown_records=1，本地/云端 known_sum 分别为 32,194,916/15,422,985，avoided/cloud cost 为 2,000,182/109,514,458 microunits，`estimated_saved_ratio=0.017936`，UI 显示 1.8%。该查询未写 DB，数值会随新增用量变化。Qwen4 样本仅与 TeamCraft harness 账本一致，不构成独立供应商账单对账。
-- 真实云 E2E、真实云端 token 对账与正式 transport 对照仍 PENDING，GAP-7 仍 OPEN。此次文档登记不改变 M2–M6 的 34/34 统计。
-- Protocol 1.1.0（CEO 云决策双分支）已由 `8edaa2b` 准备，并在 2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住（`protocol_version=1.1.0` / `protocol_hash=256baa3f…6451`）并生效；当前 CEO Task/Attempt 已 pin 该版本/hash（§12.67）。`receipt_source=assumed_default` 仅是临时假设，**不是** host-trusted receipt。真实云端 harness E2E、真实云端 token 对账与经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍未验证（PENDING）；GAP-7 仍 OPEN。
+- **§12.72 前的历史记录** 真实云 E2E、真实云端 token 对账与正式 transport 对照仍 PENDING，GAP-7 仍 OPEN。此次文档登记不改变 M2–M6 的 34/34 统计。
+- **§12.72 前的历史记录** Protocol 1.1.0（CEO 云决策双分支）已由 `8edaa2b` 准备，并在 2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住（`protocol_version=1.1.0` / `protocol_hash=256baa3f…6451`）并生效；当前 CEO Task/Attempt 已 pin 该版本/hash（§12.67）。`receipt_source=assumed_default` 仅是临时假设，**不是** host-trusted receipt。真实云端 harness E2E、真实云端 token 对账与经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍未验证（PENDING）；GAP-7 仍 OPEN。
 - OpenCode usage reader 的生产 exact 门禁已开启（`_PRODUCTION_VERIFIED=True`，`550bebf`），但仅经隔离 harness 账本实机验证（OpenCode 2.4.1 + DeepSeek V4.1 Flash 1214）——无独立 provider 账单对账，不能宣称与供应商计费逐 token 一致；手工 `--opencode-model` 启动无冻结 route locality 时 `locality=NULL`，不伪造本地/云端，无本地记录时不估算 savings；strict/unknown 的 NULL 语义不变。
-- 云端正向派发路径已实现（Lane B B3，Codex/Claude scheduled transport），但真实云端 harness E2E、真实云端模型 token 对账与正式 transport 级 cloud-vs-mixed 对照仍未验证；B3/B4 仅由自动化测试 + Fake Herdr/注入账本覆盖，OpenCode 无 cloud transport adapter。（后续更新 2026-12-18，见 §12.70：OpenCode cloud transport adapter 与 Claude cloud attestation reader 已由 `8a30725` 实现，仅离线/合成/Fake Herdr 验证，OpenCode 仅 `deepseek/deepseek-flash`；真实云端 E2E/token 对账/正式对照仍 PENDING。）
+- **§12.72 前的历史记录** 云端正向派发路径已实现（Lane B B3，Codex/Claude scheduled transport），但真实云端 harness E2E、真实云端模型 token 对账与正式 transport 级 cloud-vs-mixed 对照仍未验证；B3/B4 仅由自动化测试 + Fake Herdr/注入账本覆盖，OpenCode 无 cloud transport adapter。（后续更新 2026-12-18，见 §12.70：OpenCode cloud transport adapter 与 Claude cloud attestation reader 已由 `8a30725` 实现，仅离线/合成/Fake Herdr 验证，OpenCode 仅 `deepseek/deepseek-flash`；真实云端 E2E/token 对账/正式对照仍 PENDING。）
 - Lane A–D 已登记独立只读 tester PASS（§12.68），范围分别为 A 自动化/API/Web、B Fake Herdr/注入账本/离线、C 自动化、D 契约/自动化；Lane E 有 CTO 独立只读评审 approve + 隔离 harness 账本验证（非里程碑独立 tester PASS）。真实 Qwen4/atower/目标模型用量对账未验证；GAP-7 人类第二方安全评审仍 OPEN；真实 GitHub/oMLX 等既有未验证项维持不变。
 
 ## [0.2.1] - 2026-12-06
