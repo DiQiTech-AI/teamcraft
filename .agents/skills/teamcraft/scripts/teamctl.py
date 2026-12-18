@@ -142,6 +142,17 @@ class TeamctlError(RuntimeError):
     """An expected, actionable teamctl failure."""
 
 
+class _SingleAttestationAction(argparse.Action):
+    """Accept one attestation input, refusing ambiguous repeated options."""
+
+    def __call__(self, parser: argparse.ArgumentParser,
+                 namespace: argparse.Namespace, value: str,
+                 option_string: str | None = None) -> None:
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"{option_string} may be specified at most once")
+        setattr(namespace, self.dest, value)
+
+
 class HerdrCommandError(TeamctlError):
     def __init__(self, argv: Sequence[str], returncode: int, detail: str) -> None:
         super().__init__(detail)
@@ -920,7 +931,7 @@ class StateStore:
                 member = view["members"].get(name)
                 if member is None:
                     raise TeamctlError(f"member is not recorded: {name}")
-                self._check_cloud_stage(conn, member, stage, lease)
+                self._check_cloud_stage(conn, member, stage, lease, payload=payload)
                 return _adapter.stage_claim(
                     conn, team_id=view["team_id"], member=name, stage=stage,
                     lease=lease, task_id=member.get("task_id"),
@@ -931,7 +942,7 @@ class StateStore:
         finally:
             conn.close()
 
-    def _check_cloud_stage(self, conn, member, stage, lease, *, command_id=None):
+    def _check_cloud_stage(self, conn, member, stage, lease, *, payload, command_id=None):
         """Fence first execution and resume against the same durable reservation."""
         attempt_id = member.get("attempt_id")
         if not attempt_id or stage not in (
@@ -950,10 +961,23 @@ class StateStore:
         _scheduler.validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease)
         expected = build_routed_launch_args(
             self.project_root, role=member["role"], kind=member["kind"],
-            user_args=(), selection=selection)
+            user_args=(), selection=selection, cloud=True)
         if (tuple(member.get("agent_args") or ()) != expected.agent_args
                 or member.get("opencode_config_content") != expected.opencode_config_content):
             raise TeamctlError(f"Task {task_id} Attempt {attempt_id} launch arguments changed")
+        # The effect uses the caller's argv. Check it against the durable
+        # member both at claim and immediately before admission.
+        if selection.harness == "opencode" and stage != _adapter.STAGE_PROMPT:
+            if stage == _adapter.STAGE_SPLIT:
+                argv = ["pane", "split", "--pane", member["from_pane_id"], "--direction",
+                        member["direction"], "--cwd", str(self.project_root), "--no-focus",
+                        "--env", "OPENCODE_CONFIG_CONTENT=" + expected.opencode_config_content]
+            else:
+                argv = ["agent", "start", member["name"], "--kind", "opencode", "--pane",
+                        member["pane_id"], "--timeout", str(member["start_timeout_ms"]),
+                        "--", *expected.agent_args]
+            if payload.get("argv") != argv:
+                raise TeamctlError(f"Task {task_id} Attempt {attempt_id} launch arguments changed")
 
     def admit_ceo_bootstrap_effect(self, nonce: str, *, lease: _leader.Lease) -> None:
         conn = self._connect()
@@ -1073,11 +1097,13 @@ class StateStore:
             evidence = json.loads(command.evidence_json)
             if evidence.get("attempt_id") and command.kind in (
                     _adapter.STAGE_SPLIT, _adapter.STAGE_START, _adapter.STAGE_PROMPT):
-                name = json.loads(command.payload_json)["member"]
+                payload = json.loads(command.payload_json)
+                name = payload["member"]
                 member = _adapter.team_view(conn)["members"][name]
                 if member.get("attempt_id") != evidence["attempt_id"]:
                     raise TeamctlError("member changed after stage claim")
-                self._check_cloud_stage(conn, member, command.kind, lease, command_id=command_id)
+                self._check_cloud_stage(conn, member, command.kind, lease, payload=payload,
+                                        command_id=command_id)
         except _leader.StaleLeaderError as exc:
             self.stage_unknown(
                 command_id,
@@ -1550,7 +1576,7 @@ def codex_ceo_agent_args(
 
 
 def opencode_config_content(
-    project_root: Path, role: str, model: str | None = None,
+    project_root: Path, role: str, model: str | None = None, *, cloud: bool = False,
 ) -> str:
     profile = opencode_profile(role)
     profile_path = project_root / ".opencode" / "agents" / f"{profile}.md"
@@ -1558,7 +1584,9 @@ def opencode_config_content(
         raise TeamctlError(
             f"OpenCode role profile is missing for this project: {profile_path}"
         )
-    raw = os.environ.get("OPENCODE_CONFIG_CONTENT")
+    if cloud and (os.environ.get("OPENCODE_CONFIG_CONTENT") or os.environ.get("OPENCODE_CONFIG")):
+        raise TeamctlError("cloud OpenCode config override refused")
+    raw = None if cloud else os.environ.get("OPENCODE_CONFIG_CONTENT")
     if raw:
         try:
             config = json.loads(raw)
@@ -2102,16 +2130,15 @@ _OPENCODE_CONFLICTING_ARG_KEYS = frozenset({
 def build_routed_launch_args(
     root: Path, *, role: str, kind: str,
     user_args: Sequence[str],
-    selection: _router.RouteSelection,
+    selection: _router.RouteSelection, cloud: bool = False,
 ) -> HarnessLaunchArgs:
     """Resolve the per-harness launch arguments for one frozen route.
 
     Pure builder (laneB_spec.md §B2 phase 1): no project writes, no Herdr
     calls, no shell.  ``kind`` must equal the selection's harness, the model
     comes only from the frozen selection (never from a caller-supplied flag),
-    and every argv item stays atomic.  Cloud kinds (codex/claude) refuse any
-    non-empty user ``--agent-arg`` in phase 1; OpenCode keeps its historical
-    compatibility rules.
+    and every argv item stays atomic.  Only local OpenCode
+    launches accept user arguments and merge inherited configuration.
     """
 
     if selection.harness != kind:
@@ -2131,6 +2158,13 @@ def build_routed_launch_args(
             "routed model is not a router-legal identifier:"
             f" {model!r}; refusing to launch"
         )
+    if kind == "opencode" and cloud:
+        if user_args:
+            raise TeamctlError("routed cloud launches do not accept user --agent-arg")
+        if (selection.provider, model) != ("deepseek", "deepseek-flash"):
+            raise TeamctlError("cloud_route_unavailable")
+        content = opencode_config_content(root, role, "deepseek/deepseek-flash", cloud=True)
+        return HarnessLaunchArgs(kind, ("--auto", "--standalone"), content)
     if kind == "opencode":
         args = launch_agent_args(role, kind, user_args)
         conflicting = next(
@@ -2501,12 +2535,20 @@ def _commit_launch_route(
 def providers_probe(args: argparse.Namespace) -> int:
     """Record either a single offline attestation or local capability probes."""
 
-    rollout = getattr(args, "attest_codex_rollout", None)
-    if rollout is not None and (
+    codex_rollout = getattr(args, "attest_codex_rollout", None)
+    claude_rollout = getattr(args, "attest_claude_rollout", None)
+    native = getattr(args, "attest_opencode_session", None)
+    inputs = [("--attest-codex-rollout", codex_rollout),
+              ("--attest-claude-rollout", claude_rollout),
+              ("--attest-opencode-session", native)]
+    options = [option for option, value in inputs if value is not None]
+    if len(options) > 1:
+        raise TeamctlError("only one attestation may be supplied")
+    if options and (
         getattr(args, "harness", None) or hasattr(args, "omlx_url")
         or getattr(args, "inference", False) or getattr(args, "inference_model", None) is not None
     ):
-        raise TeamctlError("--attest-codex-rollout cannot be combined with other probes")
+        raise TeamctlError(f"{options[0]} cannot be combined with other probes")
 
     inference = bool(getattr(args, "inference", False))
     inference_model = getattr(args, "inference_model", None)
@@ -2524,25 +2566,41 @@ def providers_probe(args: argparse.Namespace) -> int:
             "providers-probe --inference requires a current TeamCraft core"
             " with M5 inference probes; refresh the bundled core"
         )
-    root = resolve_project_root(getattr(args, "cwd", None))
-    store = StateStore(root)
-    project_id = store.ensure_project()
-    conn = store._connect()
+    try:
+        root = resolve_project_root(getattr(args, "cwd", None))
+        store = StateStore(root)
+        project_id = store.ensure_project()
+        conn = store._connect()
+    except (_CoreError, TeamctlError, OSError, sqlite3.Error, ValueError, RuntimeError):
+        if options:
+            raise TeamctlError("cannot initialize attestation project") from None
+        raise
     snapshots: list[dict[str, Any]] = []
     notes: list[str] = []
     seen: set[str] = set()
     try:
-        if rollout is not None:
-            from teamcraft.harness_usage import default_sessions_root
-
+        if options:
             try:
-                snapshot = _providers.probe_attested_provider(
-                    "codex", "openai", ledger_path=Path(rollout),
-                    sessions_root=default_sessions_root(),
-                )
+                if native is not None:
+                    harness = "opencode"
+                    snapshot = _providers.probe_attested_provider(
+                        harness, "deepseek", ledger_path=None, sessions_root=None,
+                        native_session_id=native, project_root=root)
+                else:
+                    if codex_rollout is not None:
+                        from teamcraft.harness_usage import default_sessions_root as sessions_root
+                        harness, provider, rollout = "codex", "openai", codex_rollout
+                    else:
+                        from teamcraft.harness_usage import default_claude_sessions_root as sessions_root
+                        harness, provider, rollout = "claude", "anthropic", claude_rollout
+                    snapshot = _providers.probe_attested_provider(
+                        harness, provider, ledger_path=Path(rollout), sessions_root=sessions_root())
                 _providers.record_capability_probe(conn, project_id, snapshot)
-            except _CoreError as exc:
-                raise TeamctlError(f"cannot attest codex rollout: {exc}") from exc
+            except (_CoreError, OSError, sqlite3.Error, ValueError, RuntimeError, OverflowError):
+                # A CLI attestation error must never expose a supplied path,
+                # session root, or persistence implementation detail.
+                source = "session" if native is not None else "rollout"
+                raise TeamctlError(f"cannot attest {harness} {source}") from None
             print(json.dumps({"project_id": project_id, "snapshots": [{
                 "kind": snapshot.entity_type, "name": snapshot.name,
                 "health": snapshot.health, "reason": snapshot.reason_code,
@@ -2656,6 +2714,8 @@ def _launch_operation(args: argparse.Namespace) -> int:
         raise TeamctlError(
             "--route-catalog/--route-actor/--route-override-reason require --route"
         )
+    if args.kind == "opencode" and (getattr(args, "opencode_model", None) or "").startswith("deepseek/"):
+        raise TeamctlError("cloud_task_required: approve a Task and pass --scheduled-task-id")
     if routed:
         # Kind, explicit-model override and reason shape are checked before
         # resolving the project or touching Herdr.
@@ -2752,7 +2812,7 @@ def _cloud_runtime_transports(harness: str) -> tuple[Any, ...]:
     The tuple is invocation-local and intentionally never reconstructed from a
     Task or a command payload.
     """
-    if (harness not in ("codex", "claude") or not callable(launch_reserved)
+    if (harness not in _ROUTED_LAUNCH_KINDS or not callable(launch_reserved)
             or not callable(build_routed_launch_args)):
         raise TeamctlError("cloud_transport_unavailable")
     preflight_kind(harness)
@@ -2761,13 +2821,15 @@ def _cloud_runtime_transports(harness: str) -> tuple[Any, ...]:
 
 def _scheduled_launch_operation(args: argparse.Namespace) -> int:
     """Resolve the approved target before preflight, then consume it under one lease."""
+    if not getattr(args, "route", False):
+        raise TeamctlError("--scheduled-task-id requires --route")
     if args.role == "ceo" or not NAME_RE.fullmatch(args.name):
         raise TeamctlError("scheduled cloud launch requires a named worker")
     if args.concurrency_limit <= 0 or not 3000 < args.start_timeout_ms <= 300000 or args.timeout_ms <= 0:
         raise TeamctlError("invalid scheduled launch timeout or --concurrency-limit")
     if (args.ownership or args.read_only or args.task is not None or args.task_file is not None
-            or args.brief_template or args.brief_value or args.route_actor
-            or args.route_override_reason or args.opencode_model):
+            or args.brief_template or args.brief_value or args.route_actor is not None
+            or args.route_override_reason is not None or args.opencode_model is not None):
         raise TeamctlError("scheduled cloud launch refuses Task or route overrides")
     responsibility = role_responsibility(args.role, args.responsibility)
     root = resolve_project_root(args.cwd)
@@ -2809,7 +2871,7 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
             raise TeamctlError("--kind does not match the approved cloud selection")
         _worker_core(args.role, selection.harness)
         build_routed_launch_args(root, role=args.role, kind=selection.harness,
-                                 user_args=args.agent_arg, selection=selection)
+                                 user_args=args.agent_arg, selection=selection, cloud=True)
         state = store.read_unlocked() or {}
         existing = state.get("members", {}).get(args.name)
         if existing:
@@ -2950,17 +3012,21 @@ def launch_reserved(
         assigned[field] = requested
     assigned["ownership"] = normalized
     if selection:
+        if assigned.get("role") == "ceo":
+            raise TeamctlError("scheduled cloud launch requires a named worker")
+        _worker_core(assigned.get("role"), selection.harness)
         assigned.update(task=task_record.description or task_record.title,
                         read_only=not normalized, cwd=str(store.project_root))
         if assigned.get("kind") not in (None, selection.harness):
             raise TeamctlError("reserved member kind does not match its frozen cloud selection")
         if any(assigned.get(k) is not None for k in
-               ("model", "config", "opencode_model", "opencode_config_content")):
+               ("model", "config", "opencode_model", "opencode_config_content",
+                "provider", "selection", "env", "agent_session")):
             raise TeamctlError("reserved cloud launch refuses model or config overrides")
         assigned["kind"] = selection.harness
         routed_args = build_routed_launch_args(
             store.project_root, role=assigned["role"], kind=selection.harness,
-            user_args=tuple(assigned.get("agent_args") or ()), selection=selection)
+            user_args=tuple(assigned.get("agent_args") or ()), selection=selection, cloud=True)
         assigned["agent_args"] = list(routed_args.agent_args)
         assigned["opencode_config_content"] = routed_args.opencode_config_content
     assigned["phase"] = "reserved"
@@ -6760,9 +6826,18 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("opencode", "codex", "claude"),
         help="harness to probe (repeatable; default opencode)",
     )
-    providers_probe_parser.add_argument(
-        "--attest-codex-rollout", metavar="PATH",
+    attest_group = providers_probe_parser.add_mutually_exclusive_group()
+    attest_group.add_argument(
+        "--attest-codex-rollout", metavar="PATH", action=_SingleAttestationAction,
         help="only attest an existing Codex rollout under the local sessions directory",
+    )
+    attest_group.add_argument(
+        "--attest-claude-rollout", metavar="PATH", action=_SingleAttestationAction,
+        help="only attest an existing Claude rollout under the local sessions directory",
+    )
+    attest_group.add_argument(
+        "--attest-opencode-session", metavar="ID", action=_SingleAttestationAction,
+        help="only attest an existing OpenCode DeepSeek session for this project",
     )
     providers_probe_parser.add_argument(
         "--omlx-url", default=argparse.SUPPRESS,
@@ -6914,7 +6989,7 @@ def build_parser() -> argparse.ArgumentParser:
     cloud_decide_parser.add_argument("--task-version", required=True, type=int)
     cloud_decide_parser.add_argument("--decision", required=True,
         choices=("approve", "needs-human"))
-    cloud_decide_parser.add_argument("--harness", choices=("codex", "claude"))
+    cloud_decide_parser.add_argument("--harness", choices=_ROUTED_LAUNCH_KINDS)
     cloud_decide_parser.add_argument("--provider")
     cloud_decide_parser.add_argument("--model")
     cloud_decide_parser.add_argument("--projected-input", type=int)

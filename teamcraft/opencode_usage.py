@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .harness_usage import RolloutUsage
 
+_ATTESTED_PAIR = ("deepseek", "deepseek-flash")
 _MIB = 1 << 20
 _MAX = (1 << 63) - 1
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -326,7 +327,8 @@ def _project_v1(conn, native, root, start, end):
     digest.update(b"]")
     provider, model = [None if None in seen else next(iter(seen)) for seen in labels]
     return dict(native=native, sums=sums, total=sum(sums), provider=provider, model=model,
-                count=count, completed=completed, size=size, digest=digest.hexdigest())
+                count=count, completed=completed, size=size, digest=digest.hexdigest(),
+                attestable=False)
 
 
 def _project_v2(conn, native, root, start, end, rows):
@@ -365,6 +367,7 @@ def _project_v2(conn, native, root, start, end, rows):
     sums = [0]*5
     labels = [set(), set()]
     count = completed = 0
+    attestable = True
     sql = ("SELECT id,type,seq,time_created,time_updated,typeof(data),json_valid(data),"
            f"{_UNIQUE_V2},json_type(data,'$.retry'),{_PROJECTION_V2}" + _FROM_V2)
     for mid, kind, seq, first, last, storage, valid, unique, retry_type, *cells in conn.execute(
@@ -401,6 +404,8 @@ def _project_v2(conn, native, root, start, end, rows):
         sums = [x+y for x, y in zip(sums, tokens)]
         _require(sum(sums) <= _MAX)
         count += 1
+        if (provider, model_id) != _ATTESTED_PAIR or finish != "stop" or done < completed:
+            attestable = False
         completed = max(completed, done)
         digest.update(b"," + _canonical([
             mid, seq, "assistant", first, last, done, finish,
@@ -409,18 +414,37 @@ def _project_v2(conn, native, root, start, end, rows):
     _require(all(t >= s for t, s in zip(session_tokens, sums)), "ambiguous_session")
     provider = next(iter(labels[0]))
     model = next(iter(labels[1]))
-    if isinstance(session_model, str):
+    # Preserve json.loads' last-key-wins semantics for usage attribution.
+    # Duplicate keys or non-JSON constants disqualify only the proof.
+    def model_object(pairs):
+        nonlocal attestable
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            attestable = False
+        return obj
+
+    def invalid_constant(value):
+        nonlocal attestable
+        attestable = False
+        return float(value)
+
+    if session_model is not None:
         try:
-            declared = json.loads(session_model)
+            declared = (json.loads(session_model, object_pairs_hook=model_object,
+                                   parse_constant=invalid_constant)
+                        if isinstance(session_model, str) else None)
         except (ValueError, TypeError):
             declared = None
         if (isinstance(declared, dict) and isinstance(declared.get("id"), str)
                 and isinstance(declared.get("providerID"), str)):
             _require(declared["id"] == model and declared["providerID"] == provider,
                      "ambiguous_session")
+        else:
+            attestable = False
     digest.update(b"]")
     return dict(native=native, sums=sums, total=sum(sums), provider=provider, model=model,
-                count=count, completed=completed, size=size, digest=digest.hexdigest())
+                count=count, completed=completed, size=size, digest=digest.hexdigest(),
+                attestable=attestable)
 
 
 def _project(conn, native, root, start, end, schema):
@@ -600,7 +624,8 @@ def _project_result(db, native, start, end, selection, result):
                             "ledger_changed", "ambiguous_session", "reader_unavailable"))
         raise _Failure(result)
     _require(isinstance(result, dict) and set(result) == {
-        "native", "sums", "total", "provider", "model", "count", "completed", "size", "digest"})
+        "native", "sums", "total", "provider", "model", "count", "completed", "size", "digest",
+        "attestable"} and type(result["attestable"]) is bool)
     sums = result["sums"]
     _require(result["native"] == native and isinstance(sums, list) and len(sums) == 5
              and all(map(_number, sums)) and sums[4] == 0 and _number(result["total"])
@@ -615,6 +640,8 @@ def _project_result(db, native, start, end, selection, result):
         h._reject_secrets(label)
         if selection and selection.get(field) is not None:
             _require(label == selection[field], "ambiguous_session")
+    recorded_at = (_EPOCH + timedelta(milliseconds=result["completed"])).isoformat()
+    attested = result["attestable"] and (result["provider"], result["model"]) == _ATTESTED_PAIR
     i, o, r, c, w = sums
     return h.RolloutUsage(
         path=str(db), available=True, reason=None, session_id=native, forked_from_id=None,
@@ -622,7 +649,8 @@ def _project_result(db, native, start, end, selection, result):
         output_tokens=o+r, total_tokens=sum(sums), cached_input_tokens=c,
         cache_write_input_tokens=w, reasoning_output_tokens=r, response_count=result["count"],
         ledger_digest=result["digest"], bytes_consumed=result["size"],
-        recorded_at=(_EPOCH + timedelta(milliseconds=result["completed"])).isoformat(),
+        recorded_at=recorded_at, attested_model=result["model"] if attested else None,
+        attested_response_at=recorded_at if attested else None,
         thread_token_usage=None, token_count_totals=None, cross_check_notes=())
 
 
@@ -678,3 +706,23 @@ def read_opencode_session(native, *, project_root, started_at, finished_at,
     except (OSError, KeyError, RuntimeError, ImportError):
         reason = "reader_unavailable"
     return h._unavailable(str(db or ""), reason)
+
+
+def read_opencode_attestation(native: str, *, project_root: Path, now: datetime) -> RolloutUsage:
+    """Probe a single project session. Freshness depends on its last response."""
+    from . import harness_usage as h
+    from .errors import ValidationError
+
+    try:
+        if (not h.valid_native("opencode", native)
+                or not isinstance(project_root, Path) or not project_root.is_absolute()
+                or not project_root.is_dir() or project_root.resolve(strict=True) != project_root
+                or not isinstance(now, datetime) or now.utcoffset() is None):
+            raise ValidationError("ledger_refused")
+        end = now.astimezone(timezone.utc) + timedelta(hours=24)
+    except (OSError, RuntimeError, ValueError, OverflowError, TypeError):
+        raise ValidationError("ledger_refused") from None
+    provider, model = _ATTESTED_PAIR
+    return read_opencode_session(
+        native, project_root=project_root, started_at=_EPOCH, finished_at=end,
+        selection={"provider": provider, "model": model})

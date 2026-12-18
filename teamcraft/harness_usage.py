@@ -719,11 +719,195 @@ def _regular(info):
     return info.st_size, info.st_mtime_ns, info.st_ino
 
 
+# C1 is a strict input hypothesis for provider probes only. It grants no
+# worker accounting authority or native CLI compatibility.
+_CLAUDE_MAX_BYTES = DEFAULT_MAX_ROLLOUT_BYTES
+_CLAUDE_MAX_LINES = DEFAULT_MAX_ROLLOUT_LINES
+_CLAUDE_MAX_LINE_BYTES = DEFAULT_MAX_LINE_BYTES
+_CLAUDE_FIELDS = {"type", "uuid", "parentUuid", "sessionId", "isSidechain",
+                  "forkedFromSessionId", "timestamp", "message"}
+_CLAUDE_RESPONSE = {"id", "role", "provider", "model", "stop_reason", "usage"}
+_CLAUDE_TIME = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+    r"(?:\.([0-9]{1,6}))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
+
+
+def default_claude_sessions_root() -> Path:
+    try:
+        import pwd
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        if home.is_absolute():
+            return home / ".claude" / "projects"
+    except (ImportError, AttributeError, KeyError, OSError, TypeError, ValueError):
+        pass
+    raise ValidationError("ledger_refused")
+
+
+def _claude_model(value: object) -> bool:
+    return (isinstance(value, str)
+            and re.fullmatch(r"claude-[a-z0-9][a-z0-9._-]{0,119}", value) is not None
+            and _safe_optional_name(value) == value and not _SECRET_TEXT.search(value))
+
+
+def _claude_timestamp(value: object) -> str | None:
+    match = isinstance(value, str) and _CLAUDE_TIME.fullmatch(value)
+    if not match:
+        return None
+    seconds, fraction, zone = match.groups()
+    # Python 3.10 fromisoformat only accepts three or six fractional digits.
+    if fraction:
+        seconds += "." + fraction.ljust(6, "0")
+    try:
+        return _normalize_ledger_timestamp(seconds + zone, require_zone=True)
+    except OverflowError:
+        return None
+
+
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
+def _invalid_constant(value):
+    raise ValueError("invalid JSON constant")
+
+
+def _parse_claude_handle(stream, path_text: str, native: str) -> RolloutUsage:
+    digest = hashlib.sha256()
+    size = inputs = outputs = 0
+    parent = model = timestamp = None
+    entries, responses = set(), set()
+    invalid = _unavailable(path_text, "ledger_invalid")
+    unattributed = _unavailable(path_text, "ledger_unattributed")
+    for index in range(_CLAUDE_MAX_LINES + 1):
+        raw = stream.readline(_CLAUDE_MAX_LINE_BYTES + 1)
+        if not raw:
+            break
+        size += len(raw)
+        if (index == _CLAUDE_MAX_LINES or size > _CLAUDE_MAX_BYTES
+                or len(raw) > _CLAUDE_MAX_LINE_BYTES or not raw.endswith(b"\n")):
+            return invalid
+        digest.update(raw)
+        try:
+            row = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                             parse_constant=_invalid_constant)
+        except (ValueError, RecursionError, OverflowError):
+            return invalid
+        if not isinstance(row, dict):
+            return invalid
+        if row.keys() != _CLAUDE_FIELDS:
+            return unattributed
+        uid, message = row["uuid"], row["message"]
+        if (not isinstance(uid, str) or not re.fullmatch(_UUID, uid) or uid in entries
+                or row["parentUuid"] != parent or row["sessionId"] != native
+                or row["isSidechain"] is not False or row["forkedFromSessionId"] is not None
+                or not isinstance(message, dict)):
+            return unattributed
+        entries.add(uid)
+        parent = uid
+        if row["type"] in ("user", "system"):
+            if message.keys() - {"content"}:
+                return unattributed
+            continue
+        if row["type"] != "assistant" or message.keys() - {"content"} != _CLAUDE_RESPONSE:
+            return unattributed
+        mid, label, counts = message["id"], message["model"], message["usage"]
+        if (not isinstance(mid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid)
+                or mid in responses or message["role"] != "assistant"
+                or message["provider"] != "anthropic" or message["stop_reason"] != "end_turn"
+                or not _claude_model(label) or (model is not None and label != model)
+                or not isinstance(counts, dict) or counts.keys() != {"input_tokens", "output_tokens"}
+                or not all(_valid_quantity(n) for n in counts.values())):
+            return unattributed
+        current = _claude_timestamp(row["timestamp"])
+        if current is None or (timestamp and datetime.fromisoformat(current)
+                               < datetime.fromisoformat(timestamp)):
+            return unattributed
+        timestamp, model = current, label
+        responses.add(mid)
+        inputs += counts["input_tokens"]
+        outputs += counts["output_tokens"]
+        if inputs + outputs > 2**63 - 1:
+            return unattributed
+    if not responses:
+        return unattributed
+    return RolloutUsage(
+        path=path_text, available=True, reason=None, session_id=native, forked_from_id=None,
+        model=model, provider="anthropic", input_tokens=inputs, output_tokens=outputs,
+        total_tokens=inputs + outputs, cached_input_tokens=None, cache_write_input_tokens=None,
+        reasoning_output_tokens=None, response_count=len(responses), ledger_digest=digest.hexdigest(),
+        bytes_consumed=size, recorded_at=timestamp, thread_token_usage=None, token_count_totals=None,
+        cross_check_notes=(), attested_model=model, attested_response_at=timestamp)
+
+
+def _claude_permissions(info):
+    if info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise ValidationError("ledger_refused")
+
+
+def _claude_identity(info):
+    return (info.st_dev, info.st_ino, info.st_nlink, info.st_uid, info.st_mode,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@contextmanager
+def _claude_project_directory(root: Path, key: str):
+    with _directory(root) as root_fd:
+        _claude_permissions(os.fstat(root_fd))
+        parent = os.open(key, _DIR_FLAGS, dir_fd=root_fd)
+        try:
+            _claude_permissions(os.fstat(parent))
+            yield parent
+        finally:
+            os.close(parent)
+
+
+def _read_claude_rollout(path: Path, *, sessions_root: Path) -> RolloutUsage:
+    text = str(path)
+    try:
+        for item in (sessions_root, path):
+            _check_path(item)
+            _reject_secrets(_require_text(str(item), "ledger_path"))
+        if (not sessions_root.is_absolute() or path.parent.parent != sessions_root
+                or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}", path.parent.name)
+                or not re.fullmatch(_UUID + r"\.jsonl", path.name)):
+            raise ValidationError("ledger_refused")
+        with _claude_project_directory(sessions_root, path.parent.name) as parent:
+            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            _regular(info)
+            _claude_permissions(info)
+            before = _claude_identity(info)
+            fd = os.open(path.name, os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK,
+                         dir_fd=parent)
+            with os.fdopen(fd, "rb") as stream:
+                if _claude_identity(os.fstat(fd)) != before:
+                    raise ValidationError("ledger_refused")
+                if info.st_size > _CLAUDE_MAX_BYTES:
+                    return _unavailable(text, "ledger_invalid")
+                result = _parse_claude_handle(stream, text, path.stem)
+                try:
+                    after = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    return _unavailable(text, "ledger_changed")
+                if before != _claude_identity(os.fstat(fd)) or before != _claude_identity(after):
+                    return _unavailable(text, "ledger_changed")
+                return result
+    except FileNotFoundError:
+        return _unavailable(text, "ledger_missing")
+    except (OSError, ValidationError, ValueError):
+        raise ValidationError("ledger_refused") from None
+
+
 def read_session_ledger(harness: str, path: str | os.PathLike[str], *,
                         sessions_root: Path) -> RolloutUsage | None:
-    """Read a dated rollout through one pinned descriptor, or skip unsupported readers."""
-    if _require_harness(harness) != HARNESS_CODEX:
+    """Read an explicit rollout through one pinned descriptor, or skip unsupported readers."""
+    kind = _require_harness(harness)
+    if kind == HARNESS_OPENCODE:
         return None
+    if kind == HARNESS_CLAUDE:
+        return _read_claude_rollout(Path(path), sessions_root=Path(sessions_root))
     path = Path(path)
     root = Path(sessions_root)
     _check_path(path)

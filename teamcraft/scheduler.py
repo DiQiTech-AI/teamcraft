@@ -347,7 +347,7 @@ class CloudTransport:
     adapter: str = "teamctl.launch_reserved"
 
     def __post_init__(self):
-        if self.harness not in ("codex", "claude") or self.adapter != "teamctl.launch_reserved":
+        if self.harness not in ("codex", "claude", "opencode") or self.adapter != "teamctl.launch_reserved":
             raise ValidationError("unknown cloud transport")
 
 

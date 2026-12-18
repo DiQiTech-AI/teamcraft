@@ -14,7 +14,7 @@ exactly like real codex rollout ledgers (``session_meta`` / ``turn_context`` /
 * Lane B P2 parameterization: ``harness`` is carried onto binding payloads
   and record projections (codex/opencode/claude allowed, anything else
   rejected), ``read_session_ledger`` routes per harness (codex through the
-  SAME parser; opencode/claude ``None`` with ZERO file reads), and binding
+  SAME parser; OpenCode ``None`` with ZERO file reads), and binding
   validates the Attempt -> Task -> Project chain (omitted task_id binds the
   Attempt's REAL Task; legacy NULL-task envelopes replay);
 * ``split_strict_advisory`` demotes ``ADVISORY_USAGE_SOURCES`` (worker
@@ -26,10 +26,15 @@ exactly like real codex rollout ledgers (``session_meta`` / ``turn_context`` /
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
+import sys
 import tempfile
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -857,19 +862,14 @@ class ReadSessionLedgerTests(RolloutFixtureMixin, unittest.TestCase):
         self.assertFalse(missing.available)
         self.assertTrue(missing.reason)
 
-    def test_non_codex_harnesses_return_none_with_zero_file_reads(self) -> None:
+    def test_opencode_returns_none_with_zero_file_reads(self) -> None:
         path = self._write("rollout-std.jsonl", _standard_lines())
-        for harness in ("opencode", "claude"):
-            for target in (path, self.root / "absent.jsonl"):
-                with self.subTest(harness=harness, path=str(target)):
-                    # Any open() attempt would trip the patched builtin:
-                    # opencode/claude must return None WITHOUT touching it.
-                    with mock.patch(
-                            "builtins.open",
-                            side_effect=AssertionError("file read")):
-                        result = harness_usage.read_session_ledger(
-                            harness, target, sessions_root=self.root)
-                    self.assertIsNone(result)
+        for target in (path, self.root / "absent.jsonl"):
+            with self.subTest(path=str(target)), (
+                mock.patch("builtins.open", side_effect=AssertionError("file read"))
+            ), mock.patch("os.open", side_effect=AssertionError("descriptor opened")):
+                self.assertIsNone(harness_usage.read_session_ledger(
+                    "opencode", target, sessions_root=self.root))
 
     def test_unknown_harness_is_rejected(self) -> None:
         path = self._write("rollout-std.jsonl", _standard_lines())
@@ -886,6 +886,102 @@ class ReadSessionLedgerTests(RolloutFixtureMixin, unittest.TestCase):
         with self.assertRaises(ValidationError):
             harness_usage.read_session_ledger(
                 "codex", path, sessions_root=self.root / "elsewhere")
+
+
+class ClaudeAttestationCliTests(unittest.TestCase):
+    """The public CLI is pinned here with the harness ledger contract."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        script = (Path(__file__).resolve().parents[1]
+                  / ".agents/skills/teamcraft/scripts/teamctl.py")
+        spec = importlib.util.spec_from_file_location(
+            "teamctl_claude_attestation_test", script)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        cls.addClassCleanup(sys.modules.pop, spec.name)
+        cls.teamctl = module
+
+    def test_claude_option_is_unique_and_mutually_exclusive(self) -> None:
+        parser = self.teamctl.build_parser()
+        for argv in (
+            ("providers-probe", "--attest-claude-rollout"),
+            ("providers-probe", "--attest-codex-rollout", "one", "--attest-codex-rollout", "two"),
+            ("providers-probe", "--attest-claude-rollout", "one",
+             "--attest-claude-rollout", "two"),
+            ("providers-probe", "--attest-claude-rollout", "one",
+             "--attest-codex-rollout", "two"),
+        ):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as exit_code:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    parser.parse_args(argv)
+            self.assertEqual(exit_code.exception.code, 2)
+
+    def test_mixed_probes_fail_before_store_or_process(self):
+        for flags in (["--harness", "claude"], ["--omlx-url", "http://localhost"],
+                      ["--inference"], ["--inference-model", "sample"]):
+            with (self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()),
+                  mock.patch.object(self.teamctl, "StateStore", side_effect=AssertionError),
+                  mock.patch("subprocess.Popen", side_effect=AssertionError)):
+                self.assertEqual(self.teamctl.main(
+                    ["providers-probe", "--attest-claude-rollout", "file", *flags]), 1)
+
+    def test_claude_handler_uses_fixed_reader_and_sanitizes_failures(self) -> None:
+        class Store:
+            def ensure_project(self):
+                return "project"
+
+            def _connect(self):
+                return types.SimpleNamespace(close=lambda: None)
+
+        snapshot = types.SimpleNamespace(
+            entity_type="provider", name="anthropic", health="healthy",
+            reason_code="ledger_attested", models=("claude-test",),
+            snapshot_digest="a" * 64,
+        )
+        temp = tempfile.TemporaryDirectory(prefix="tc-claude-cli-")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        args = ["providers-probe", "--attest-claude-rollout", "relative.jsonl",
+                "--cwd", str(root)]
+        with mock.patch.object(self.teamctl, "StateStore", return_value=Store()), \
+             mock.patch.object(harness_usage, "default_claude_sessions_root",
+                               return_value=root / "sessions") as sessions_root, \
+             mock.patch.object(self.teamctl._providers, "probe_attested_provider",
+                               return_value=snapshot) as probe, \
+             mock.patch.object(self.teamctl._providers, "record_capability_probe"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.teamctl.main(args), 0)
+        self.assertEqual(probe.call_args.args[:2], ("claude", "anthropic"))
+        self.assertEqual(probe.call_args.kwargs["ledger_path"], Path("relative.jsonl"))
+        self.assertEqual(probe.call_args.kwargs["sessions_root"], root / "sessions")
+        sessions_root.assert_called_once_with()
+        self.assertIn('"name": "anthropic"', out.getvalue())
+
+        with mock.patch.object(self.teamctl, "StateStore", return_value=Store()), \
+             mock.patch.object(harness_usage, "default_claude_sessions_root",
+                               side_effect=OSError("/private/credential/path")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(self.teamctl.main(args), 1)
+        self.assertIn("cannot attest claude rollout", err.getvalue())
+        self.assertNotIn("credential", err.getvalue())
+
+        with mock.patch.object(self.teamctl, "StateStore", return_value=Store()), \
+             mock.patch.object(harness_usage, "default_claude_sessions_root",
+                               return_value=root / "sessions"), \
+             mock.patch.object(self.teamctl._providers, "probe_attested_provider",
+                               return_value=snapshot), \
+             mock.patch.object(self.teamctl._providers, "record_capability_probe",
+                               side_effect=OSError("/private/credential/database")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(self.teamctl.main(args), 1)
+        self.assertIn("cannot attest claude rollout", err.getvalue())
+        self.assertNotIn("credential", err.getvalue())
 
 
 # -- strict / advisory split ---------------------------------------------------

@@ -40,7 +40,7 @@ import sys
 
 core = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(core))
-from teamcraft import harness_usage, providers, scheduler, usage
+from teamcraft import harness_usage, opencode_usage, providers, scheduler, usage
 
 required = {
     scheduler: ("CloudTransport", "CloudGate", "_cloud_reservation_gate",
@@ -51,6 +51,7 @@ required = {
                     "default_sessions_root", "read_session_ledger", "split_strict_advisory"),
     usage: ("strict_task_records",),
     providers: ("probe_attested_provider", "matches_cloud_attestation"),
+    opencode_usage: ("read_opencode_attestation",),
 }
 for module, names in required.items():
     assert Path(module.__file__).resolve().is_relative_to(core), module.__file__
@@ -81,6 +82,8 @@ for module, names in required.items():
             )
             self.assertEqual(probe.returncode, 0, probe.stderr)
             self.assertIn("--attest-codex-rollout", probe.stdout)
+            self.assertIn("--attest-claude-rollout", probe.stdout)
+            self.assertIn("--attest-opencode-session", probe.stdout)
 
             cloud_decide = subprocess.run(
                 [sys.executable, "-I", str(teamctl), "cloud-decide", "--help"],

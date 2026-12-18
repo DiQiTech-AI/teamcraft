@@ -249,7 +249,7 @@ def decide(
     if override is not None and not isinstance(override, router.ManualOverride):
         raise ValidationError("route override must be a router.ManualOverride")
     current = now if now is not None else datetime.now(timezone.utc)
-    if not isinstance(current, datetime) or current.tzinfo is None:
+    if not isinstance(current, datetime) or current.utcoffset() is None:
         raise ValidationError("now must be a timezone-aware datetime")
 
     dig = catalog_digest(entries)

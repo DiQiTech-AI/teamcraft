@@ -1,4 +1,4 @@
-"""Offline Codex cloud dispatch, recovery and terminal accounting."""
+"""Offline cloud dispatch, recovery and terminal accounting."""
 import contextlib
 import hashlib
 import io
@@ -7,12 +7,16 @@ import os
 import unittest
 from unittest import mock
 
+from dataclasses import replace
+from datetime import timedelta
+
+import test_b3_cloud_transport as b3
 import test_b4_approval
 from test_b3_cloud_transport import FakeHerdr
 from test_providers_attested import SESSION, usage_line
 from test_teamctl import _load_teamctl
 from teamcraft import dispatch_routing, domain, harness_usage, providers, scheduler, usage
-from teamcraft import briefs, storage, worker_reports
+from teamcraft import briefs, escalation, router, storage, worker_reports
 from teamcraft.clock import SystemClock
 
 
@@ -283,3 +287,110 @@ class CloudPhase4Tests(unittest.TestCase):
             "SELECT kind FROM events WHERE attempt_id=? AND kind='member.native_verified'",
             (self.aid,)).fetchall()
         self.assertEqual(events, [("member.native_verified",)])
+
+
+class OpenCodeRecoveryTests(unittest.TestCase):
+    """Replace a pending Codex approval and exercise the same durable stages."""
+
+    def setUp(self):
+        self.preflight = b3.TEAMCTL.preflight_kind
+        fixture = self.f = b3.ScheduledCloudLaunchTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        start = fixture.herdr.start_agent
+
+        def start_opencode(*args, **kwargs):
+            start(*args, **kwargs)
+            fixture.herdr.agents["clouddev"]["agent_session"] = {
+                "kind": "id", "source": "herdr:opencode", "value": "ses_" + "B" * 26}
+
+        fixture.herdr.start_agent = start_opencode
+        env = mock.patch.dict(os.environ, OPENCODE_CONFIG="", OPENCODE_CONFIG_CONTENT="")
+        env.start()
+        self.addCleanup(env.stop)
+        self.profile = fixture.root / ".opencode/agents/herdr-developer.md"
+        self.profile.parent.mkdir(parents=True, exist_ok=True)
+        self.profile.write_text("# worker", encoding="utf-8")
+        target = router.RouteSelection("opencode", "deepseek", "deepseek-flash")
+        self.catalog = (dispatch_routing.CatalogEntry(
+            "opencode", "deepseek", "deepseek-flash", "cloud", 3, 0),)
+        (fixture.root / ".teamcraft/routes.json").write_text(
+            json.dumps([self.catalog[0].payload()]), encoding="utf-8")
+        providers.record_capability_probe(fixture.conn, fixture.pid,
+                                          replace(fixture.harness, name="opencode"))
+        providers.record_capability_probe(fixture.conn, fixture.pid, providers.CapabilitySnapshot(
+            "provider", "deepseek", None, "deepseek", ("deepseek-flash",),
+            {"model_catalog": "unknown", "session_ledger": "supported"},
+            {"inference_request": "supported", "event_stream": "unknown", "prompt_ack": "unknown"},
+            "healthy", "ledger_attested", "harness_ledger/opencode/" + "a" * 64,
+            fixture.harness.observed_at, fixture.harness.valid_until))
+        scheduler.approve_cloud_escalation(
+            fixture.conn, fixture.pid, fixture.task.id, selection=target, limits=fixture.limits,
+            actor="ceo:ceo-cloud", reason="OpenCode recovery", idempotency_key="oc-recovery",
+            lease=fixture.lease, ceo_session_id="ceo-cloud", expected_version=fixture.task.version,
+            projected=escalation.TokenUsage(input_tokens=50), catalog=self.catalog)
+
+    def test_preflight_fails_before_consumption(self):
+        f = self.f
+        scheduler.release(f.conn, f.lease)
+        for arg in ("--kind=codex", "--agent-arg=", "--agent-arg=--", "--opencode-model=x/y",
+                    "--route-risk=high", "--route-tag=other", "--route-actor=hidden"):
+            with self.subTest(arg=arg):
+                f.invoke(arg, expected=1)
+        for key in ("OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG"):
+            with mock.patch.dict(os.environ, {key: "hidden"}):
+                error = f.invoke(expected=1)
+                self.assertIn("cloud OpenCode config override refused", error)
+                self.assertNotIn("hidden", error)
+        with mock.patch.object(b3.TEAMCTL, "preflight_kind", self.preflight), \
+                mock.patch.object(b3.TEAMCTL, "supported_kinds", return_value=["opencode"]), \
+                mock.patch.object(b3.TEAMCTL.shutil, "which", return_value=None):
+            self.assertIn("not available in PATH", f.invoke(expected=1))
+        self.profile.unlink()
+        self.assertIn("profile is missing", f.invoke(expected=1))
+        self.assertFalse(f.herdr.effects)
+        self.assertEqual(f.conn.execute("SELECT count(*) FROM attempts").fetchone()[0], 0)
+        self.assertEqual(f.conn.execute(
+            "SELECT count(*) FROM events WHERE kind='escalation.cloud_decision'").fetchone()[0], 0)
+
+    def test_takeover_no_reroute_or_injected_member(self):
+        f = self.f
+        attempt, = scheduler.dispatch_ready(
+            f.conn, f.pid, f.lease, concurrency_limit=1, catalog=self.catalog,
+            transports=(scheduler.CloudTransport("opencode"),)).attempts
+        store = b3.TEAMCTL.StateStore(f.root)
+        for field in ("model", "config", "opencode_model", "opencode_config_content",
+                      "provider", "selection", "env", "agent_session", "agent_args"):
+            with self.subTest(field=field), self.assertRaises(b3.TEAMCTL.TeamctlError):
+                b3.TEAMCTL.launch_reserved(
+                    store, {}, {"role": "developer", "name": "clouddev", field: ["hidden"]},
+                    task_id=f.task.id, attempt_id=attempt.id, lease=f.lease)
+        self.assertFalse(f.herdr.effects)
+        scheduler.release(f.conn, f.lease)
+        with mock.patch.object(dispatch_routing, "decide", side_effect=AssertionError):
+            f.invoke()
+            f.invoke("--kind", "opencode")
+        self.assertIn(attempt.id, f.herdr.prompt)
+        self.assertEqual(f.herdr.effects, ["split", "start", "prompt"])
+
+    def test_split_timeout(self):
+        self.f.test_split_timeout_is_inspect_only()
+
+    def test_prompt_lost_lease(self):
+        self.f.test_lease_loss_during_prompt_never_resends()
+
+    def test_start_then_config_change(self):
+        f = self.f
+        scheduler.release(f.conn, f.lease)
+        f.herdr.after["start"] = lambda: os.environ.update(OPENCODE_CONFIG="hidden")
+        self.assertIn("cloud OpenCode config override refused", f.invoke(expected=1))
+        self.assertEqual(f.herdr.effects, ["split", "start"])
+
+    def test_start_then_expiry(self):
+        f = self.f
+        scheduler.release(f.conn, f.lease)
+        now = SystemClock().now()
+        with mock.patch.object(SystemClock, "now", return_value=now) as clock:
+            f.herdr.after["start"] = lambda: setattr(clock, "return_value", now + timedelta(seconds=310))
+            self.assertIn("cloud_route_unavailable", f.invoke("--start-timeout-ms=300000", expected=1))
+        self.assertEqual(f.herdr.effects, ["split", "start"])

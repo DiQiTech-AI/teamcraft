@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from teamcraft import dispatch_routing as routing, domain, experiment, providers, storage
+from teamcraft import dispatch_routing as routing, domain, experiment, harness_usage, providers, storage
 from teamcraft.errors import ConflictError, ValidationError
 
 
@@ -46,6 +46,10 @@ class AttestedProviderTests(unittest.TestCase):
         self.sessions = self.root / "sessions"
         self.path = self.sessions / "2026" / "12" / "14" / f"rollout-test-{SESSION}.jsonl"
         self.path.parent.mkdir(parents=True)
+        self.claude_sessions = self.root / "claude-sessions"
+        self.claude_path = self.claude_sessions / "project-key" / f"{SESSION}.jsonl"
+        self.claude_sessions.mkdir(mode=0o700)
+        self.claude_path.parent.mkdir(mode=0o700)
         self.clock = FixedClock(T)
         self.db = self.root / "db.sqlite"
         storage.migrate_to_head(self.db)
@@ -67,6 +71,40 @@ class AttestedProviderTests(unittest.TestCase):
     def probe(self, **kwargs):
         return providers.probe_attested_provider("codex", "openai", ledger_path=self.path,
             sessions_root=self.sessions, clock=self.clock, **kwargs)
+
+    def write_claude(self, *, response_time=T.isoformat()):
+        """Write only the C1 fixture shape accepted by the Claude reader."""
+        ids = ("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+               "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+               "cccccccc-cccc-cccc-cccc-cccccccccccc")
+
+        def row(kind, uid, parent, stamp, message):
+            return {"type": kind, "uuid": uid, "parentUuid": parent,
+                    "sessionId": SESSION, "isSidechain": False,
+                    "forkedFromSessionId": None, "timestamp": stamp,
+                    "message": message}
+
+        lines = (
+            row("assistant", ids[0], None, (T - timedelta(seconds=1)).isoformat(),
+                {"id": "msg_0", "role": "assistant", "provider": "anthropic",
+                 "model": "claude-test", "stop_reason": "end_turn", "content": "private text",
+                 "usage": {"input_tokens": 0, "output_tokens": 0}}),
+            row("assistant", ids[1], ids[0], response_time,
+                {"id": "msg_1", "role": "assistant", "provider": "anthropic",
+                 "model": "claude-test", "stop_reason": "end_turn",
+                 "usage": {"input_tokens": 1, "output_tokens": 2}}),
+            row("system", ids[2], ids[1], (T + timedelta(hours=1)).isoformat(),
+                {"content": "tail"}),
+        )
+        self.claude_path.write_text("".join(json.dumps(item) + "\n" for item in lines),
+                                    encoding="utf-8")
+
+        self.claude_path.chmod(0o600)
+
+    def probe_claude(self, **kwargs):
+        return providers.probe_attested_provider(
+            "claude", "anthropic", ledger_path=self.claude_path,
+            sessions_root=self.claude_sessions, clock=self.clock, **kwargs)
 
     def test_complete_response_has_shape_and_deduplicates(self):
         self.write(extra=({"timestamp": (T + timedelta(hours=1)).isoformat(), "type": "response_item", "payload": {}},))
@@ -119,10 +157,178 @@ class AttestedProviderTests(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 providers.probe_attested_provider(*pair, ledger_path=self.path,
                     sessions_root=self.sessions, clock=self.clock)
-        for harness, provider in (("claude", "anthropic"), ("opencode", "anything")):
-            result = providers.probe_attested_provider(harness, provider, ledger_path=self.path,
-                sessions_root=self.sessions, clock=self.clock)
-            self.assertEqual((result.health, result.reason_code), ("unsupported", "reader_unavailable"))
+        # Claude is a landed file reader. Missing evidence remains unknown.
+        result = providers.probe_attested_provider(
+            "claude", "anthropic", ledger_path=None, sessions_root=self.sessions,
+            clock=self.clock)
+        self.assertEqual((result.health, result.reason_code), ("unknown", "ledger_unavailable"))
+        result = providers.probe_attested_provider(
+            "opencode", "anything", ledger_path=self.path, sessions_root=self.sessions,
+            clock=self.clock)
+        self.assertEqual((result.health, result.reason_code), ("unsupported", "reader_unavailable"))
+
+    def test_claude_attestation_has_independent_source_and_ttl(self):
+        self.write_claude()
+        snapshot = self.probe_claude()
+        self.assertEqual(snapshot.entity_type, "provider")
+        self.assertEqual(snapshot.name, "anthropic")
+        self.assertEqual(snapshot.provider, "anthropic")
+        self.assertIsNone(snapshot.version)
+        self.assertEqual((snapshot.health, snapshot.reason_code),
+                         ("healthy", "ledger_attested"))
+        self.assertEqual(snapshot.models, ("claude-test",))
+        self.assertEqual(snapshot.discovery,
+                         {"model_catalog": "unknown", "session_ledger": "supported"})
+        self.assertEqual(snapshot.capabilities,
+                         {"inference_request": "supported", "event_stream": "unknown",
+                          "prompt_ack": "unknown"})
+        self.assertEqual(snapshot.observed_at, T.isoformat())
+        self.assertEqual(snapshot.valid_until, (T + timedelta(seconds=300)).isoformat())
+        self.assertEqual(snapshot.source, "harness_ledger/claude/" +
+                         hashlib.sha256(self.claude_path.read_bytes()).hexdigest())
+        self.assertTrue(providers.matches_cloud_attestation(
+            snapshot, harness="claude", provider="anthropic", model="claude-test"))
+        self.assertFalse(providers.matches_cloud_attestation(
+            snapshot, harness="codex", provider="openai", model="claude-test"))
+        self.clock.value += timedelta(seconds=300)
+        self.assertEqual(snapshot.effective_health(now=self.clock.value)["status"], "healthy")
+        self.clock.value += timedelta(microseconds=1)
+        self.assertEqual(snapshot.effective_health(now=self.clock.value)["status"], "stale")
+
+    def test_claude_probe_replay_does_not_create_work_or_renew_evidence(self):
+        self.write_claude()
+        good = self.register(self.probe_claude())
+        self.clock.value += timedelta(seconds=301)
+        self.assertEqual(self.register(self.probe_claude()), good)
+        rows = self.conn.execute("SELECT payload_json FROM events WHERE kind=?",
+                                 (providers.CAPABILITY_PROBE_EVENT,)).fetchall()
+        self.assertEqual(len(rows), 1)
+        for private in (SESSION, str(self.root), "private text"):
+            self.assertNotIn(private, rows[0][0])
+        for query in ("SELECT COUNT(*) FROM attempts", "SELECT COUNT(*) FROM tasks",
+                      "SELECT COUNT(*) FROM events WHERE kind LIKE 'usage.%'"):
+            self.assertEqual(self.conn.execute(query).fetchone()[0], 0)
+        self.claude_path.unlink()
+        bad = self.register(self.probe_claude())
+        self.register(good)
+        self.assertEqual(providers.latest_capability_probes(self.conn, self.project.id), (bad,))
+
+    def test_claude_projection_is_rechecked_before_attesting(self):
+        self.write_claude()
+        ledger = harness_usage.read_session_ledger(
+            "claude", self.claude_path, sessions_root=self.claude_sessions)
+        for changes in (dict(session_id="other"), dict(forked_from_id=SESSION),
+                        dict(provider="openai"), dict(model="claude-other"),
+                        dict(model="other", attested_model="other"), dict(response_count=0),
+                        dict(attested_response_at=None), dict(ledger_digest="A"*64)):
+            with self.subTest(changes=changes), mock.patch.object(
+                    harness_usage, "read_session_ledger", return_value=replace(ledger, **changes)):
+                result = self.probe_claude()
+                reason = "ledger_unavailable" if "ledger_digest" in changes else "ledger_unattributed"
+                self.assertEqual((result.health, result.reason_code), ("unknown", reason))
+                self.assertEqual(result.models, ())
+                self.assertEqual(set(result.capabilities.values()), {"unknown"})
+                self.assertEqual(result.observed_at, result.valid_until)
+
+    def test_claude_future_and_durable_route_binding_boundaries(self):
+        self.write_claude(response_time=(T + timedelta(microseconds=1)).isoformat())
+        future = self.probe_claude()
+        self.assertEqual((future.health, future.reason_code), ("unknown", "ledger_future"))
+        self.write_claude()
+        provider = self.register(self.probe_claude())
+        skill = self.root / ".claude/skills/teamcraft-ceo/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("fixture", encoding="utf-8")
+        with mock.patch.object(providers, "CLAUDE_COMPATIBLE_VERSIONS", frozenset({"claude 9.9"})):
+            harness = self.register(providers.probe_harness(
+                "claude", self.root, clock=self.clock, ttl_seconds=600,
+                runner=lambda *args: (0, "claude 9.9")))
+        attempt = self.attempt()
+        self.clock.value += timedelta(seconds=300)
+        outcome = routing.decide(
+            self.conn, self.project.id,
+            catalog=[routing.CatalogEntry("claude", "anthropic", "claude-test", "cloud", 3, 0)],
+            now=self.clock.now())
+        event = routing.commit(self.conn, attempt.id, outcome, clock=self.clock)
+        self.assertEqual(json.loads(event.payload_json)["locality"], "cloud")
+        self.assertEqual(providers.get_attempt_capabilities(
+            self.conn, attempt.id)["provider_snapshot"]["provider"], "anthropic")
+        self.clock.value += timedelta(microseconds=1)
+        with self.assertRaises(routing.RouteUnavailable):
+            routing.decide(
+                self.conn, self.project.id,
+                catalog=[routing.CatalogEntry("claude", "anthropic", "claude-test", "cloud", 3, 0)],
+                now=self.clock.now())
+        with self.assertRaises(ValidationError):
+            providers.bind_attempt_capabilities(
+                self.conn, attempt.id, harness=harness, provider=provider,
+                model="claude-test", locality="cloud", clock=self.clock)
+
+    @mock.patch("os.open", side_effect=AssertionError("invalid probe read a file"))
+    def test_file_reader_argument_combinations_fail_before_io(self, opened):
+        invalid = (
+            ("claude", "anthropic", {"native_session_id": SESSION}),
+            ("claude", "anthropic", {"project_root": self.root}),
+            ("codex", "openai", {"native_session_id": SESSION}),
+            ("codex", "openai", {"project_root": self.root}),
+            ("claude", "openai", {}),
+            ("unknown", "openai", {}),
+        )
+        for harness, provider, extra in invalid:
+            with self.subTest(harness=harness, provider=provider, extra=extra):
+                with self.assertRaises(ValidationError):
+                    providers.probe_attested_provider(
+                        harness, provider, ledger_path=self.claude_path,
+                        sessions_root=self.claude_sessions, clock=self.clock, **extra)
+        self.assertEqual(opened.call_count, 0)
+
+    def test_claude_argument_validation_never_touches_ledger(self):
+        with (mock.patch("os.stat", side_effect=AssertionError("stat")),
+              mock.patch("os.open", side_effect=AssertionError("open")),
+              mock.patch.object(harness_usage, "read_session_ledger", side_effect=AssertionError)):
+            for ttl in (0, 301, True, 1.0):
+                with self.subTest(ttl=ttl), self.assertRaises(ValidationError):
+                    self.probe_claude(ttl_seconds=ttl)
+            with self.assertRaises(ValidationError):
+                providers.probe_attested_provider(
+                    "claude", "anthropic", ledger_path=self.claude_path,
+                    sessions_root=None, clock=self.clock)
+            self.clock.value = T.replace(tzinfo=None)
+            with self.assertRaises(ValidationError):
+                self.probe_claude()
+
+    def test_matcher_rejects_cross_harness_and_bad_source_shapes(self):
+        self.write_claude()
+        snapshot = self.probe_claude()
+        for ttl in (0, 1.5, 301):
+            with self.subTest(ttl=ttl):
+                changed = replace(snapshot, valid_until=(T + timedelta(seconds=ttl)).isoformat())
+                self.assertFalse(providers.matches_cloud_attestation(
+                    changed, harness="claude", provider="anthropic", model="claude-test"))
+        self.assertFalse(providers.matches_cloud_attestation(
+            replace(snapshot, models=("other",)), harness="claude", provider="anthropic", model="other"))
+        for source in ("harness_ledger/codex/" + "a" * 64,
+                       "harness_ledger/claude/" + "A" * 64,
+                       snapshot.source + "\n", "harness_ledger/claude/unavailable"):
+            with self.subTest(source=source):
+                self.assertFalse(providers.matches_cloud_attestation(
+                    replace(snapshot, source=source), harness="claude",
+                    provider="anthropic", model="claude-test"))
+
+    def test_claude_harness_keeps_empty_production_gate_and_allows_test_injection(self):
+        root = self.root / "claude-project"
+        skill = root / ".claude/skills/teamcraft-ceo/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("fixture", encoding="utf-8")
+        self.assertFalse(providers.CLAUDE_COMPATIBLE_VERSIONS)
+        no_contract = providers.probe_harness(
+            "claude", root, clock=self.clock, runner=lambda *args: (0, "claude 9.9"))
+        self.assertEqual((no_contract.health, no_contract.reason_code),
+                         ("unsupported", "adapter_pending_version_seen"))
+        with mock.patch.object(providers, "CLAUDE_COMPATIBLE_VERSIONS", frozenset({"claude 9.9"})):
+            compatible = providers.probe_harness(
+                "claude", root, clock=self.clock, runner=lambda *args: (0, "claude 9.9"))
+        self.assertEqual((compatible.health, compatible.reason_code), ("healthy", "ok"))
 
     @mock.patch("os.fdopen", side_effect=AssertionError)
     def test_credential_and_symlink_paths_are_refused(self, opened):
@@ -265,7 +471,9 @@ class AttestedProviderTests(unittest.TestCase):
             return {item.subject: item.status for item in result.requirements
                     if item.kind == "provider_adapter"}
 
-        self.assertEqual(statuses()["anthropic"], "unsupported")
+        # The Claude reader exists, but no durable attested Claude probe has
+        # been registered for this project, so an experiment sees it missing.
+        self.assertEqual(statuses()["anthropic"], "missing")
         self.assertEqual(statuses()["openai"], "missing")
         self.register(self.probe())
         self.clock.value += timedelta(seconds=300)

@@ -606,7 +606,7 @@ def probe_omlx_inference(base_url: str = "http://127.0.0.1:8000/v1", *, model: s
         _iso(observed), _iso(observed + timedelta(seconds=ttl_seconds)))
 
 
-_RESERVED_PAIRS = {("codex", "openai"), ("claude", "anthropic")}
+_RESERVED_PAIRS = {("codex", "openai"), ("claude", "anthropic"), ("opencode", "deepseek")}
 _LEDGER_DISCOVERY = {"model_catalog": "unknown", "session_ledger": "supported"}
 _LEDGER_CAPABILITIES = {"inference_request": "supported", "event_stream": "unknown",
                         "prompt_ack": "unknown"}
@@ -617,13 +617,15 @@ def is_reserved_pair(harness: str, provider: str) -> bool:
 
 
 def has_attestation_reader(harness: str, provider: str) -> bool:
-    return (harness, provider) == ("codex", "openai")
+    return is_reserved_pair(harness, provider)
 
 
 def probe_attested_provider(harness: str, provider_name: str, *,
-                            ledger_path: Path | None, sessions_root: Path,
+                            ledger_path: Path | None, sessions_root: Path | None,
                             clock: Clock | None = None,
-                            ttl_seconds: int = DEFAULT_TTL_SECONDS) -> CapabilitySnapshot:
+                            ttl_seconds: int = DEFAULT_TTL_SECONDS,
+                            native_session_id: str | None = None,
+                            project_root: Path | None = None) -> CapabilitySnapshot:
     """Project a complete local response without refreshing its timestamp."""
     _safe_name(harness, "harness")
     _safe_name(provider_name, "provider")
@@ -635,24 +637,47 @@ def probe_attested_provider(harness: str, provider_name: str, *,
     now = _now(clock)
     supported = has_attestation_reader(harness, provider_name)
     ledger = None
-    if supported and ledger_path is not None:
-        from .harness_usage import read_session_ledger
-        ledger = read_session_ledger(harness, ledger_path, sessions_root=sessions_root)
+    expected_session = None
+    if supported and harness == "opencode":
+        if (ledger_path is not None or sessions_root is not None
+                or native_session_id is None or project_root is None):
+            raise ValidationError("OpenCode attestation requires only a session ID and project root")
+        from .opencode_usage import read_opencode_attestation
+        expected_session = native_session_id
+        ledger = read_opencode_attestation(native_session_id, project_root=project_root, now=now)
+        if ledger is not None and ledger.reason == "ledger_refused":
+            raise ValidationError("ledger_refused")
+    elif supported:
+        if not sessions_root or native_session_id is not None or project_root is not None:
+            raise ValidationError("file attestation requires only a sessions root and optional ledger")
+        if ledger_path is not None:
+            from .harness_usage import read_session_ledger
+            ledger = read_session_ledger(harness, ledger_path, sessions_root=sessions_root)
+            if harness == "claude":
+                expected_session = Path(ledger_path).stem
 
     digest = "unavailable"
     observed = valid = now
     models = ()
     health, reason = "unknown", "ledger_unavailable"
+    if ledger is not None and ledger.reason == "reader_unavailable":
+        supported = False
     if not supported:
         health, reason = "unsupported", "reader_unavailable"
     elif ledger is not None:
-        if ledger.available or ledger.reason in ("ledger carries no usage observations",
-                                                "invalid fork identity"):
+        if ledger.reason in ("ledger carries no usage observations", "invalid fork identity",
+                             "ledger_unattributed", "ambiguous_session"):
             reason = "ledger_unattributed"
-        if ledger.ledger_digest and re.fullmatch(r"[0-9a-f]{64}", ledger.ledger_digest):
+        if isinstance(ledger.ledger_digest, str) and re.fullmatch(r"[0-9a-f]{64}", ledger.ledger_digest):
             digest = ledger.ledger_digest
-            if (ledger.available and ledger.response_count and ledger.attested_model
-                    and ledger.attested_response_at):
+            if ledger.available:
+                reason = "ledger_unattributed"
+            if (ledger.available and type(ledger.response_count) is int and ledger.response_count > 0
+                    and ledger.attested_model and ledger.attested_response_at
+                    and _attested_model_allowed(harness, ledger.attested_model)
+                    and (harness == "codex" or (
+                        ledger.session_id == expected_session and ledger.forked_from_id is None
+                        and ledger.provider == provider_name and ledger.model == ledger.attested_model))):
                 response = _parse_time(ledger.attested_response_at)
                 if response > now:
                     reason = "ledger_future"
@@ -667,6 +692,15 @@ def probe_attested_provider(harness: str, provider_name: str, *,
         health, reason, f"harness_ledger/{harness}/{digest}", _iso(observed), _iso(valid))
 
 
+def _attested_model_allowed(harness: str, model: str) -> bool:
+    if harness == "claude":
+        from .harness_usage import _claude_model
+        return _claude_model(model)
+    if harness == "opencode":
+        return model == "deepseek-flash"
+    return harness == "codex"
+
+
 def matches_cloud_attestation(snapshot: CapabilitySnapshot, *,
                               harness: str, provider: str, model: str) -> bool:
     """Validate evidence shape. Callers separately check health at decision time."""
@@ -679,7 +713,9 @@ def matches_cloud_attestation(snapshot: CapabilitySnapshot, *,
             and snapshot.discovery == _LEDGER_DISCOVERY
             and snapshot.capabilities == _LEDGER_CAPABILITIES
             and ttl.is_integer() and 1 <= ttl <= DEFAULT_TTL_SECONDS
-            and re.fullmatch(r"harness_ledger/codex/[0-9a-f]{64}", snapshot.source) is not None)
+            and _attested_model_allowed(harness, model)
+            and re.fullmatch(r"harness_ledger/" + re.escape(harness) + r"/[0-9a-f]{64}",
+                             snapshot.source) is not None)
 
 
 def record_capability_probe(conn: storage.TeamCraftConnection, project_id: str,

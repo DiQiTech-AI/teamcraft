@@ -1949,6 +1949,153 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
                     "private session",
                 )
 
+    def test_cloud_opencode_uses_only_frozen_config_and_refuses_user_args(self) -> None:
+        """The scheduled cloud path has no user-controlled OpenCode argv."""
+        selection = self._selection("opencode", "deepseek", "deepseek-flash")
+        with mock.patch.dict(os.environ, {
+            "OPENCODE_CONFIG_CONTENT": "", "OPENCODE_CONFIG": "",
+        }, clear=False):
+            launch = TEAMCTL.build_routed_launch_args(
+                self.root, role="developer", kind="opencode", user_args=(),
+                selection=selection, cloud=True,
+            )
+        profile = TEAMCTL.opencode_profile("developer")
+        expected = json.dumps({
+            "default_agent": profile,
+            "model": "deepseek/deepseek-flash",
+            "agents": {profile: {"model": "deepseek/deepseek-flash"}},
+        }, ensure_ascii=False, separators=(",", ":"))
+        self.assertEqual(launch.agent_args, ("--auto", "--standalone"))
+        self.assertEqual(launch.opencode_config_content, expected)
+
+        # Empty strings still count as supplied agent arguments.  The error
+        # deliberately does not echo the caller input.
+        for supplied in [("",), ("--auto",), ("-mX",), ("--model=x",),
+                         ("--agent", "x"), ("--config=x",), ("--fork",), ("--standalone",),
+                         ("--session",), ("--continue",), ("--server",), ("--",)]:
+            with self.subTest(supplied=supplied):
+                with self.assertRaisesRegex(
+                    TEAMCTL.TeamctlError,
+                    r"^routed cloud launches do not accept user --agent-arg$",
+                ) as error:
+                    TEAMCTL.build_routed_launch_args(
+                        self.root, role="developer", kind="opencode",
+                        user_args=supplied, selection=selection, cloud=True,
+                    )
+
+    def test_cloud_opencode_rejects_environment_config_without_reading_it(self) -> None:
+        selection = self._selection("opencode", "deepseek", "deepseek-flash")
+        for name in ("OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG"):
+            with self.subTest(name=name), mock.patch.dict(
+                os.environ, {name: "sensitive-config-content"}, clear=False
+            ):
+                with self.assertRaisesRegex(
+                    TEAMCTL.TeamctlError,
+                    r"^cloud OpenCode config override refused$",
+                ) as error:
+                    TEAMCTL.build_routed_launch_args(
+                        self.root, role="developer", kind="opencode",
+                        user_args=(), selection=selection, cloud=True,
+                    )
+                self.assertNotIn("sensitive-config-content", str(error.exception))
+
+    def test_cloud_opencode_requires_exact_frozen_target_and_profile(self) -> None:
+        with self.assertRaisesRegex(TEAMCTL.TeamctlError, "cloud_route_unavailable"):
+            TEAMCTL.build_routed_launch_args(
+                self.root, role="developer", kind="opencode", user_args=(),
+                selection=self._selection("opencode", "deepseek", "other"),
+                cloud=True,
+            )
+        (self.root / ".opencode" / "agents" / "herdr-developer.md").unlink()
+        with self.assertRaisesRegex(TEAMCTL.TeamctlError, "profile"):
+            TEAMCTL.build_routed_launch_args(
+                self.root, role="developer", kind="opencode", user_args=(),
+                selection=self._selection("opencode", "deepseek", "deepseek-flash"),
+                cloud=True,
+            )
+
+    def test_providers_probe_opencode_session_cli_shape_and_decontamination(self) -> None:
+        """The OpenCode attestation path supplies only canonical root/native ID."""
+        native = "ses_0123456789ABCDEFGHIJKLMNOP"
+        parser = TEAMCTL.build_parser()
+        args = parser.parse_args([
+            "providers-probe", "--attest-opencode-session", native,
+            "--cwd", str(self.root),
+        ])
+        snapshot = types.SimpleNamespace(
+            entity_type="provider", name="deepseek", health="healthy",
+            reason_code="ledger_attested", models=("deepseek-flash",),
+            snapshot_digest="d" * 64,
+        )
+        fake_conn = mock.Mock()
+        fake_store = mock.Mock()
+        fake_store.ensure_project.return_value = "project-1"
+        fake_store._connect.return_value = fake_conn
+        with (
+            mock.patch.object(TEAMCTL, "StateStore", return_value=fake_store),
+            mock.patch.object(TEAMCTL._providers, "probe_attested_provider",
+                              return_value=snapshot) as probe,
+            mock.patch.object(TEAMCTL._providers, "record_capability_probe") as record,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(TEAMCTL.providers_probe(args), 0)
+        self.assertEqual(probe.call_args.args, ("opencode", "deepseek"))
+        self.assertIsNone(probe.call_args.kwargs["ledger_path"])
+        self.assertIsNone(probe.call_args.kwargs["sessions_root"])
+        self.assertEqual(probe.call_args.kwargs["native_session_id"], native)
+        self.assertEqual(probe.call_args.kwargs["project_root"], Path(self.root))
+        record.assert_called_once_with(fake_conn, "project-1", snapshot)
+        fake_conn.close.assert_called_once()
+
+        # Mixed probe modes fail before StateStore, helper, or database use.
+        combined = parser.parse_args([
+            "providers-probe", "--attest-opencode-session", native,
+            "--harness", "codex", "--cwd", str(self.root),
+        ])
+        with mock.patch.object(TEAMCTL, "StateStore") as store, \
+             mock.patch.object(TEAMCTL._providers, "probe_attested_provider") as helper:
+            with self.assertRaisesRegex(TEAMCTL.TeamctlError,
+                                        "cannot be combined with other probes"):
+                TEAMCTL.providers_probe(combined)
+        store.assert_not_called()
+        helper.assert_not_called()
+
+    def test_attestation_persistence_failure_is_redacted(self) -> None:
+        with mock.patch.object(TEAMCTL, "StateStore"), \
+                mock.patch.object(TEAMCTL._providers, "probe_attested_provider"), \
+                mock.patch.object(TEAMCTL._providers, "record_capability_probe",
+                                  side_effect=OSError("private-error")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(TEAMCTL.main(["providers-probe", "--attest-opencode-session",
+                                           "private-session", "--cwd", str(self.root)]), 1)
+        self.assertNotIn("private", err.getvalue())
+
+    def test_reserved_provider_cannot_be_manually_selected(self) -> None:
+        for mode in ([], ["--route", "--route-override-reason", "manual"]):
+            args = TEAMCTL.build_parser().parse_args([
+                "launch", "--role", "developer", "--name", "dev", "--kind", "opencode",
+                "--task", "task", "--opencode-model", "deepseek/deepseek-flash", *mode])
+            with self.assertRaisesRegex(TEAMCTL.TeamctlError, "cloud_task_required"):
+                TEAMCTL._launch_operation(args)
+
+    def test_attestation_modes_are_exclusive_and_redacted(self) -> None:
+        options = ("--attest-codex-rollout", "--attest-claude-rollout", "--attest-opencode-session")
+        for option in options[1:]:
+            base = ["providers-probe", option]
+            for extra in ([], *[["private", other, "private"] for other in options]):
+                with self.subTest(option=option, extra=extra), contextlib.redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit) as error:
+                        TEAMCTL.main(base + extra)
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertNotIn("private", err.getvalue())
+            for extra in (["--harness", "codex"], ["--omlx-url", "private"], ["--inference"],
+                          ["--inference-model", "private"]):
+                with self.subTest(option=option, extra=extra), mock.patch.object(TEAMCTL, "StateStore") as store, \
+                        contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(TEAMCTL.main(base + ["private"] + extra), 1)
+                    store.assert_not_called()
+                    self.assertNotIn("private", err.getvalue())
+
     def test_claude_with_opencode_model_is_refused_before_effects(self) -> None:
         # --opencode-model is opencode-only; the CLI surface must refuse the
         # claude combination before reserve/split/start/prompt.

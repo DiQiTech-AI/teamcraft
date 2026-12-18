@@ -95,19 +95,39 @@ class CloudReservationTests(unittest.TestCase):
             (self.clock.now() + timedelta(minutes=5)).isoformat())
         providers.record_capability_probe(self.conn, self.project.id, snapshot)
 
-    def approve(self, *, projected=None):
+    def approve(self, *, projected=None, selection=None, catalog=None,
+                idempotency_key="b3-grant", tags=(), required_capabilities=()):
         return scheduler.approve_cloud_escalation(
-            self.conn, self.project.id, self.task.id, selection=self.selection,
+            self.conn, self.project.id, self.task.id, selection=selection or self.selection,
             limits=self.limits, actor="ceo:ceo-b3", reason="bounded cloud work",
-            idempotency_key="b3-grant", lease=self.lease, ceo_session_id="ceo-b3",
+            idempotency_key=idempotency_key, lease=self.lease, ceo_session_id="ceo-b3",
             expected_version=self.task.version,
             projected=projected or escalation.TokenUsage(
                 input_tokens=50, output_tokens=50, total_tokens=100, cost_microunits=500),
-            catalog=self.catalog, tags=(), required_capabilities=(), clock=self.clock)
+            catalog=catalog or self.catalog, tags=tags,
+            required_capabilities=required_capabilities, clock=self.clock)
+
+    def opencode_route(self):
+        """Install only the durable facts an OpenCode cloud route can consume."""
+        selection = router.RouteSelection("opencode", "deepseek", "deepseek-flash")
+        catalog = (dispatch_routing.CatalogEntry(
+            "opencode", "deepseek", "deepseek-flash", "cloud", 3, 0),)
+        self._probe("harness", "opencode", models=(), capabilities={
+            "event_stream": "supported", "prompt_ack": "supported"})
+        observed = self.clock.now().isoformat()
+        valid = (self.clock.now() + timedelta(minutes=5)).isoformat()
+        providers.record_capability_probe(self.conn, self.project.id,
+            providers.CapabilitySnapshot(
+                "provider", "deepseek", None, "deepseek", ("deepseek-flash",),
+                {"model_catalog": "unknown", "session_ledger": "supported"},
+                {"inference_request": "supported", "event_stream": "unknown",
+                 "prompt_ack": "unknown"}, "healthy", "ledger_attested",
+                "harness_ledger/opencode/" + "d" * 64, observed, valid))
+        return selection, catalog
 
     def inputs(self):
         return dict(catalog=self.catalog,
-                    transports=(scheduler.CloudTransport("codex"),), clock=self.clock)
+                    transports=(scheduler.CloudTransport(self.selection.harness),), clock=self.clock)
 
     def test_plan_is_read_only_and_dispatch_freezes_four_evidence_records(self):
         command, _ = self.approve()
@@ -150,7 +170,7 @@ class CloudReservationTests(unittest.TestCase):
         with mock.patch.object(scheduler, "_durable_token_usage", return_value=over_used):
             over = scheduler.plan(self.conn, self.project.id, concurrency_limit=1,
                                   catalog=self.catalog,
-                                  transports=(scheduler.CloudTransport("codex"),), clock=self.clock)
+                                  transports=(scheduler.CloudTransport(self.selection.harness),), clock=self.clock)
         self.assertEqual(over.deferred[0].reason, "budget_exceeded")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
 
@@ -269,7 +289,14 @@ class CloudReservationTests(unittest.TestCase):
             actor="owner", reason="lower cap", clock=self.clock)
         self.assertEqual(self.dispatch().deferred[0].reason, "approval_limits_mismatch")
 
+    def test_opencode_two_connections_one_winner(self):
+        self.selection, self.catalog = self.opencode_route()
+        self._race_dispatch()
+
     def test_two_connections_one_winner(self):
+        self._race_dispatch()
+
+    def _race_dispatch(self):
         self.approve()
         self.charge()
         barrier = Barrier(2)
@@ -288,7 +315,14 @@ class CloudReservationTests(unittest.TestCase):
             self.assertCountEqual([len(f.result()) for f in futures], [1, 0])
         self.assertEqual(len(self.decisions()), 1)
 
+    def test_opencode_binding_and_audit_rollback(self):
+        self.selection, self.catalog = self.opencode_route()
+        self._abort_reservation()
+
     def test_abort_after_capability_binding_and_after_audit(self):
+        self._abort_reservation()
+
+    def _abort_reservation(self):
         self.approve()
         self.charge()
         original = events.append_event_idempotent
@@ -328,6 +362,115 @@ class CloudReservationTests(unittest.TestCase):
         with self.assertRaises(leader.StaleLeaderError):
             self.dispatch()
         self.assertFalse(self.decisions())
+
+    def test_opencode_transport_is_a_first_class_frozen_transport(self):
+        """The scheduler accepts the implemented OpenCode adapter only once.
+
+        This is deliberately a scheduler-level contract.  Launch construction
+        is checked separately by the CLI tests, while this protects the gate
+        from silently treating OpenCode as an unregistered transport.
+        """
+        transport = scheduler.CloudTransport("opencode")
+        self.assertEqual(transport.harness, "opencode")
+        self.assertEqual(transport.adapter, "teamctl.launch_reserved")
+        with self.assertRaises(ValidationError):
+            scheduler.CloudTransport("opencode", "other")
+        with self.assertRaises(ValidationError):
+            scheduler._validate_transports((transport, transport))
+        with self.assertRaises(ValidationError):
+            scheduler._validate_transports([transport])
+
+    def test_opencode_assurance_and_capability_gates(self):
+        self.selection, catalog = self.opencode_route()
+        self.catalog = (replace(catalog[0], assurance=1),)
+        for risk, tags, capabilities in (("normal", ("auth",), ()), ("high", (), ()),
+                                         ("normal", (), ("missing_feature",))):
+            task = domain.create_task(self.conn, self.project.id, "gated", risk=risk, clock=self.clock)
+            self.task = domain.apply_task_event(self.conn, task.id, "dependencies_satisfied",
+                                                expected_version=task.version, clock=self.clock)
+            with self.subTest(risk=risk, tags=tags, capabilities=capabilities), \
+                    self.assertRaisesRegex(ValidationError, "cloud_route_unavailable"):
+                self.approve(tags=tags, required_capabilities=capabilities)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM attempts").fetchone()[0], 0)
+
+    def test_opencode_reservation_uses_only_deepseek_flash_attestation(self):
+        selection, catalog = self.opencode_route()
+        self.approve(selection=selection, catalog=catalog,
+                     idempotency_key="opencode-grant")
+        self.charge()
+        dispatched = self.dispatch(
+            catalog=catalog, transports=(scheduler.CloudTransport("opencode"),))
+        self.assertEqual(dispatched.attempts[0].status, "created")
+        self.assertEqual(scheduler.get_reserved_cloud_selection(
+            self.conn, self.project.id, dispatched.attempts[0].id), selection)
+
+    def test_opencode_unknown_and_exceeded_budgets_create_no_attempts(self):
+        selection, catalog = self.opencode_route()
+        self.limits = replace(self.limits, max_input_tokens=149)
+        scheduler.configure_cloud_budget(self.conn, self.project.id, self.lease,
+                                         limits=self.limits, actor="owner",
+                                         reason="OpenCode 149", clock=self.clock)
+        self.approve(selection=selection, catalog=catalog,
+                     idempotency_key="opencode-budget")
+        transports = (scheduler.CloudTransport("opencode"),)
+        self.charge(100)
+        self.assertEqual(self.dispatch(catalog=catalog, transports=transports).deferred[0].reason,
+                         "budget_exceeded")
+        self.assertFalse(domain.occupying_attempt(self.conn, self.task.id))
+
+        # A fresh task has no durable usage, so a capped cloud launch remains
+        # conservatively denied instead of treating its usage as zero.
+        raw = domain.create_task(self.conn, self.project.id, "OpenCode cap",
+                                 ownership_json='["src/opencode/**"]', clock=self.clock)
+        task = domain.apply_task_event(self.conn, raw.id, "dependencies_satisfied",
+                                       expected_version=raw.version, clock=self.clock)
+        self.task = task
+        self.approve(selection=selection, catalog=catalog,
+                     idempotency_key="opencode-149")
+        unknown = self.dispatch(catalog=catalog, transports=transports, only_task_id=task.id)
+        self.assertEqual(unknown.deferred[0].reason, "budget_unknown_conservative_denied")
+        self.assertIsNone(domain.occupying_attempt(self.conn, task.id))
+
+    def test_opencode_reader_catalog_and_lease_refusals_have_no_reservation(self):
+        selection, catalog = self.opencode_route()
+        self.approve(selection=selection, catalog=catalog,
+                     idempotency_key="opencode-preflight")
+        self.charge()
+        transports = (scheduler.CloudTransport("opencode"),)
+        self.assertEqual(self.dispatch(catalog=catalog, transports=()).deferred[0].reason,
+                         "cloud_transport_unavailable")
+        self.assertEqual(self.dispatch(catalog=(), transports=transports).deferred[0].reason,
+                         "cloud_catalog_mismatch")
+        self.assertFalse(domain.occupying_attempt(self.conn, self.task.id))
+
+        # A newer malformed reader observation closes the durable proof.
+        bad = providers.CapabilitySnapshot(
+            "provider", "deepseek", None, "deepseek", ("deepseek-flash",),
+            {"model_catalog": "unknown", "session_ledger": "supported"},
+            {"inference_request": "unknown", "event_stream": "unknown", "prompt_ack": "unknown"},
+            "unknown", "ledger_unavailable", "harness_ledger/opencode/unavailable",
+            self.clock.now().isoformat(), self.clock.now().isoformat())
+        providers.record_capability_probe(self.conn, self.project.id, bad)
+        self.assertEqual(self.dispatch(catalog=catalog, transports=transports).deferred[0].reason,
+                         "cloud_route_unavailable")
+        self.assertFalse(domain.occupying_attempt(self.conn, self.task.id))
+        self.clock.value += timedelta(seconds=301)
+        with self.assertRaises(leader.StaleLeaderError):
+            self.dispatch(catalog=catalog, transports=transports)
+
+    def test_opencode_cap_drift_invalidates_an_unconsumed_approval(self):
+        selection, catalog = self.opencode_route()
+        self.approve(selection=selection, catalog=catalog,
+                     idempotency_key="opencode-drift")
+        self.charge()
+        scheduler.configure_cloud_budget(
+            self.conn, self.project.id, self.lease,
+            limits=replace(self.limits, max_input_tokens=149), actor="owner",
+            reason="OpenCode cap drift", clock=self.clock)
+        result = self.dispatch(
+            catalog=catalog, transports=(scheduler.CloudTransport("opencode"),))
+        self.assertEqual(result.deferred[0].reason, "approval_limits_mismatch")
+        self.assertIsNone(domain.occupying_attempt(self.conn, self.task.id))
 
     def test_only_task_id_preserves_project_ownership(self):
         self.approve()
