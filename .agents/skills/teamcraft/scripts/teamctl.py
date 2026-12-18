@@ -2714,7 +2714,8 @@ def _launch_operation(args: argparse.Namespace) -> int:
         raise TeamctlError(
             "--route-catalog/--route-actor/--route-override-reason require --route"
         )
-    if args.kind == "opencode" and (getattr(args, "opencode_model", None) or "").startswith("deepseek/"):
+    if (getattr(args, "kind", None) == "opencode"
+            and (getattr(args, "opencode_model", None) or "").startswith("deepseek/")):
         raise TeamctlError("cloud_task_required: approve a Task and pass --scheduled-task-id")
     if routed:
         # Kind, explicit-model override and reason shape are checked before
