@@ -16,7 +16,7 @@
    bash scripts/install.sh --target /path/to/project
    ```
 
-   按需编辑目标项目的 `opencode.json` 与 `.opencode/agents/herdr-*.md` 的 provider/model，并用 `opencode --standalone` 校验。详见 README 的「安装到项目」。
+   按需编辑目标项目的 `opencode.json` 与 `.opencode/agents/herdr-*.md` 的 provider/model，并用 `opencode` 校验。详见 README 的「安装到项目」。
 
 3. **启动 CEO**（正常流程中唯一需要你手动启动的成员）。在目标项目的 Herdr 窗格中：
 

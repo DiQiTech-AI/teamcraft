@@ -63,8 +63,7 @@ M1-02 离线回归在 Python 3.13.14 上通过：Skill 40/40，仓库测试 28/2
 # 创建 CEO；具体交付目标替换为实际任务
 python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
   --role ceo --kind opencode --name ceo \
-  --task "分析项目任务，拆分职责并按需创建研发、设计和测试成员。" \
-  --agent-arg=--standalone
+  --task "分析项目任务，拆分职责并按需创建研发、设计和测试成员。"
 
 # 查看团队与成员实时状态
 python3 .agents/skills/teamcraft/scripts/teamctl.py status

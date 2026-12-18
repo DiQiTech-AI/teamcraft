@@ -401,6 +401,35 @@ class InstallScriptTests(unittest.TestCase):
             self.assertEqual(protocol.returncode, 0, protocol.stderr)
             self.assertIn('"protocol_version": "1.1.0"', protocol.stdout)
 
+    def test_installed_cli_prefers_bundle_over_incompatible_site_package(self) -> None:
+        """The CLI and its bundled Core must resolve from the same release."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "project"
+            self.run_installer(target)
+
+            incompatible = Path(temporary) / "site-packages" / "teamcraft"
+            incompatible.mkdir(parents=True)
+            incompatible.joinpath("__init__.py").write_text(
+                "raise RuntimeError('incompatible external teamcraft imported')\n"
+            )
+            installed_cli = (target / ".agents" / "skills" / "teamcraft"
+                             / "scripts" / "teamctl.py")
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(Path(temporary) / "fake-home"),
+                "PYTHONPATH": str(incompatible.parent),
+            }
+            result = subprocess.run(
+                [sys.executable, str(installed_cli), "--help"],
+                cwd=str(target), env=env, text=True, capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0,
+                             f"stdout:\n{result.stdout}\n"
+                             f"stderr:\n{result.stderr}")
+            self.assertIn("usage", result.stdout.lower())
+
     def test_dry_run_does_not_create_target(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary) / "project"

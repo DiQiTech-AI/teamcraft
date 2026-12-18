@@ -51,7 +51,7 @@ class OpenCodeTerminalCollectionTests(unittest.TestCase):
                     "kind": "opencode", "task": "read usage", "ownership": [],
                     "read_only": True, "cwd": self.project.repo_path,
                     "from_pane_id": "from", "pane_id": "pane", "terminal_id": "term",
-                    "agent_session": None, "agent_args": ["--standalone"], "phase": phase,
+                    "agent_session": None, "agent_args": ["--auto"], "phase": phase,
                     "live_state": None, "task_id": self.attempt.task_id,
                     "attempt_id": self.attempt.id, "session_id": None}}}
 
@@ -301,6 +301,26 @@ class OpenCodeTerminalCollectionTests(unittest.TestCase):
         with self._reader() as reader:
             self.assertEqual(json.loads(self._collect().payload_json)["status"], "unavailable")
         reader.assert_not_called()
+
+    def test_legacy_standalone_arguments_still_validate_identity(self):
+        """Historical records launched with --standalone must still collect.
+
+        Current launches record --auto (OpenCode 1.18.29 dropped
+        --standalone), but the reader keeps accepting the legacy form so
+        pre-existing terminal records do not lose their usage.
+        """
+        self._managed_terminal()
+        attempt = domain.get_attempt(self.conn, self.attempt.id)
+        with storage.transaction(self.conn):
+            self.conn.execute("UPDATE members SET agent_args_json=?",
+                              (json.dumps(["--standalone"]),))
+        identity = harness_usage._identity(
+            self.conn, self.project.id, attempt, clock=self.clock)
+        self.assertIsNone(identity.reason)
+        self.assertEqual(identity.native, self.native)
+        with self._reader():
+            final = self._collect()
+        self.assertEqual(json.loads(final.payload_json)["status"], "exact")
 
     def test_identity_change_after_read_discards_usage(self):
         self._managed_terminal()

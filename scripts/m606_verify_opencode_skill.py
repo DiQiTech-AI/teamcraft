@@ -21,12 +21,13 @@ output lacks the pinned version or SHA-256 is reported as **fail** — never as 
 pass.  A pass requires *both* tokens, and the probe prompt deliberately contains
 neither value, so they can only be produced by reading the Skill/reference files.
 
-The live command includes ``--standalone`` (a private server, not the shared
-background service), ``--archived`` (keeps the run out of session lists), and
-``--auto`` (so a permission question cannot block the one-shot probe).  ``--auto``
-is why live mode is explicit: the hard timeout bounds the run, and the prompt
-forbids writes or publication, but the operator still chooses to allow the model
-to act for that single bounded call.
+The live command includes ``--archived`` (keeps the run out of session lists on
+versions that support it), and ``--auto`` (so a permission question cannot
+block the one-shot probe).  Current ``opencode run`` no longer supports
+``--standalone``, so it is not passed.  ``--auto`` is why live mode is
+explicit: the hard timeout bounds the run, and the prompt forbids writes or
+publication, but the operator still chooses to allow the model to act for that
+single bounded call.
 
 Protocol source of truth
 ------------------------
@@ -142,14 +143,17 @@ class ProtocolProbeError(RuntimeError):
 
 
 def build_command(model: str, agent: str, prompt: str = PROBE_PROMPT) -> list[str]:
-    """Return the exact bounded, non-interactive opencode invocation."""
+    """Return the exact bounded, non-interactive opencode invocation.
+
+    Current OpenCode no longer supports ``--standalone``, so it is not passed.
+    ``--archived`` is retained for compatibility with versions that support it.
+    """
     return [
         "opencode", "run",
         "--model", model,
         "--agent", agent,
         "--format", "json",
         "--archived",
-        "--standalone",
         "--auto",
         prompt,
     ]

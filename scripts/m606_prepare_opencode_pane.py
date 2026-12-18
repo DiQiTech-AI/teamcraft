@@ -394,6 +394,11 @@ def launch_command(role: str, pane: str, cwd: Path, sandbox: Path, base_env,
     inherited so the opencode binary resolves; HERDR_ENV/SOCKET_PATH are preserved
     from the invoking pane via ``${VAR:?}`` (fail outside a pane); HERDR_PANE_ID is
     **bound to the designated pane**; HOME/XDG are isolated to the run sandbox.
+
+    The tail is ``opencode [--session <id>] <cwd>``: the current opencode TUI
+    accepts the project directory as a positional argument and ``-s/--session``
+    for a known session id.  There is **no** ``--standalone`` flag in the current
+    opencode CLI, so none is emitted.
     """
     _sessreg.build_probe_env(base_env, sandbox)  # reuse tested env classification
     parts = ["env", "-i", 'PATH="$PATH"',
@@ -405,7 +410,7 @@ def launch_command(role: str, pane: str, cwd: Path, sandbox: Path, base_env,
              f"XDG_DATA_HOME={shlex.quote(str(sandbox / 'xdg-data'))}",
              f"XDG_STATE_HOME={shlex.quote(str(sandbox / 'xdg-state'))}",
              f"XDG_CACHE_HOME={shlex.quote(str(sandbox / 'xdg-cache'))}",
-             "opencode", "--standalone"]
+             "opencode"]
     if session_id:
         parts += ["--session", shlex.quote(session_id)]
     parts.append(shlex.quote(str(cwd)))
@@ -574,7 +579,9 @@ def _default_proof_runner(sandbox: Path, cwd: Path):
     env["HERDR_PANE_ID"] = "m606-probe:p1"                   # synthetic
 
     def runner_fn(op, *argv, timeout: float = 30):
-        r = subprocess.run(["opencode", "--standalone", "api", op, *argv], cwd=str(cwd),
+        # No --standalone: the current opencode CLI has no such flag; the
+        # ``api`` subcommand needs no private-server switch.
+        r = subprocess.run(["opencode", "api", op, *argv], cwd=str(cwd),
                            env=env, capture_output=True, text=True, timeout=timeout,
                            stdin=subprocess.DEVNULL, check=False)
         obj = None

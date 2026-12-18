@@ -46,6 +46,7 @@
 
 - **最小 launch 参数的手动云任务检查（`7a9bc44`）**：`teamctl._launch_operation` 对 `kind` 使用守卫读取，避免最小参数或缺少 `kind` 时出现 `AttributeError`，原有 `cloud_task_required` 拒绝语义保持。
 - **Usage API 与严格账本投影对齐（`dd5c937`）**：同 Attempt 的权威 ledger 不被 advisory `worker_report` 叠加；任务/项目 API、分组与 savings 同源。
+- **2026-12-18** 当前 OpenCode（1.18.29）不再支持 `--standalone`：`teamctl` 不再注入该 flag，OpenCode 启动 argv 仅追加 `--auto`；m606 脚本、测试与面向当前的文档（README 双语、PROGRESS、最佳实践）已同步更新。
 
 ### Docs
 

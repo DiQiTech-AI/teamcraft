@@ -39,22 +39,22 @@ import uuid
 def _bootstrap_core() -> None:
     """Make the ``teamcraft`` Core importable without network or repo paths.
 
-    Import resolution order: (1) an installed ``teamcraft`` package
-    (``pip install .`` or the installer's site-packages step); (2) the
-    offline bundled copy shipped next to this script by ``install.sh`` at
-    ``core/teamcraft/``.  No implicit PYTHONPATH to a source checkout and no
-    runtime downloads.
+    Prefer the offline copy shipped next to this script by ``install.sh`` at
+    ``core/teamcraft/`` so the CLI and Core always come from the same release.
+    Fall back to an installed ``teamcraft`` package only when the bundle is
+    absent.  No implicit PYTHONPATH to a source checkout and no runtime
+    downloads.
     """
 
+    core_dir = Path(__file__).resolve().parent / "core"
+    if (core_dir / "teamcraft" / "__init__.py").is_file():
+        sys.path.insert(0, str(core_dir))
+        return
     try:
         import teamcraft  # noqa: F401
         return
     except ImportError:
         pass
-    core_dir = Path(__file__).resolve().parent / "core"
-    if (core_dir / "teamcraft" / "__init__.py").is_file():
-        sys.path.insert(0, str(core_dir))
-        return
     raise ImportError(
         "the TeamCraft core package is not importable; install it with"
         " scripts/install.sh (bundled offline copy) or `pip install teamcraft`"
@@ -2164,7 +2164,7 @@ def build_routed_launch_args(
         if (selection.provider, model) != ("deepseek", "deepseek-flash"):
             raise TeamctlError("cloud_route_unavailable")
         content = opencode_config_content(root, role, "deepseek/deepseek-flash", cloud=True)
-        return HarnessLaunchArgs(kind, ("--auto", "--standalone"), content)
+        return HarnessLaunchArgs(kind, ("--auto",), content)
     if kind == "opencode":
         args = launch_agent_args(role, kind, user_args)
         conflicting = next(
@@ -2177,8 +2177,9 @@ def build_routed_launch_args(
                 "a routed OpenCode launch requires a new private session;"
                 f" conflicting user --agent-arg {conflicting!r} was refused"
             )
-        if "--standalone" not in args:
-            args.append("--standalone")
+        # No --standalone is injected: current OpenCode (1.18.29) does not
+        # support it.  launch_agent_args already supplied the --auto default
+        # and any user --agent-arg passes through verbatim.
         return HarnessLaunchArgs(
             kind=kind,
             agent_args=tuple(args),
@@ -2747,8 +2748,8 @@ def _launch_operation(args: argparse.Namespace) -> int:
         conflicting_args = {"--server", "--model", "-m", "--continue", "-c", "--session", "-s"}
         if any(arg.split("=", 1)[0] in conflicting_args for arg in agent_args):
             raise TeamctlError("--opencode-model requires a new private OpenCode session")
-        if "--standalone" not in agent_args:
-            agent_args = [*agent_args, "--standalone"]
+        # No --standalone is appended: current OpenCode (1.18.29) does not
+        # support it; launch_agent_args already supplied the --auto default.
     _worker_core(args.role, args.kind)
     preflight_kind(args.kind)
     ensure_live_name_available(args.name)
@@ -6797,7 +6798,7 @@ def build_parser() -> argparse.ArgumentParser:
     launch_parser.add_argument("--agent-arg", action="append", default=[])
     launch_parser.add_argument(
         "--opencode-model", metavar="PROVIDER/MODEL",
-        help="set a pane-local OpenCode model using a private server",
+        help="set a pane-local OpenCode model",
     )
     launch_parser.add_argument(
         "--route", action="store_true",

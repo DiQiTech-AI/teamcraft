@@ -832,7 +832,7 @@ class WorkerNativeCliTests(WorkerLaunchMixin, unittest.TestCase):
         native = "ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         modes = (
             (),
-            ("--agent-arg=--standalone",),
+            ("--agent-arg=--pure",),
             ("--opencode-model", "qwen4/Qwen4-35B-A3B"),
             ("--route",),
         )
@@ -853,11 +853,15 @@ class WorkerNativeCliTests(WorkerLaunchMixin, unittest.TestCase):
                 ).fetchone()[0])
                 self.assertEqual(persisted_args, self.fake.argv)
                 self.assertEqual(self.fake.argv.count("--auto"), 1)
+                # No mode injects --standalone automatically (current OpenCode
+                # 1.18.29 does not support it); only an explicit --agent-arg
+                # passthrough could carry it, and none of these modes do.
+                self.assertNotIn("--standalone", self.fake.argv)
+                if "--agent-arg=--pure" in extra:
+                    self.assertEqual(self.fake.argv.count("--pure"), 1)
                 if "--route" in extra:
                     self.assertEqual(self.conn.execute(
                         "SELECT count(*) FROM events WHERE kind='route.decided'").fetchone(), (1,))
-                if extra:
-                    self.assertEqual(self.fake.argv.count("--standalone"), 1)
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(TEAMCTL.main([
                         "resume", "dev", "--prompt-action", "inspect", "--cwd", self.root,
@@ -1812,14 +1816,16 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
             config["agents"][profile]["model"], "deepseek/deepseek-flash"
         )
         # The routed model rides only in the pane-local config, never as a
-        # CLI model flag; --auto/--standalone each appear exactly once.
+        # CLI model flag; --auto appears exactly once and --standalone is
+        # never injected automatically (current OpenCode 1.18.29 dropped it).
         self.assertNotIn("--model", launch.agent_args)
         self.assertNotIn("-m", launch.agent_args)
-        self.assertEqual(launch.agent_args.count("--auto"), 1)
-        self.assertEqual(launch.agent_args.count("--standalone"), 1)
+        self.assertEqual(launch.agent_args, ("--auto",))
+        self.assertNotIn("--standalone", launch.agent_args)
         captured = self._capture_start_agent_argv(launch)
+        self.assertEqual(captured, ["--auto"])
         self.assertEqual(captured.count("--auto"), 1)
-        self.assertEqual(captured.count("--standalone"), 1)
+        self.assertNotIn("--standalone", captured)
         self.assertNotIn("--model", captured)
         self.assertNotIn("-m", captured)
 
@@ -1924,7 +1930,7 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
                 "opencode", selection=selection, user_args=("--foo",)
             )
         self.assertEqual(
-            launch.agent_args, ("--foo", "--auto", "--standalone")
+            launch.agent_args, ("--foo", "--auto")
         )
         with mock.patch.dict(
             os.environ, {"OPENCODE_CONFIG_CONTENT": ""}, clear=False
@@ -1933,9 +1939,9 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
                 "opencode", selection=selection,
                 user_args=("--auto", "--standalone"),
             )
-        # Never duplicated: an explicit --auto/--standalone is kept as given.
-        self.assertEqual(launch.agent_args.count("--auto"), 1)
-        self.assertEqual(launch.agent_args.count("--standalone"), 1)
+        # Never duplicated or stripped: an explicit --auto is deduped and a
+        # user-supplied legacy --standalone passes through verbatim.
+        self.assertEqual(launch.agent_args, ("--auto", "--standalone"))
         for conflicting in [
             ("--server", "x"), ("-c", "x"), ("--continue",),
             ("--session", "s"), ("-s", "x"), ("--model=y",),
@@ -1965,7 +1971,7 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
             "model": "deepseek/deepseek-flash",
             "agents": {profile: {"model": "deepseek/deepseek-flash"}},
         }, ensure_ascii=False, separators=(",", ":"))
-        self.assertEqual(launch.agent_args, ("--auto", "--standalone"))
+        self.assertEqual(launch.agent_args, ("--auto",))
         self.assertEqual(launch.opencode_config_content, expected)
 
         # Empty strings still count as supplied agent arguments.  The error

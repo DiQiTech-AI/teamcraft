@@ -1543,8 +1543,10 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
             native_args = json.loads(agent_args)
         except (TypeError, json.JSONDecodeError):
             return ambiguous
+        # Current launches record --auto; --standalone is accepted only as a
+        # legacy form in historical records (OpenCode 1.18.29 dropped it).
         if (not isinstance(native_args, list) or not all(isinstance(x, str) for x in native_args)
-                or any(x not in ("--standalone", "--auto") for x in native_args)):
+                or any(x not in ("--auto", "--standalone") for x in native_args)):
             return ambiguous
     return _Identity(kind, native, role if role in ("ceo", "verifier") else "worker",
                      locality, session=session, terminal=terminal, pane=pane,

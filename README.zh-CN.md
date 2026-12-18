@@ -120,7 +120,7 @@ bash scripts/install.sh --target /path/to/project --force
 3. 从目标项目根目录确认 OpenCode 能加载配置：
 
 ```bash
-opencode --standalone
+opencode
 ```
 
 退出试运行后，在 Herdr 中进入目标项目根目录。可用以下命令确认当前环境和本机 Herdr 语义：
@@ -132,7 +132,7 @@ herdr --skill
 
 ### OpenCode V2 模型选择和帮助命令
 
-用 TeamCraft 的 `--opencode-model PROVIDER/MODEL` 为新建的 OpenCode V2 成员指定模型。TeamCraft 会启动独立 OpenCode 服务，在提交任务前加载该窗格的角色和模型配置。
+用 TeamCraft 的 `--opencode-model PROVIDER/MODEL` 为新建的 OpenCode V2 成员指定模型。TeamCraft 会在提交任务前应用该窗格的本地模型/角色配置，无需额外启动参数：当前 OpenCode 已不再支持 `--standalone`。
 
 ```bash
 python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
@@ -150,15 +150,14 @@ XDG_DATA_HOME="$probe_dir" opencode --help
 
 ## 快速开始：建立一个 OpenCode 团队
 
-下面的例子让 CEO 负责实现一个纯 HTML 待办页面。`--agent-arg=--standalone` 会原样传给 OpenCode：
+下面的例子让 CEO 负责实现一个纯 HTML 待办页面。无需额外参数：当前 OpenCode 已不再支持 `--standalone`，`teamctl` 会自动以 `--auto` 启动 OpenCode：
 
 ```bash
 python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
   --role ceo \
   --kind opencode \
   --name ceo \
-  --task "交付一个纯 HTML 待办页面。按需创建研发和只读测试成员，为每项任务写明验收标准，复核结果后汇报。" \
-  --agent-arg=--standalone
+  --task "交付一个纯 HTML 待办页面。按需创建研发和只读测试成员，为每项任务写明验收标准，复核结果后汇报。"
 ```
 
 `teamctl` 会在当前 Herdr tab 中创建 sibling pane、加载 `herdr-ceo` OpenCode 角色并提交任务。CEO 随后可以通过同一个 `teamcraft` Skill 创建所需 worker。
@@ -171,8 +170,7 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
   --kind opencode \
   --name web_dev \
   --ownership 'examples/todo/**' \
-  --task "实现无外部依赖的待办页面；验收：可新增、完成和删除事项。" \
-  --agent-arg=--standalone
+  --task "实现无外部依赖的待办页面；验收：可新增、完成和删除事项。"
 ```
 
 再创建一名不修改文件的验收成员：
@@ -183,8 +181,7 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
   --kind opencode \
   --name acceptance \
   --read-only \
-  --task "按需求验收待办页面并报告证据，不修改项目文件。" \
-  --agent-arg=--standalone
+  --task "按需求验收待办页面并报告证据，不修改项目文件。"
 ```
 
 ## Ownership 与只读任务

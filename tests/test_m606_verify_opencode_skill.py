@@ -96,8 +96,11 @@ class CommandAndDryRunTests(unittest.TestCase):
                          "deepseek/deepseek-flash")
         self.assertEqual(command[command.index("--agent") + 1],
                          "teamcraft-ceo")
-        for flag in ("--format", "--archived", "--standalone", "--auto"):
+        for flag in ("--format", "--archived", "--auto"):
             self.assertIn(flag, command)
+        self.assertEqual(command[command.index("--format") + 1], "json")
+        # Current opencode `run` no longer supports --standalone.
+        self.assertNotIn("--standalone", command)
         self.assertEqual(command[-1], probe.PROBE_PROMPT)
         # The prompt must not contain the answer; otherwise a pass proves nothing.
         self.assertNotIn(probe.PINNED_PROTOCOL_VERSION, probe.PROBE_PROMPT)

@@ -12,7 +12,8 @@ WHAT THIS PINS
     * ``herdr-agent-state.js`` (server plugin, integration ``opencode``)
       reports ``agent_session_id`` taken **verbatim** from the OpenCode event's
       ``properties.sessionID``.  It does **not** own the lifecycle of a bare
-      interactive launch (``opencode --standalone <dir>``): its
+      interactive launch (``opencode <dir>`` — the current TUI takes the
+      project directory positionally): its
       ``ownsLocalLifecycle()`` requires ``run`` or ``--mini``.
     * ``herdr-tui-session.js`` (TUI plugin, integration ``opencode-tui``)
       reports the *selected* session via ``pane.report_agent_session`` with
@@ -82,6 +83,8 @@ FORBIDDEN_LAUNCH_TOKENS = (
     "--prompt", "opencode run", "opencode mini", "send-keys", "agent prompt",
     "session.prompt", "session.command", "herdr pane new", "worktree add",
     "--consent-dispatch",
+    # Not a flag of the current opencode CLI at all (1.18.x): never emit it.
+    "--standalone",
 )
 
 
@@ -163,9 +166,12 @@ class PaneLaunchContractTests(unittest.TestCase):
         self.assertNotIn("--session", cmd)
         self.assertIsNone(re.search(r"ses_[A-Za-z0-9]+", cmd), cmd)
 
-    def test_launch_is_interactive_standalone_not_a_run(self) -> None:
+    def test_launch_is_interactive_tui_not_a_run(self) -> None:
         cmd = self._prep(session_id=PREREGISTERED)["launch_command"]
-        self.assertIn("opencode --standalone", cmd)
+        # Current opencode TUI: positional project dir + optional --session.
+        # --standalone does not exist in the CLI and must not be emitted.
+        self.assertIn("opencode", cmd)
+        self.assertNotIn("--standalone", cmd)
         self.assertNotIn("opencode run", cmd)
         self.assertNotIn("opencode mini", cmd)
         for token in FORBIDDEN_LAUNCH_TOKENS:
@@ -202,10 +208,10 @@ class PaneLaunchContractTests(unittest.TestCase):
         self.assertTrue(tui_selection_bridge_ready(Path(rep["sandbox"]) / "xdg-config"))
 
     def test_bare_tui_launch_is_outside_the_server_bridge_lifecycle(self) -> None:
-        # The bare TUI is still not owned by the *server* plugin, so the TUI
-        # selection bridge is the one that must carry the preregistered id.
-        self.assertFalse(server_bridge_owns_local_lifecycle(
-            ["--standalone", str(self.worktree)]))
+        # The bare TUI (positional project dir only) is still not owned by the
+        # *server* plugin, so the TUI selection bridge is the one that must
+        # carry the preregistered id.
+        self.assertFalse(server_bridge_owns_local_lifecycle([str(self.worktree)]))
         self.assertTrue(server_bridge_owns_local_lifecycle(["run", "hello"]))
         self.assertTrue(server_bridge_owns_local_lifecycle(["--mini"]))
 
@@ -367,7 +373,7 @@ class LiveBridgeWireTests(unittest.TestCase):
 
     def test_server_bridge_declines_bare_tui_but_reports_run_events(self) -> None:
         bare = self._probe(mode="server", server=self.host["server"],
-                           argv=("--standalone", str(self.tmp / "project")))
+                           argv=(str(self.tmp / "project"),))
         self.assertEqual(bare["hooks"], [])
         self.assertEqual(bare["frames"], [])
 
@@ -401,7 +407,7 @@ class LiveBridgeWireTests(unittest.TestCase):
                "XDG_DATA_HOME": str(Path(rep["sandbox"]) / "xdg-data"),
                "XDG_STATE_HOME": str(Path(rep["sandbox"]) / "xdg-state"),
                "XDG_CACHE_HOME": str(Path(rep["sandbox"]) / "xdg-cache")}
-        listed = subprocess.run([self.host["opencode"], "plugin", "list", "--standalone"],
+        listed = subprocess.run([self.host["opencode"], "plugin", "list"],
                                 cwd=str(work), env=env, capture_output=True, text=True,
                                 timeout=40, stdin=subprocess.DEVNULL, check=False)
         self.assertEqual(listed.returncode, 0, listed.stderr[-2000:])

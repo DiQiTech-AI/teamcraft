@@ -322,7 +322,8 @@ class LiveRegistrationTest(unittest.TestCase):
             proj = tmp / "proj"; proj.mkdir()
 
             def runner(op, *argv, timeout=30):
-                r = subprocess.run(["opencode", "--standalone", "api", op, *argv],
+                # No --standalone: the current opencode CLI has no such flag.
+                r = subprocess.run(["opencode", "api", op, *argv],
                                  cwd=str(proj), env=env, capture_output=True,
                                  text=True, timeout=timeout, stdin=subprocess.DEVNULL)
                 obj = None

@@ -400,7 +400,10 @@ class PrepareHappyPath(unittest.TestCase):
         self.assertNotIn("w9:p9Z", cmd)                                  # stale base pane NOT baked
         self.assertNotIn(BASE_ENV["HERDR_SOCKET_PATH"], cmd)             # live socket preserved, not baked
         self.assertNotIn("-u ", cmd)                                     # env -i clears, no -u needed
-        self.assertIn("--standalone", cmd)
+        # Current opencode TUI takes a positional project dir + -s/--session;
+        # --standalone does not exist in the CLI and must not be emitted.
+        self.assertIn("opencode", cmd)
+        self.assertNotIn("--standalone", cmd)
         self.assertIn("--session ses_worker0000000000000000000001", cmd)
         self.assertEqual(rep["retained_herder_vars"], ["HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID"])
 
@@ -421,7 +424,8 @@ class PrepareHappyPath(unittest.TestCase):
         rep = self._prep()
         combined = rep["launch_command"] + "\n" + rep["runner_validate"] + "\n" + rep["dispatch_example"] + "\n" + rep["observe_command"]
         for forbidden in ("send-keys", "agent prompt", "session.prompt", "session.command",
-                         "herdr pane new", "worktree add", "--worktree", "opencode run"):
+                          "herdr pane new", "worktree add", "--worktree", "opencode run",
+                          "--standalone"):
             self.assertNotIn(forbidden, combined)
         for val in rep.values():
             if isinstance(val, str):

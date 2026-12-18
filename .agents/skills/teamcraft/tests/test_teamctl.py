@@ -1250,8 +1250,8 @@ class TeamctlTests(unittest.TestCase):
             ["--search"],
         )
         self.assertEqual(
-            teamctl.codex_ceo_agent_args("ceo", "opencode", ["--standalone"]),
-            ["--standalone"],
+            teamctl.codex_ceo_agent_args("ceo", "opencode", ["--pure"]),
+            ["--pure"],
         )
 
     def test_opencode_launch_defaults_to_auto_permissions(self):
@@ -1260,8 +1260,8 @@ class TeamctlTests(unittest.TestCase):
             ["--auto"],
         )
         self.assertEqual(
-            teamctl.launch_agent_args("ceo", "opencode", ["--standalone"]),
-            ["--standalone", "--auto"],
+            teamctl.launch_agent_args("ceo", "opencode", ["--pure"]),
+            ["--pure", "--auto"],
         )
         self.assertEqual(
             teamctl.launch_agent_args("tester", "opencode", ["--auto"]),

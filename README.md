@@ -120,7 +120,7 @@ After installation:
 3. From the target project root, confirm that OpenCode can load the configuration:
 
 ```bash
-opencode --standalone
+opencode
 ```
 
 Exit the trial run, open the target project root in Herdr, and check the current environment and local Herdr semantics:
@@ -132,7 +132,7 @@ herdr --skill
 
 ### OpenCode V2 model and help
 
-Use TeamCraft's `--opencode-model PROVIDER/MODEL` to select a model for a new OpenCode V2 member. It starts a private OpenCode server so that the pane-local role and model settings are loaded before TeamCraft submits the task.
+Use TeamCraft's `--opencode-model PROVIDER/MODEL` to select a model for a new OpenCode V2 member. TeamCraft applies a pane-local model/role configuration before the task is submitted. No extra launch flag is needed: current OpenCode no longer supports `--standalone`.
 
 ```bash
 python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
@@ -150,15 +150,14 @@ XDG_DATA_HOME="$probe_dir" opencode --help
 
 ## Quick start: create an OpenCode team
 
-This example asks the CEO to deliver a plain HTML to-do page. `--agent-arg=--standalone` is passed through to OpenCode unchanged:
+This example asks the CEO to deliver a plain HTML to-do page. No extra flag is needed: current OpenCode no longer supports `--standalone`, and `teamctl` launches OpenCode with `--auto` itself:
 
 ```bash
 python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
   --role ceo \
   --kind opencode \
   --name ceo \
-  --task "Deliver a plain HTML to-do page. Create developer and read-only tester members as needed, define acceptance criteria for every assignment, and report after reviewing their results." \
-  --agent-arg=--standalone
+  --task "Deliver a plain HTML to-do page. Create developer and read-only tester members as needed, define acceptance criteria for every assignment, and report after reviewing their results."
 ```
 
 `teamctl` creates a sibling pane in the current Herdr tab, loads the `herdr-ceo` OpenCode profile, and submits the task. The CEO can then use the same `teamcraft` skill to create the workers it needs.
@@ -171,8 +170,7 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
   --kind opencode \
   --name web_dev \
   --ownership 'examples/todo/**' \
-  --task "Implement a dependency-free to-do page. Acceptance: users can add, complete, and delete items." \
-  --agent-arg=--standalone
+  --task "Implement a dependency-free to-do page. Acceptance: users can add, complete, and delete items."
 ```
 
 Then create a tester instructed not to modify files:
@@ -183,8 +181,7 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
   --kind opencode \
   --name acceptance \
   --read-only \
-  --task "Verify the to-do page against the requirements and report evidence without changing project files." \
-  --agent-arg=--standalone
+  --task "Verify the to-do page against the requirements and report evidence without changing project files."
 ```
 
 ## Ownership and read-only tasks
