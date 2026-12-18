@@ -311,33 +311,41 @@ function usageSavingsPanel(s) {
   if (!s) return card("节省面板（估算）", el("p", "用量数据不可用", "empty"));
   const cost = s.avoided_cloud_cost_microunits;
   const coverage = s.coverage || {};
-  const covText = coverage.status === "complete"
-    ? "complete · " + coverage.records + " 条本地记录 token 齐全"
-    : coverage.status === "partial"
-      ? "partial · 缺 token " + coverage.missing_token_records + " 条 · 无估价 " + coverage.unpriced_records + " 条"
-      : "unavailable — 无本地记录（非 0）";
-  const costLine = el("div", null, "row");
+  const rows = [];
+  if (s.local_tokens && s.local_tokens.known_count > 0) {
+    rows.push(["本地 tokens（exact）", usageTokenSideText(s.local_tokens)]);
+  }
+  if (s.estimated_saved_tokens != null) {
+    rows.push(["本地模型节省 tokens（估算）", usageSavedTokensText(s)]);
+  }
+  if (s.cloud_tokens && s.cloud_tokens.known_count > 0) {
+    rows.push(["云 tokens", usageTokenSideText(s.cloud_tokens)]);
+  }
+  if (s.locality_unknown_records > 0) {
+    rows.push(["本地性未知记录", s.locality_unknown_records + " 条（可见，绝不假定）"]);
+  }
+  if (coverage.status === "complete" || coverage.status === "partial") {
+    const covText = coverage.status === "complete"
+      ? "complete · " + coverage.records + " 条本地记录 token 齐全"
+      : "partial · 缺 token " + coverage.missing_token_records + " 条 · 无估价 " + coverage.unpriced_records + " 条";
+    rows.push(["覆盖度", covText]);
+  }
+  const body = el("div", null, "block");
+  if (rows.length) body.append(fields(rows));
   if (cost != null) {
+    const costLine = el("div", null, "row");
     costLine.append(
       el("strong", String(cost) + " microunits"),
       el("span", "estimated · 由注册价格快照推导，永非精确值", "tag warn"),
       el("span", "price_version: " + (s.price_version || (s.price_versions || []).join(", ") || "—"), "tag muted"),
       el("span", "币种 " + (s.currency || "—"), "tag muted"));
-  } else {
-    costLine.append(el("span", "unavailable — " + ((s.reasons || []).join("；") || "无注册价格"), "bad"));
+    body.append(costLine);
+    if (s.label) body.append(el("p", s.label, "muted"));
   }
-  const body = el("div", null, "block");
-  body.append(
-    fields([
-      ["本地 tokens（exact）", usageTokenSideText(s.local_tokens)],
-      ["本地模型节省 tokens（估算）", usageSavedTokensText(s)],
-      ["云 tokens", usageTokenSideText(s.cloud_tokens)],
-      ["本地性未知记录", s.locality_unknown_records + " 条（可见，绝不假定）"],
-      ["覆盖度", covText],
-    ]),
-    costLine,
-    el("p", s.label || "", "muted"),
-    el("p", "节省面板的 token 节省是本地模型 exact 上报 tokens 的预估（非价格、非百分比）；金额估算只展示由注册 PriceSnapshot 推导的值（estimated + price_version + 覆盖度）；绝不展示无条件百分比节省。", "muted"));
+  if (!rows.length && cost == null) {
+    body.append(el("p", "暂无可用节省数据（未上报项不显示、不计入）", "muted"));
+  }
+  body.append(el("p", "节省面板只展示可用数据：token 节省是本地模型 exact 上报 tokens 的汇总（非价格、非百分比）；金额估算仅在注册 PriceSnapshot 后显示，绝不展示无条件百分比节省。", "muted"));
   return card("节省面板（estimated）", body);
 }
 function usageView() {
