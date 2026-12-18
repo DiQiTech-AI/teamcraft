@@ -134,6 +134,7 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         fx["unpriced"] = self._project("unpriced")
         fx["partial"] = self._project("partial")
         fx["empty"] = self._project("empty")
+        fx["balanced"] = self._project("balanced")
 
         # -- priced: complete local tokens + a registered snapshot --------
         # L1 estimate: 1e6*2.5e6 + 1e5*1e7 + 0*2.5e5 = 3.5e12 -> 3_500_000
@@ -158,6 +159,22 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
             role="verifier", source="verification_run",
             precision="unavailable", recorded_at=STAMP))
         usage.record_price_snapshot(self.conn, fx["priced"], _snapshot())
+
+        # Both sides are completely priced in the same currency.
+        # local = 4_500 and cloud = 6_000 microunits.
+        self._record(fx["balanced"], usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="herdr", model="m-priced", locality="local",
+            input_tokens=1_000, output_tokens=200, cache_tokens=0,
+            total_tokens=1_200, recorded_at="2026-12-01T09:00:03+00:00"))
+        self._record(fx["balanced"], usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="opencode", model="m-priced", locality="cloud",
+            input_tokens=2_000, output_tokens=100, cache_tokens=0,
+            total_tokens=2_100, recorded_at="2026-12-01T09:00:04+00:00"))
+        usage.record_price_snapshot(
+            self.conn, fx["balanced"],
+            _snapshot(observed_at="2026-11-27T00:00:00+00:00"))
 
         # -- unpriced: local tokens complete, NO snapshot ever registered --
         self._record(fx["unpriced"], usage.UsageRecord(
@@ -339,15 +356,29 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         self.assertEqual(savings["local_tokens"]["completeness"], "complete")
         self.assertIn("exact", savings["local_tokens"]["label"])
         self.assertEqual(savings["cloud_tokens"]["known_sum"], 2_200_000)
+        self.assertIsNone(savings["estimated_cloud_cost_microunits"])
+        self.assertIsNone(savings["estimated_saved_ratio"])
         # the unknown-locality record is visible, never folded into a side
         self.assertEqual(savings["locality_unknown_records"], 1)
-        self.assertEqual(savings["reasons"], [])
+        self.assertTrue(any("PriceSnapshot for cloud" in reason
+                            for reason in savings["reasons"]),
+                        savings["reasons"])
+
+    def test_balanced_estimates_emit_cloud_cost_and_ratio(self) -> None:
+        savings = self.project_usage("balanced")["savings"]
+        self.assertEqual(savings["avoided_cloud_cost_microunits"], 4_500)
+        self.assertEqual(savings["estimated_cloud_cost_microunits"], 6_000)
+        self.assertEqual(savings["estimated_saved_ratio"], 0.428571)
+        self.assertGreaterEqual(savings["estimated_saved_ratio"], 0)
+        self.assertLessEqual(savings["estimated_saved_ratio"], 1)
+        self.assertTrue(any("estimated_saved_ratio" in note
+                            for note in self.project_usage("balanced")["notes"]))
 
     def test_no_percentage_saving_is_ever_emitted(self) -> None:
         """The unconditional "saved 80%" claim has no representation."""
 
         for key in ("priced", "unpriced", "partial", "empty", "defaults",
-                    "override", "badcfg"):
+                    "override", "badcfg", "balanced"):
             payload = self.project_usage(key)
             serialized = json.dumps(payload)
             self.assertNotIn("%", serialized,
@@ -357,7 +388,20 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
                 lowered = name.lower()
                 self.assertNotIn("percent", lowered)
                 self.assertNotIn("pct", lowered)
-                self.assertNotIn("ratio", lowered)
+                if name != "estimated_saved_ratio":
+                    self.assertNotIn("ratio", lowered)
+
+    def test_ratio_is_null_with_an_honest_reason_when_unavailable(self) -> None:
+        for key, fragment in (
+            ("unpriced", "no cloud usage"),
+            ("priced", "PriceSnapshot for cloud"),
+            ("partial", "no cloud usage"),
+            ("empty", "no cloud usage"),
+        ):
+            savings = self.project_usage(key)["savings"]
+            self.assertIsNone(savings["estimated_saved_ratio"])
+            self.assertTrue(any(fragment in reason for reason in savings["reasons"]),
+                            savings["reasons"])
 
     # -- savings: null + reason without a registered price --------------------
 
@@ -394,7 +438,10 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         self.assertEqual(savings["price_version"], "openrouter-2026-12-18")
         self.assertEqual(savings["price_versions"], ["openrouter-2026-12-18"])
         self.assertEqual(savings["currency"], "USD")
-        self.assertEqual(savings["reasons"], [])
+        self.assertIsNone(savings["estimated_saved_ratio"])
+        self.assertTrue(any("no cloud usage" in reason
+                            for reason in savings["reasons"]),
+                        savings["reasons"])
         self.assertEqual(savings["coverage"]["status"], "complete")
         # token savings restate the exact reported local tokens
         self.assertEqual(savings["estimated_saved_tokens"], 1_100_000)
@@ -405,7 +452,10 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         self.assertIs(savings["estimated"], True)
         self.assertEqual(savings["price_version"], "custom-override-1")
         self.assertEqual(savings["currency"], "USD")
-        self.assertEqual(savings["reasons"], [])
+        self.assertIsNone(savings["estimated_saved_ratio"])
+        self.assertTrue(any("no cloud usage" in reason
+                            for reason in savings["reasons"]),
+                        savings["reasons"])
         # the override is per-project: the built-in table stays untouched
         self.assertEqual(
             model_prices.default_price_snapshots()["Qwen4-35B-A3B"]
@@ -553,41 +603,52 @@ class NextUsageAssetTests(unittest.TestCase):
         self.assertIn('api(path+"/usage?limit=200")', js)  # guarded api() only
         self.assertIn("usage:\"用量与成本\"", js)  # page title mapped
 
-    def test_savings_panel_marks_estimated_and_never_hardcodes_a_percentage(self) -> None:
+    def test_savings_panel_only_renders_tokens_cost_and_ratio(self) -> None:
         js = self.read("app.js")
-        self.assertIn("estimated", js)
-        self.assertIn("price_version", js)
-        self.assertIn("覆盖度", js)  # coverage is rendered
-        self.assertIn("unavailable", js)  # no price -> unavailable, not a number
-        self.assertNotIn("80%", js)
+        self.assertIn("节省面板（estimated）", js)
+        self.assertIn("estimated_saved_ratio", js)
+        self.assertIn("savings-ratio", js)
+        self.assertIn('toFixed(1) + "%"', js)
+        self.assertIn("节省预估费用", js)
+        self.assertIn("预估节省比例", js)
+        # useless explanatory/coverage/version noise is not rendered
+        self.assertNotIn("price_version", js)
+        self.assertNotIn("覆盖度", js)
+        self.assertNotIn("estimated — derived from", js)
+        self.assertNotIn("never exact, never a fixed percentage", js)
         self.assertNotIn("省 80", js)
-        # the panel must not compute or render ANY percentage character
-        self.assertNotIn("%", js)
+        self.assertNotIn("80%", js)
 
     def test_usage_rows_table_distinguishes_local_and_cloud_labels(self) -> None:
         # locality renders through the tag system: local -> ok, cloud -> a
         # distinct visible (warn) tag, unknown -> muted "unavailable" text.
         js = self.read("app.js")
-        self.assertIn('r.locality === "local" ? "ok"', js)
-        self.assertIn('r.locality === "cloud" ? "warn"', js)
+        self.assertIn("locality-local", js)
+        self.assertIn("locality-cloud", js)
+        css = self.read("style.css")
+        self.assertIn(".tag.locality-local", css)
+        self.assertIn(".tag.locality-cloud", css)
         self.assertIn("locality_label", js)  # the API label, not a guess
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, js)
-        self.assertNotIn("%", js)
 
-    def test_savings_panel_renders_token_savings_from_the_savings_field(self) -> None:
+    def test_savings_panel_renders_token_data_cost_and_ratio_only(self) -> None:
         js = self.read("app.js")
-        # the explicit token-savings figure is read from the API field and
-        # rendered via the createElement/textContent helpers only
-        self.assertIn("estimated_saved_tokens", js)
-        self.assertIn("usageSavedTokensText", js)
-        self.assertIn("本地模型节省 tokens", js)
-        # missing/partial data stays "unavailable" text — never a fabricated 0
-        self.assertIn("非 0", js)
-        # and the console still contains no dynamic sink or percentage
+        # consumed tokens come from the exact known_sum fields; estimated
+        # cost comes from avoided_cloud_cost_microunits; ratio from
+        # estimated_saved_ratio — never fabricated when null
+        self.assertIn("local_tokens", js)
+        self.assertIn("cloud_tokens", js)
+        self.assertIn("known_sum", js)
+        self.assertIn("avoided_cloud_cost_microunits", js)
+        self.assertIn("estimated_saved_ratio", js)
+        self.assertNotIn("usageSavedTokensText", js)
+        self.assertNotIn("本地性未知记录", js)
+        self.assertNotIn("注册价格快照", js)
+        self.assertNotIn("暂无可用节省数据", js)
+        # and the console still contains no dynamic sink
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, js)
-        self.assertNotIn("%", js)
 
 
 if __name__ == "__main__":

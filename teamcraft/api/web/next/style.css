@@ -41,6 +41,9 @@ td,th {border-bottom:1px solid var(--line);text-align:left;padding:.78rem 1rem}
 th {font-size:.78rem;color:var(--muted);font-weight:500;white-space:nowrap}
 tr:last-child td {border-bottom:0} .link {background:none;border:none;text-align:left;padding:0;color:var(--cyan)}
 .tag {display:inline-block;font-size:.8rem;border:1px solid currentColor;border-radius:4px;padding:.08rem .4rem;white-space:nowrap}
+.tag.locality-local {color:#34d399;border-color:#34d399}
+.tag.locality-cloud {color:#60a5fa;border-color:#60a5fa}
+.savings-ratio {color:#ffcd80;font-size:26px;font-weight:700;line-height:1}
 .block,.empty,.stage {padding:1rem 1.1rem} .stage+.stage,.block+.block {border-top:1px solid var(--line)}
 .stage summary {font-weight:650} .stage p,.block p {margin:.35rem 0}.split {display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 details pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem} .empty {color:var(--muted)}

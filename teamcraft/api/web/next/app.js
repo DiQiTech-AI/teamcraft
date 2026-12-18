@@ -245,8 +245,8 @@ function activity() {
  * All figures come from the durable ledger endpoint (/projects/{id}/usage):
  * exact vs estimated vs unavailable stay visibly distinct, NULL is always
  * "未上报（非 0）".  The avoided cloud cost exists only as an estimate over
- * registered PriceSnapshots — without a price the panel says unavailable
- * (never a number), and no fixed percentage saving is ever rendered.
+ * the effective price table. The panel omits missing estimates and only
+ * shows a ratio when both sides are comparable.
  * Rendering stays createElement/textContent only (el/table helpers). */
 
 function usageDimText(d) {
@@ -265,18 +265,6 @@ function usageCostText(totals) {
     const c = by[k];
     return k + " " + c.known_sum + (c.completeness === "partial" ? "（部分）" : "");
   }).join(" · ");
-}
-function usageTokenSideText(t) {
-  if (!t || !t.records) return "unavailable — 无记录（非 0）";
-  if (!t.known_count) return "unavailable — 未上报（非 0）";
-  const base = String(t.known_sum);
-  if (t.unknown_count) return base + "（部分 — " + t.unknown_count + "/" + t.records + " 条未知）";
-  return base + "（exact — 全部记录已上报）";
-}
-function usageSavedTokensText(s) {
-  const v = s ? s.estimated_saved_tokens : null;
-  if (v == null) return "unavailable — 本地 token 不全或无本地记录（非 0）";
-  return String(v) + "（本地模型节省 token 预估 · exact 上报，非价格、非百分比）";
 }
 function usageGroupTable(bucket) {
   const keys = Object.keys(bucket || {}).sort();
@@ -297,7 +285,7 @@ function usageRowsTable(items) {
       el("code", r.harness || "未上报"),
       el("code", r.model || "未上报"),
       el("span", r.locality_label || "未上报",
-        "tag " + (r.locality === "local" ? "ok" : r.locality === "cloud" ? "warn" : "muted")),
+        "tag " + (r.locality === "local" ? "locality-local" : r.locality === "cloud" ? "locality-cloud" : "muted")),
       el("span", r.precision || "—", "tag " + (r.precision === "exact" ? "ok" : r.precision === "estimated" ? "warn" : "bad")),
       usageQtyText(q.input_tokens), usageQtyText(q.output_tokens), usageQtyText(q.total_tokens),
       (q.cost_microunits && q.cost_microunits.available
@@ -309,44 +297,29 @@ function usageRowsTable(items) {
   return table(["角色", "harness", "model", "本地性", "精度", "输入", "输出", "总计", "成本", "尝试结果"], rows);
 }
 function usageSavingsPanel(s) {
-  if (!s) return card("节省面板（估算）", el("p", "用量数据不可用", "empty"));
+  if (!s) return card("节省面板（estimated）", el("p", "暂无可用数据", "empty"));
   const cost = s.avoided_cloud_cost_microunits;
-  const coverage = s.coverage || {};
   const rows = [];
   if (s.local_tokens && s.local_tokens.known_count > 0) {
-    rows.push(["本地 tokens（exact）", usageTokenSideText(s.local_tokens)]);
-  }
-  if (s.estimated_saved_tokens != null) {
-    rows.push(["本地模型节省 tokens（估算）", usageSavedTokensText(s)]);
+    rows.push(["本地 tokens", String(s.local_tokens.known_sum)]);
   }
   if (s.cloud_tokens && s.cloud_tokens.known_count > 0) {
-    rows.push(["云 tokens", usageTokenSideText(s.cloud_tokens)]);
+    rows.push(["云端 tokens", String(s.cloud_tokens.known_sum)]);
   }
-  if (s.locality_unknown_records > 0) {
-    rows.push(["本地性未知记录", s.locality_unknown_records + " 条（可见，绝不假定）"]);
-  }
-  if (coverage.status === "complete" || coverage.status === "partial") {
-    const covText = coverage.status === "complete"
-      ? "complete · " + coverage.records + " 条本地记录 token 齐全"
-      : "partial · 缺 token " + coverage.missing_token_records + " 条 · 无估价 " + coverage.unpriced_records + " 条";
-    rows.push(["覆盖度", covText]);
+  if (cost != null) {
+    rows.push(["节省预估费用", String(cost) + " microunits" + (s.currency ? " (" + s.currency + ")" : "")]);
   }
   const body = el("div", null, "block");
   if (rows.length) body.append(fields(rows));
-  if (cost != null) {
-    const costLine = el("div", null, "row");
-    costLine.append(
-      el("strong", String(cost) + " microunits"),
-      el("span", "estimated · 由注册价格快照推导，永非精确值", "tag warn"),
-      el("span", "price_version: " + (s.price_version || (s.price_versions || []).join(", ") || "—"), "tag muted"),
-      el("span", "币种 " + (s.currency || "—"), "tag muted"));
-    body.append(costLine);
-    if (s.label) body.append(el("p", s.label, "muted"));
+  if (s.estimated_saved_ratio != null) {
+    const pct = (s.estimated_saved_ratio * 100).toFixed(1) + "%";
+    const ratioLine = el("div", null, "row");
+    ratioLine.append(el("span", "预估节省比例"), el("strong", pct, "savings-ratio"));
+    body.append(ratioLine);
   }
-  if (!rows.length && cost == null) {
-    body.append(el("p", "暂无可用节省数据（未上报项不显示、不计入）", "muted"));
+  if (!rows.length && s.estimated_saved_ratio == null) {
+    body.append(el("p", "暂无可用数据", "muted"));
   }
-  body.append(el("p", "节省面板只展示可用数据：token 节省是本地模型 exact 上报 tokens 的汇总（非价格、非百分比）；金额估算仅在注册 PriceSnapshot 后显示，绝不展示无条件百分比节省。", "muted"));
   return card("节省面板（estimated）", body);
 }
 function usageView() {

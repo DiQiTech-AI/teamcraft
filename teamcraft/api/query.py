@@ -67,6 +67,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -535,8 +536,8 @@ def _delivery_page_params(
 #   a coverage verdict (complete/partial + the count of records missing
 #   tokens), and stays ``null`` with explicit reasons when a price is
 #   unavailable (bad/invalid price authorities fail closed), tokens are
-#   missing, or currencies mix.  Nothing here computes a percentage: the
-#   unconditional "saved 80%" claim has no representation on this surface.
+#   missing, or currencies mix.  The estimated ratio requires complete,
+#   same-currency estimates on both sides and a positive combined cost.
 # ---------------------------------------------------------------------------
 
 #: Token quantities one record must report for its cloud-cost estimate to be
@@ -665,12 +666,77 @@ def _price_snapshots_by_model(
     return effective, None
 
 
+@dataclass
+class _CostEstimate:
+    total: int | None
+    currency: str | None
+    versions: list[str]
+    missing_tokens: int
+    unpriced: int
+    reasons: list[str]
+
+
+def _estimate_usage_side(
+    records: list[usage_core.UsageRecord],
+    snapshots: dict[str, usage_core.PriceSnapshot],
+    locality: str,
+) -> _CostEstimate:
+    """Price one entire locality or explain why no total is safe."""
+
+    total = 0
+    currencies: set[str] = set()
+    versions: set[str] = set()
+    missing_token_records = 0
+    unpriced_records = 0
+    for record in records:
+        snapshot = snapshots.get(record.model) if record.model else None
+        tokens_known = all(
+            getattr(record, name) is not None
+            for name in _ESTIMATE_TOKEN_FIELDS)
+        estimate = None
+        if snapshot is not None and tokens_known:
+            estimate = usage_core.estimate_cost_microunits(record, snapshot)
+        if estimate is not None:
+            total += estimate
+            currencies.add(snapshot.currency)
+            versions.add(snapshot.price_version)
+        elif not tokens_known:
+            missing_token_records += 1
+        else:
+            unpriced_records += 1
+
+    reasons: list[str] = []
+    if not records:
+        reasons.append(f"no {locality} usage records in scope — savings ratio unavailable")
+    if missing_token_records:
+        reasons.append(
+            f"{missing_token_records} {locality} record(s) missing token quantities"
+            " — a partial sum is never presented as a total")
+    missing_models = sorted({record.model for record in records
+                             if record.model and record.model not in snapshots})
+    if missing_models:
+        reasons.append(f"no PriceSnapshot for {locality} model(s): "
+                       + ", ".join(missing_models))
+    if unpriced_records:
+        reasons.append(
+            f"{unpriced_records} {locality} record(s) with complete tokens but"
+            " no producible estimate (missing model or rates, currency mismatch,"
+            " or an exact bill already reported)")
+    if len(currencies) > 1:
+        reasons.append(f"{locality} estimates span multiple currencies")
+    return _CostEstimate(
+        total=total if not reasons else None,
+        currency=next(iter(currencies)) if len(currencies) == 1 else None,
+        versions=sorted(versions), missing_tokens=missing_token_records,
+        unpriced=unpriced_records, reasons=reasons)
+
+
 def _usage_savings_dto(
     records: list[usage_core.UsageRecord],
     snapshots: dict[str, usage_core.PriceSnapshot],
     snapshot_error: str | None,
 ) -> dict[str, Any]:
-    """The savings panel numbers — exact tokens vs one honest estimate.
+    """The savings panel numbers — reported tokens and conditional cost estimates.
 
     ``avoided_cloud_cost_microunits`` is non-null ONLY when every local
     record is estimable (complete tokens + a price in the effective table —
@@ -686,28 +752,6 @@ def _usage_savings_dto(
     cloud = [record for record in records if record.locality == "cloud"]
     unknown_locality = sum(1 for record in records if record.locality is None)
 
-    estimates: list[int] = []
-    currencies: set[str] = set()
-    versions: set[str] = set()
-    missing_token_records = 0
-    unpriced_records = 0
-    for record in local:
-        snapshot = snapshots.get(record.model) if record.model else None
-        tokens_known = all(
-            getattr(record, name) is not None
-            for name in _ESTIMATE_TOKEN_FIELDS)
-        estimate = None
-        if snapshot is not None and tokens_known:
-            estimate = usage_core.estimate_cost_microunits(record, snapshot)
-        if estimate is not None:
-            estimates.append(estimate)
-            currencies.add(snapshot.currency)
-            versions.add(snapshot.price_version)
-        elif not tokens_known:
-            missing_token_records += 1
-        else:
-            unpriced_records += 1
-
     local_tokens = _usage_token_side_dto(
         local, empty_label="unavailable — no local usage records (not zero)")
     cloud_tokens = _usage_token_side_dto(
@@ -719,51 +763,29 @@ def _usage_savings_dto(
     # is never a percentage and never money.
     estimated_saved_tokens = local_tokens["strict_total"]
 
-    complete = (bool(local) and snapshot_error is None
-                and missing_token_records == 0 and unpriced_records == 0
-                and len(currencies) <= 1 and bool(estimates))
-    avoided = sum(estimates) if complete else None
+    effective_prices = snapshots if snapshot_error is None else {}
+    local_cost = _estimate_usage_side(local, effective_prices, "local")
+    cloud_cost = _estimate_usage_side(cloud, effective_prices, "cloud")
+    avoided = local_cost.total
+    reasons = [snapshot_error] if snapshot_error is not None else []
+    reasons.extend(local_cost.reasons)
+    if avoided is None and estimated_saved_tokens is not None:
+        reasons.append(
+            "token savings are shown from exact local tokens"
+            " (estimated_saved_tokens); the monetary estimate needs a"
+            " PriceSnapshot covering every local model")
+    reasons.extend(cloud_cost.reasons)
 
-    reasons: list[str] = []
-    if snapshot_error is not None:
-        reasons.append(snapshot_error)
-    if not local:
-        reasons.append("no local usage records in scope —"
-                       " unavailable, not zero")
-    else:
-        if missing_token_records:
-            reasons.append(
-                str(missing_token_records)
-                + " local record(s) missing token quantities — a partial"
-                " sum is never presented as a total")
-        if not snapshots:
-            reasons.append(
-                "no price catalog or registered PriceSnapshot is available —"
-                " avoided cloud cost stays unavailable (prices are never"
-                " invented, and no fixed percentage is ever claimed)")
+    ratio = None
+    if avoided is not None and cloud_cost.total is not None:
+        if local_cost.currency != cloud_cost.currency:
+            reasons.append("local and cloud estimates span multiple currencies")
+        elif avoided + cloud_cost.total > 0:
+            ratio = round(avoided / (avoided + cloud_cost.total), 6)
         else:
-            unpriced_models = sorted({record.model for record in local
-                                      if record.model
-                                      and record.model not in snapshots})
-            if unpriced_models:
-                reasons.append("no PriceSnapshot for local"
-                               " model(s): " + ", ".join(unpriced_models))
-        if unpriced_records:
-            reasons.append(
-                str(unpriced_records)
-                + " local record(s) with complete tokens but no producible"
-                " estimate (no model / incomplete rates / currency mismatch"
-                " / an exact bill already reported)")
-        if len(currencies) > 1:
-            reasons.append("estimates span multiple currencies — never"
-                           " merged into one number")
-        if avoided is None and estimated_saved_tokens is not None:
-            reasons.append(
-                "token savings are shown from exact local tokens"
-                " (estimated_saved_tokens); the monetary estimate needs a"
-                " PriceSnapshot covering every local model")
+            reasons.append("zero combined estimated cost — savings ratio unavailable")
 
-    price_versions = sorted(versions)
+    price_versions = local_cost.versions
     return {
         "basis": ("local tokens (exact, as reported) vs cloud tokens; the"
                   " avoided cloud cost is an ESTIMATE derived from the"
@@ -783,22 +805,24 @@ def _usage_savings_dto(
         # NULL when the local side is unknown or partial — never 0.
         "estimated_saved_tokens": estimated_saved_tokens,
         "avoided_cloud_cost_microunits": avoided,
+        "estimated_cloud_cost_microunits": cloud_cost.total,
+        "estimated_saved_ratio": ratio,
         # NULL, never false-as-exact: no figure means nothing to label.
         "estimated": True if avoided is not None else None,
-        "currency": next(iter(currencies)) if len(currencies) == 1 else None,
+        "currency": local_cost.currency,
         "price_version": (price_versions[0] if len(price_versions) == 1
                           else None),
         "price_versions": price_versions,
         "coverage": {
             "status": ("unavailable" if not local
-                       else "partial" if missing_token_records
+                       else "partial" if local_cost.missing_tokens
                        else "complete"),
             "records": len(local),
-            "missing_token_records": missing_token_records,
-            "unpriced_records": unpriced_records,
+            "missing_token_records": local_cost.missing_tokens,
+            "unpriced_records": local_cost.unpriced,
         },
         "reasons": reasons,
-        "label": ("estimated — derived from registered PriceSnapshot(s);"
+        "label": ("estimated — derived from the effective price table;"
                   " never exact, never a fixed percentage"
                   if avoided is not None else
                   "unavailable — " + "; ".join(reasons)),
@@ -850,8 +874,11 @@ def _usage_enrichment(
             " effective price table (built-in default catalog + project"
             " .teamcraft/model_prices.json overrides + registered"
             " PriceSnapshots) — null with reasons when a local model is"
-            " unpriced, tokens are missing, or currencies mix; no percentage"
-            " saving is ever computed or claimed",
+            " unpriced, tokens are missing, or currencies mix",
+            "savings.estimated_saved_ratio is an estimate, never exact: avoided"
+            " cost divided by combined avoided and cloud cost, only when both"
+            " estimates from the effective price table are complete, in the"
+            " same currency, and their sum is positive",
             "savings.estimated_saved_tokens restates the EXACT reported"
             " local-model tokens as an explicit token-savings figure;"
             " null unless the local side is fully known (never 0), never a"

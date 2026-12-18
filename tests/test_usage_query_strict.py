@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from teamcraft import domain, events, experiment, scheduler, storage, usage
 from teamcraft.api import create_app
 from teamcraft.api.errors import CONFLICT
-from teamcraft.api.query import _project_usage_view, _task_usage_view
+from teamcraft.api.query import _project_usage_view, _task_usage_view, _usage_savings_dto
 from teamcraft.errors import ConflictError
 from teamcraft.query import QueryService
 
@@ -20,6 +20,41 @@ from teamcraft.query import QueryService
 class _Clock:
     def now(self):
         return datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+
+
+class SavingsRatioTests(unittest.TestCase):
+    def test_estimates_require_complete_sides_and_comparable_costs(self):
+        prices = {
+            model: usage.PriceSnapshot(
+                model=model, currency=model, price_version="v1",
+                rates=dict.fromkeys(("input", "output", "cache"), 1_000_000),
+                source="provider_pricing_page",
+                observed_at="2026-11-30T00:00:00+00:00")
+            for model in ("USD", "EUR")
+        }
+
+        def row(side, model="USD", tokens=1):
+            return usage.UsageRecord(
+                role="worker", source="usage_api", precision="exact",
+                locality=side, model=model, input_tokens=tokens,
+                output_tokens=0, cache_tokens=0, total_tokens=tokens,
+                recorded_at="2026-12-01T09:00:00+00:00")
+
+        local, cloud = row("local"), row("cloud")
+        euro = row("cloud", "EUR")
+        for records, cost, reason in (
+            ([local, cloud, row("cloud", tokens=None)], None, "cloud record(s) missing token"),
+            ([local, cloud, row("cloud", "unknown")], None, "no PriceSnapshot for cloud"),
+            ([row("local", "unknown"), cloud], 1, "no PriceSnapshot for local"),
+            ([local, euro], 1, "multiple currencies"),
+            ([local, cloud, euro], None, "multiple currencies"),
+            ([row("local", tokens=0), row("cloud", tokens=0)], 0, "zero combined"),
+        ):
+            with self.subTest(reason=reason, cost=cost):
+                savings = _usage_savings_dto(records, prices, None)
+                self.assertEqual(savings["estimated_cloud_cost_microunits"], cost)
+                self.assertIsNone(savings["estimated_saved_ratio"])
+                self.assertIn(reason, " ".join(savings["reasons"]))
 
 
 class StrictUsageQueryTests(unittest.TestCase):
@@ -456,7 +491,8 @@ class ExplicitCatalogLocalityTests(unittest.TestCase):
             self.assertEqual(savings["price_version"],
                              "openrouter-2026-12-18")
             self.assertEqual(savings["currency"], "USD")
-            self.assertEqual(savings["reasons"], [])
+            self.assertIsNone(savings["estimated_saved_ratio"])
+            self.assertIn("no cloud usage", " ".join(savings["reasons"]))
 
         # The real HTTP surface serves the same facts (never a 500).
         app = create_app(query_service=self.service)
