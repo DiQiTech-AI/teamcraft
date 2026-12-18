@@ -4935,6 +4935,32 @@ def _require_m304_core() -> None:
         )
 
 
+def task_usage_baseline(args: argparse.Namespace) -> int:
+    from teamcraft import usage
+
+    root = resolve_project_root(args.cwd)
+    try:
+        store = StateStore(root)
+        if not store.db_path.is_file():
+            raise TeamctlError("project database is not initialized")
+        conn = store._connect()
+        try:
+            with _storage.transaction(conn):
+                project_id = _adapter.project_id_for_root(conn, str(root))
+                if project_id is None:
+                    raise TeamctlError("project is not registered")
+                result = usage.record_zero_baseline(
+                    conn, project_id, args.task_id, actor=args.actor, reason=args.reason)
+        finally:
+            conn.close()
+    except (_adapter.RuntimeAdapterError, _CoreError, sqlite3.Error, OSError) as exc:
+        raise TeamctlError(
+            "cannot declare baseline; check audit fields, project, task and usage history"
+        ) from exc
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
 def task_pause(args: argparse.Namespace) -> int:
     _require_m304_core()
     return _task_lifecycle(args, "pause")
@@ -7002,6 +7028,13 @@ def build_parser() -> argparse.ArgumentParser:
     cloud_decide_parser.add_argument("--reason", required=True)
     cloud_decide_parser.add_argument("--idempotency-key", required=True)
     cloud_decide_parser.set_defaults(handler=cloud_decide)
+
+    baseline_parser = commands.add_parser(
+        "task-usage-baseline", help="declare zero spend before a task's first Attempt")
+    add_cwd(baseline_parser)
+    for option in ("--task-id", "--actor", "--reason"):
+        baseline_parser.add_argument(option, required=True, action=_SingleAttestationAction)
+    baseline_parser.set_defaults(handler=task_usage_baseline)
 
     # M3-04 CLI/API parity: task lifecycle + policy + dispatch gate, routed
     # through the same Core transitions the /api/v1 routes apply.

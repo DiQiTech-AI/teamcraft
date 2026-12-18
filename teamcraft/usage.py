@@ -51,6 +51,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -604,10 +605,18 @@ def record_usage(conn: storage.TeamCraftConnection, project_id: str,
     new digest and a new event — and any manual id collision fails closed.
     """
 
+    return _append_usage(conn, project_id, record)
+
+
+def _append_usage(conn: storage.TeamCraftConnection, project_id: str,
+                  record: UsageRecord, *, audit: dict[str, str] | None = None
+                  ) -> events.Event:
     _require_project(conn, project_id)
     _require_bindings(conn, project_id, record)
     payload = {"schema_version": 1, "usage_id": record.usage_id,
                "record": record.payload(), "record_digest": record.record_digest}
+    if audit is not None:
+        payload["audit"] = audit
     _reject_secrets(payload)
     try:
         event, _inserted = events.append_event_idempotent(
@@ -620,6 +629,67 @@ def record_usage(conn: storage.TeamCraftConnection, project_id: str,
             f"usage identity {record.usage_id} already names different facts"
         ) from exc
     return event
+
+
+def _baseline_audit(actor: str, reason: str) -> dict[str, str]:
+    from . import providers
+
+    for name, value, limit in (("actor", actor, 128), ("reason", reason, 1024)):
+        if (not isinstance(value, str) or not value.strip()
+                or len(value) > limit or not value.isprintable()):
+            raise ValidationError(f"invalid baseline {name}")
+        providers._reject_secrets(value)
+        _reject_secrets(value)
+    return {"actor": actor.strip(), "reason": reason.strip()}
+
+
+def record_zero_baseline(conn: storage.TeamCraftConnection, project_id: str,
+                         task_id: str, *, actor: str = "system",
+                         reason: str = "initial task baseline",
+                         clock: Clock | None = None) -> dict[str, Any]:
+    """Declare known zero spend before any Attempt. Replay preserves the first audit."""
+    require_entity_id(task_id)
+    audit = _baseline_audit(actor, reason)
+    # Version the zero-spend rule itself. No model rate or provider bill applies.
+    record = UsageRecord(
+        role="worker", source="budget_baseline", precision="exact",
+        input_tokens=0, output_tokens=0, total_tokens=0, cache_tokens=0,
+        cost_microunits=0, currency="USD", price_version="zero-baseline-v1",
+        task_id=task_id, recorded_at=_iso(_now(clock)))
+    with nullcontext() if conn.in_transaction else storage.transaction(conn):
+        _require_project(conn, project_id)
+        _require_bindings(conn, project_id, record)
+        if conn.execute("SELECT 1 FROM attempts WHERE task_id=? LIMIT 1",
+                        (task_id,)).fetchone():
+            raise ConflictError("task already has an Attempt")
+        # Strict projections use the payload binding. Check the event envelope
+        # too, so inconsistent history cannot make a task look unused.
+        baseline_id = None
+        rows = conn.execute(
+            "SELECT event_id, payload_json, task_id, attempt_id FROM events "
+            "WHERE project_id=? AND kind=?", (project_id, USAGE_EVENT))
+        for event_id, raw, owner, attempt in rows:
+            existing = decode_usage_event(raw)
+            if task_id not in (owner, existing.task_id):
+                continue
+            payload = json.loads(raw)
+            stored_audit = payload.get("audit")
+            if (baseline_id is not None or owner != task_id or attempt is not None
+                    or existing != replace(record, recorded_at=existing.recorded_at)
+                    or event_id != "evt-usage-" + existing.record_digest[:40]
+                    or payload.get("usage_id") != existing.usage_id
+                    or not isinstance(stored_audit, dict)
+                    or set(stored_audit) != {"actor", "reason"}):
+                raise ConflictError("task already has usage")
+            _baseline_audit(**stored_audit)
+            record = existing
+            baseline_id = event_id
+        replayed = baseline_id is not None
+        if not replayed:
+            baseline_id = _append_usage(conn, project_id, record, audit=audit).event_id
+        return {"task_id": task_id, "usage_id": record.usage_id,
+                "event_id": baseline_id, "recorded_at": record.recorded_at,
+                "status": "budget_baseline", "replayed": replayed}
 
 
 def record_price_snapshot(conn: storage.TeamCraftConnection, project_id: str,
