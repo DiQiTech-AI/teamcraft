@@ -104,4 +104,4 @@ def register_static_routes(
     @app.get("/static/{asset_path:path}")
     async def static_asset(asset_path: str) -> FileResponse:
         target = resolve_static_path(static_root, asset_path)
-        return FileResponse(target)
+        return FileResponse(target, headers={"Cache-Control": "no-store"})

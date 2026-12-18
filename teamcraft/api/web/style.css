@@ -53,6 +53,10 @@ body {
 .b-warn { color: var(--warn); border-color: #e2cd9a; background: #fbf4e4; }
 .b-bad  { color: var(--bad);  border-color: #e4b1ac; background: #fdecea; }
 .b-muted{ color: var(--muted); }
+.b-locality-local { color: #1a7f37; border-color: #a7d3b8; background: #eaf6ee; }
+.b-locality-cloud { color: #2458a6; border-color: #b9cdf0; background: #eef4ff; }
+.savings-ratio-row { display: flex; align-items: baseline; gap: 10px; margin: 8px 0 0 0; }
+.savings-ratio { color: #b45309; font-size: 26px; font-weight: 700; line-height: 1; }
 
 .banner {
   margin: 10px 16px 0 16px;

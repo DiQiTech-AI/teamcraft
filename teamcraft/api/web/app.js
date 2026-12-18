@@ -2307,7 +2307,9 @@ function usageRowsTable(items) {
     rows.push(el("tr", {}, [
       el("td", {}, badge(r.role, "muted")),
       el("td", { text: fmt(r.harness) + " / " + fmt(r.model) }),
-      el("td", {}, badge(r.locality_label, r.locality ? "ok" : "muted")),
+      el("td", {}, badge(r.locality_label,
+        r.locality === "local" ? "locality-local"
+          : r.locality === "cloud" ? "locality-cloud" : "muted")),
       el("td", {}, badge(r.precision,
         r.precision === "exact" ? "ok"
           : r.precision === "estimated" ? "warn" : "bad")),
@@ -2326,6 +2328,34 @@ function usageRowsTable(items) {
     ]));
   }
   return el("table", { class: "list" }, rows);
+}
+
+function usageSavingsPanel(s) {
+  if (!s) return section("节省面板（estimated）",
+    [para("暂无可用数据", "muted")]);
+  const rows = [];
+  if (s.local_tokens && s.local_tokens.known_count > 0) {
+    rows.push(["本地 tokens", String(s.local_tokens.known_sum)]);
+  }
+  if (s.cloud_tokens && s.cloud_tokens.known_count > 0) {
+    rows.push(["云端 tokens", String(s.cloud_tokens.known_sum)]);
+  }
+  if (s.avoided_cloud_cost_microunits != null) {
+    rows.push(["节省预估费用",
+      String(s.avoided_cloud_cost_microunits) + " microunits" +
+      (s.currency ? " (" + s.currency + ")" : "")]);
+  }
+  const children = [];
+  if (rows.length) children.push(kvTable(rows));
+  if (s.estimated_saved_ratio != null) {
+    const pct = (s.estimated_saved_ratio * 100).toFixed(1) + "%";
+    children.push(el("p", { class: "savings-ratio-row" }, [
+      el("span", { text: "预估节省比例  " }),
+      el("strong", { class: "savings-ratio", text: pct }),
+    ]));
+  }
+  if (!children.length) children.push(para("暂无可用数据", "muted"));
+  return section("节省面板（estimated）", children);
 }
 
 async function viewUsage(m) {
@@ -2375,6 +2405,8 @@ async function viewUsage(m) {
   m.appendChild(section("Totals over the filtered window (partial sums are" +
     " labeled — nulls are never silently added)",
   [kvTable(totalRows)].concat(usageCostGapBadges(totals))));
+
+  m.appendChild(usageSavingsPanel(proj.savings));
 
   if (ceo) {
     const wu = ceo.wake_usage || {};

@@ -779,6 +779,10 @@ class StaticPathBoundaryTests(unittest.TestCase):
         self.assertIn("<h1>ui</h1>", response.text)
         nested = self.client.get("/static/assets/app.js")
         self.assertEqual(nested.status_code, 200)
+        # console assets must never be served from browser cache stale after
+        # a server restart/update
+        self.assertEqual(response.headers.get("cache-control"), "no-store")
+        self.assertEqual(nested.headers.get("cache-control"), "no-store")
 
     def test_traversal_and_absolute_paths_rejected_by_resolver(self) -> None:
         hostile = [
