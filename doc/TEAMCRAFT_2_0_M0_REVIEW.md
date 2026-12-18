@@ -2117,3 +2117,78 @@ TeamCraft 2.0 的整体验收总结登记于新文档 `doc/TEAMCRAFT_2_0_ACCEPTA
 6. CI 当前基线仍为 §12.69 的 run `50017980274` @ `5d2baf4`（4/4 全绿，仅限测试级证据）；`8a30725` 之前 `7ac1254` 的 docs-only run `50218134697` 也 4/4 success（历史记录保留，不改变基线口径）。`8a30725` 本身尚未取得 CI 证据。
 
 **本次文档变更**：仅改 `doc/TEAMCRAFT_2_0_M0_REVIEW.md`（新增本节；在 §9.5 M5-03 行注与 §12.66/§12.67/§12.68 相关历史句后追加后续更新标记）、`doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md`（更新引言/当前口径、§2.7 Lane B 行残余并追加后续更新说明）、`README.md`、`README.zh-CN.md`、`CHANGELOG.md`；未改代码、测试、配置、协议、CI workflow 或运行库；未 commit/push/tag；历史记录与 34/34 里程碑验收结论不删改。
+
+### 12.71 用量价格表 / local-cloud 标签 / 节省比例与控制台同步（2026-12-18）
+
+接续 §12.70（实现 `8a30725`、文档 `bcf055d`）。登记时本地 `main` 与 `origin/main` 同指 `749409d`。下表统计各提交自身的文件数及增删行数。
+
+| 提交 | 文件数 | 增 / 删 | 变更 |
+|---|---:|---:|---|
+| `7a9bc44` | 1 | +2 / −1 | `teamctl.py` 的 `_launch_operation` 用 `getattr(args, "kind", None)` 检查手动 OpenCode 云任务，最小参数缺失 kind 时避免 AttributeError，保留 `cloud_task_required` 拒绝语义。 |
+| `0a81870` | 6 | +440 / −11 | 用量与严格查询在缺少冻结路由或云证据时增加显式本地分类回退，API 和新版面板引入 `estimated_saved_tokens`，补查询与视图测试。 |
+| `6459c4a` | 1 | +28 / −20 | 新版面板隐藏不可用字段和行。 |
+| `972829d` | 9 | +1302 / −112 | 新增 `teamcraft/model_prices.py`、`tests/test_model_prices.py` 和 `model_prices.example.json`，接入价格、标签、查询与视图测试。 |
+| `75107f8` | 5 | +245 / −145 | API 增加云费用与节省比例，精简新版面板并更新样式和测试。 |
+| `d971ff3` | 4 | +42 / −2 | 经典控制台同步比例和标签，静态路由禁用缓存，更新 `test_api_m301.py`。 |
+| `749409d` | 1 | +4 / −4 | `teamcraft/api/web/next/index.html` 的 JS/CSS URL 加 `?v=20261218b`。 |
+
+#### 价格来源与覆盖
+
+[OpenRouter Models API](https://openrouter.ai/api/v1/models) 的 2026-12-18 快照仅内置于代码，不写 DB 或事件。`DEFAULT_PRICE_VERSION=openrouter-2026-12-18`、`DEFAULT_PRICE_SOURCE=openrouter_models_api`、`DEFAULT_OBSERVED_AT=2026-12-18T00:00:00+00:00`、`DEFAULT_CURRENCY=USD`。`default_price_snapshots()` 覆盖 35 个规范模型，共 81 个名称及别名。
+
+下表摘录每百万 tokens 的价格（microunits）。1 USD = 1,000,000 microunits，故每百万输入 tokens 8 USD 记为 8,000,000。cache 取 `input_cache_read`，所需费率为 NULL 时阻断估算，不补零。
+
+| 模型 | input | output | cache |
+|---|---:|---:|---:|
+| `Qwen4-35B-A3B` | 60,000 | 360,000 | 3,000 |
+| `deepseek-flash` | 34,000 | 460,000 | 9,000 |
+| `gpt-6.3-astra` | 8,000,000 | 40,000,000 | 400,000 |
+| `claude-sonnet-5.5` | 2,000,000 | 10,000,000 | 100,000 |
+| `gemini-3.8-flash` | 825,000 | 4,125,000 | 82,500 |
+| `grok-4.7` | 2,000,000 | 6,000,000 | 500,000 |
+
+按模型依次合并内置默认、`<project_root>/.teamcraft/model_prices.json` 和 DB 已注册的 `PriceSnapshot`，后者优先，其余默认项保留。项目文件缺失返回 `{}`，元数据缺省值依次为版本 `project-override`、来源 `project_override`、币种 `USD`、时间 `DEFAULT_OBSERVED_AT`。格式见仓库根目录的 [示例](../model_prices.example.json)。未知键、非法 JSON 或 schema、负数、布尔费率、不安全名称及疑似凭据均触发 `ValidationError`，不打印或记录文件内容。API 返回 `snapshot_error` 与 `reasons`，停用价格估算，仍返回 token 事实，不报 500。
+
+#### 用量归类与展示
+
+冻结的 `route.decided`、`scheduler.cloud_reserved` 证据与 sealed record 自身 locality 优先。`usage._locality_fallback_place` 与 `query._strict_usage_rows` 采用相同的回退顺序。
+
+1. `CLOUD_HARNESSES = frozenset({"codex", "claude"})` 中的 harness 一律归 cloud，不受 provider 拼写影响。
+2. `providers.is_reserved_pair` 命中的保留云组合归 cloud，包括 `codex/openai`、`claude/anthropic`、`opencode/deepseek`。
+3. 按 `.teamcraft/routes.json` 唯一精确匹配的 `(harness, provider, model)` 取 local 或 cloud。显式 local 优先于模型列表，本项目的 `opencode/qwen4/Qwen4-35B-A3B` 即为 local。
+4. `default_cloud_models()` 列出的 77 个名称及别名归 cloud。`_LOCAL_MODEL_EXCLUSIONS` 排除 Qwen4-35B-A3B 及其别名 `qwen4/Qwen4-35B-A3B`、`qwen/qwen4-35b-a3b`、`qwen4-35b-a3b`。`is_cloud_model(model, harness=...)` 不猜前缀。
+5. 无法判定（无匹配、多匹配、坏目录或身份不全）保持 NULL，坏路由配置静默降级，不报 500。`locality_label` 取 `local`、`cloud` 或 `unavailable`。
+
+`savings.local_tokens` 与 `cloud_tokens` 只汇总精确上报值，NULL 不补零。本地数据完整才返回本地精确总量 `estimated_saved_tokens`。API 保留 `coverage`、`price_version`、`price_versions`、`currency`、`reasons` 和 `estimated`。全部云记录 token 完整、逐条有有效快照且币种一致，才返回整数和 `estimated_cloud_cost_microunits`，否则为 null。
+
+令 avoided 为本地的 `avoided_cloud_cost_microunits`，cloud_cost 为上述云费用。两者非空、同币种且和大于零时，`estimated_saved_ratio = round(avoided / (avoided + cloud_cost), 6)`。否则返回 null 并在 `reasons` 说明原因。比例为 [0, 1] 小数，JSON 无 `%` 字面量或 `percent` / `pct` 键，只有该字段名含 ratio。
+
+新版「用量与成本」和经典 `Usage` 的「节省面板（estimated）」仅显示本地 tokens、云端 tokens、节省预估费用和预估节省比例。UI 用 `savings-ratio` 彩色大字显示百分比，隐藏缺项、价格版本和覆盖度，全部缺失显示「暂无可用数据」。明细中 local 绿色、cloud 蓝色，新版用 `.tag.locality-local` / `.tag.locality-cloud`，经典用 `.badge.b-locality-local` / `.badge.b-locality-cloud`。`teamcraft/api/static.py` 返回 `Cache-Control: no-store`，配合新版资源版本参数刷新缓存。
+
+#### 2026-12-18 只读快照与验证范围
+
+CEO 重启 supervisor 后通过 HTTP API 只读查询项目 `558a2f45-bdb4-4e04-a1c8-8fcbd0ea1b52`，未写 DB。该次结果随新增用量变化，不作为固定基准。
+
+| 字段 | 当次结果 |
+|---|---|
+| `local_records` / `cloud_records` / `locality_unknown_records` | 3 / 12 / 1 |
+| `local_tokens.known_sum` / `cloud_tokens.known_sum` | 32,194,916 / 15,422,985 |
+| `avoided_cloud_cost_microunits` / `estimated_cloud_cost_microunits` | 2,000,182 / 109,514,458 |
+| `estimated_saved_ratio` | 0.017936（UI 显示 1.8%） |
+| `estimated` / `currency` / `price_version` | true / USD / `openrouter-2026-12-18` |
+
+据 `.teamcraft/qwen4_token_validation.md`，本地 Qwen4 会话 `ses_d780ea35fffe9MIlqD3DzO7WVD` 的 67 条 assistant 记录合计 input 6,850,622、output 51,300、total 6,901,922、cache 0，与 `usage.recorded` 一致。`session_v2.tokens_*` 为超集，不计入。仅证明该样本的 harness 账本一致，未做独立供应商账单对账。
+
+**CEO 定向 pytest 记录**（各组有重叠，文件均位于 `tests/`，不累加）：
+
+| 测试文件 | 结果 |
+|---|---|
+| `test_model_prices.py test_usage_query_strict.py test_usage_view.py test_api_m505.py` | 66 passed, 32 subtests passed |
+| `test_model_prices.py test_usage_view.py test_usage_query_strict.py test_api_m505.py test_usage_m504.py test_harness_usage.py test_opencode_usage.py test_teamctl.py test_opencode_cloud.py test_b3_cloud_transport.py` | 290 passed, 320 subtests passed |
+| `test_usage_view.py test_usage_query_strict.py test_api_m505.py test_usage_m504.py test_model_prices.py test_harness_usage.py test_opencode_usage.py` | 189 passed, 251 subtests passed |
+| `test_api_m301.py test_usage_view.py test_api_m505.py` | 102 passed |
+| `test_usage_view.py test_api_m301.py test_web_m305.py` | 129 passed |
+
+CEO 记录的 `node --check teamcraft/api/web/app.js`、`node --check teamcraft/api/web/next/app.js` 和 `git diff --check` 均通过。CI run `50265981760` @ `75107f8` 为 4/4 success（仅测试级）。文档任务创建时 run `50274366711` @ `749409d` 的 package 已 success，三条测试腿仍 in_progress，未登记全绿。
+
+**边界**：本轮仅同步文档。价格快照与面板比例不证明实际收益或达成 50% 目标。真实云端 E2E、云端 token 对账及经 TeamCraft transport 的正式 cloud-vs-mixed 对照仍 **PENDING**，GAP-7 仍 **OPEN**。保留 §12.70 全部限制，M2–M6 **34/34**、Lane A–E 状态及所有 PENDING/OPEN 项不变，不新增独立 tester PASS。
