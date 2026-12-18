@@ -330,9 +330,12 @@ class StrictUsageQueryTests(unittest.TestCase):
 
 
 class ExplicitCatalogLocalityTests(unittest.TestCase):
-    """The explicit project route catalog classifies unknown locality —
-    nothing else does (no model-name guessing, no cloud inference, no
-    overwrite of frozen evidence, silent degradation on any catalog problem).
+    """Locality fallback for records WITHOUT frozen evidence: a reserved
+    cloud harness/provider pair classifies as ``cloud`` (the pair itself is
+    the evidence and wins over any catalog), otherwise a UNIQUE explicit
+    project route catalog entry classifies as its declared ``local``/
+    ``cloud``.  Nothing else does (no model-name guessing, no overwrite of
+    frozen evidence, silent degradation on any catalog problem).
     """
 
     LOCAL_ENTRY = {
@@ -361,9 +364,12 @@ class ExplicitCatalogLocalityTests(unittest.TestCase):
         self.routes.parent.mkdir(parents=True, exist_ok=True)
         self.routes.write_text(text, encoding="utf-8")
 
-    def seal_opencode_attempt(self, title: str):
-        """One sealed opencode/qwen4/Qwen4-35B-A3B ledger record, locality
-        NULL — exactly the manual-launch shape the catalog fallback serves."""
+    def seal_opencode_attempt(self, title: str, *, harness: str = "opencode",
+                              provider: str = "qwen4",
+                              model: str = "Qwen4-35B-A3B"):
+        """One sealed ``<harness>/<provider>/<model>`` ledger record,
+        locality NULL — exactly the manual-launch shape the locality
+        fallback serves."""
         task = domain.create_task(self.conn, self.project.id, title,
                                   clock=self.clock)
         task = domain.apply_task_event(
@@ -374,8 +380,8 @@ class ExplicitCatalogLocalityTests(unittest.TestCase):
         stamp = self.clock.now().isoformat()
         ledger = usage.UsageRecord(
             role="worker", source=usage.HARNESS_SESSION_LEDGER_SOURCE,
-            precision="exact", harness="opencode", provider="qwen4",
-            model="Qwen4-35B-A3B", locality=None,
+            precision="exact", harness=harness, provider=provider,
+            model=model, locality=None,
             input_tokens=5_000_000, output_tokens=1_901_922,
             total_tokens=self.TOTAL, cache_tokens=0,
             task_id=task.id, attempt_id=attempt.id, recorded_at=stamp)
@@ -384,14 +390,14 @@ class ExplicitCatalogLocalityTests(unittest.TestCase):
         digest = "a" * 64
         binding = {"attempt_id": attempt.id,
                    "native_session_id": "ses_" + "b" * 26,
-                   "harness": "opencode", "ledger_ref": {"digest": digest}}
+                   "harness": harness, "ledger_ref": {"digest": digest}}
         events.append_event(
             self.conn, "usage.session_binding", project_id=self.project.id,
             task_id=task.id, attempt_id=attempt.id, event_id=binding_id,
             payload_json=json.dumps(binding), clock=self.clock)
         marker = {"attempt_id": attempt.id, "binding_event_id": binding_id,
                   "native_session_id": "ses_" + "b" * 26,
-                  "harness": "opencode", "ledger_digest": digest,
+                  "harness": harness, "ledger_digest": digest,
                   "usage_id": ledger.usage_id, "status": "exact"}
         events.append_event(
             self.conn, "usage.collection_finalized",
@@ -428,6 +434,9 @@ class ExplicitCatalogLocalityTests(unittest.TestCase):
         for view in self.views(task.id):
             self.assertEqual(
                 [item["locality"] for item in view["items"]], ["local"])
+            self.assertEqual(
+                [item["locality_label"] for item in view["items"]],
+                ["local"])
             savings = view["savings"]
             self.assertEqual(savings["local_records"], 1)
             self.assertEqual(savings["locality_unknown_records"], 0)
@@ -437,12 +446,17 @@ class ExplicitCatalogLocalityTests(unittest.TestCase):
                 savings["local_tokens"]["strict_total"], self.TOTAL)
             self.assertEqual(
                 savings["estimated_saved_tokens"], self.TOTAL)
-            # No PriceSnapshot registered: the money stays null + reasons.
-            self.assertIsNone(savings["avoided_cloud_cost_microunits"])
-            self.assertIsNone(savings["estimated"])
-            self.assertTrue(any("PriceSnapshot" in reason
-                                for reason in savings["reasons"]),
-                            savings["reasons"])
+            # No project PriceSnapshot is registered, but the BUILT-IN
+            # default price catalog covers Qwen4-35B-A3B: the money becomes
+            # an explicit estimate — 5_000_000*60_000 + 1_901_922*360_000,
+            # ceiling -> 984_692 microunits (never exact, never a %).
+            self.assertEqual(
+                savings["avoided_cloud_cost_microunits"], 984_692)
+            self.assertIs(savings["estimated"], True)
+            self.assertEqual(savings["price_version"],
+                             "openrouter-2026-12-18")
+            self.assertEqual(savings["currency"], "USD")
+            self.assertEqual(savings["reasons"], [])
 
         # The real HTTP surface serves the same facts (never a 500).
         app = create_app(query_service=self.service)
@@ -457,13 +471,168 @@ class ExplicitCatalogLocalityTests(unittest.TestCase):
         self.assertEqual(body["savings"]["local_records"], 1)
         self.assertEqual(body["savings"]["estimated_saved_tokens"], self.TOTAL)
 
+    def test_unique_cloud_entry_classifies_the_record_as_cloud(self):
+        # The catalog schema is closed (locality is local|cloud), so a UNIQUE
+        # exact match may classify CLOUD too — an explicit declaration, never
+        # an inference.
+        self.write_routes(json.dumps([{**self.LOCAL_ENTRY,
+                                       "locality": "cloud"}]))
+        task, _attempt, _ledger = self.seal_opencode_attempt("cloud-classified")
+
+        strict = usage.strict_task_records(self.conn, self.project.id, task.id)
+        self.assertEqual([row.locality for row in strict], ["cloud"])
+        self.assertEqual(len(usage.strict_task_records(
+            self.conn, self.project.id, task.id, locality="cloud")), 1)
+        self.assertEqual(usage.strict_task_records(
+            self.conn, self.project.id, task.id, locality="local"), ())
+
+        for view in self.views(task.id):
+            self.assertEqual(
+                [item["locality"] for item in view["items"]], ["cloud"])
+            self.assertEqual(
+                [item["locality_label"] for item in view["items"]],
+                ["cloud"])
+            savings = view["savings"]
+            self.assertEqual(savings["cloud_records"], 1)
+            self.assertEqual(savings["local_records"], 0)
+            self.assertEqual(savings["locality_unknown_records"], 0)
+            # no local side -> no token savings, no money, never invented
+            self.assertIsNone(savings["estimated_saved_tokens"])
+            self.assertIsNone(savings["avoided_cloud_cost_microunits"])
+
+    def test_reserved_cloud_pairs_classify_without_events_or_catalog(self):
+        # codex/openai, claude/anthropic, opencode/deepseek are RESERVED
+        # cloud pairs: with NO route catalog and NO route events, the pair
+        # itself is the durable evidence — every record classifies as cloud
+        # on every surface (no model-name guessing involved).
+        self.assertFalse(self.routes.exists())
+        reserved = (("codex", "openai", "gpt-6.3-astra"),
+                    ("claude", "anthropic", "claude-sonnet-5.5"),
+                    ("opencode", "deepseek", "deepseek-flash"))
+        for harness, provider, model in reserved:
+            with self.subTest(pair=harness + "/" + provider):
+                task, _attempt, _ledger = self.seal_opencode_attempt(
+                    f"reserved-{harness}-{provider}",
+                    harness=harness, provider=provider, model=model)
+                strict = usage.strict_task_records(
+                    self.conn, self.project.id, task.id)
+                self.assertEqual([row.locality for row in strict], ["cloud"])
+                task_view = _task_usage_view(
+                    self.service, task.id, role=None, locality=None,
+                    precision=None, since=None, until=None)
+                item, = task_view["items"]
+                self.assertEqual(item["locality"], "cloud")
+                self.assertEqual(item["locality_label"], "cloud")
+        project_view = _project_usage_view(
+            self.service, self.project.id, role=None, locality=None,
+            precision=None, since=None, until=None, limit=None, offset=None)
+        self.assertEqual([item["locality"] for item in project_view["items"]],
+                         ["cloud"] * len(reserved))
+        self.assertEqual([item["locality_label"] for item in project_view["items"]],
+                         ["cloud"] * len(reserved))
+        savings = project_view["savings"]
+        self.assertEqual(savings["cloud_records"], len(reserved))
+        self.assertEqual(savings["local_records"], 0)
+        self.assertEqual(savings["locality_unknown_records"], 0)
+
+    def test_codex_and_claude_harnesses_always_classify_as_cloud(self):
+        # Owner policy: every token from the codex / claude harnesses is a
+        # cloud token, even when a provider spelling is not one of the
+        # reserved pairs and no catalog/route evidence exists.
+        cases = (
+            ("codex", "custom-provider", "custom-codex-model"),
+            ("claude", "custom-provider", "custom-claude-model"),
+        )
+        for harness, provider, model in cases:
+            with self.subTest(harness=harness):
+                task, _attempt, _ledger = self.seal_opencode_attempt(
+                    f"harness-cloud-{harness}", harness=harness,
+                    provider=provider, model=model)
+                strict = usage.strict_task_records(
+                    self.conn, self.project.id, task.id)
+                self.assertEqual([row.locality for row in strict], ["cloud"])
+                task_view = _task_usage_view(
+                    self.service, task.id, role=None, locality=None,
+                    precision=None, since=None, until=None)
+                item, = task_view["items"]
+                self.assertEqual(item["locality"], "cloud")
+                self.assertEqual(item["locality_label"], "cloud")
+        project_view = _project_usage_view(
+            self.service, self.project.id, role=None, locality=None,
+            precision=None, since=None, until=None, limit=None, offset=None)
+        self.assertEqual(len(project_view["items"]), len(cases))
+        self.assertTrue(all(item["locality"] == "cloud"
+                            for item in project_view["items"]))
+        self.assertEqual(
+            project_view["savings"]["cloud_records"], len(cases))
+        self.assertEqual(
+            project_view["savings"]["locality_unknown_records"], 0)
+
+    def test_cloud_model_list_classifies_without_harness_or_pair_match(self):
+        # A model in the explicit default cloud-model list is cloud even on
+        # the opencode harness with an arbitrary provider and no catalog.
+        cases = (
+            ("custom", "gpt-6.3-astra"),
+            ("custom", "gemini-3.8-flash"),
+        )
+        for provider, model in cases:
+            with self.subTest(model=model):
+                task, _attempt, _ledger = self.seal_opencode_attempt(
+                    "cloud-list-" + model, provider=provider, model=model)
+                strict = usage.strict_task_records(
+                    self.conn, self.project.id, task.id)
+                self.assertEqual([row.locality for row in strict], ["cloud"])
+                task_view = _task_usage_view(
+                    self.service, task.id, role=None, locality=None,
+                    precision=None, since=None, until=None)
+                item, = task_view["items"]
+                self.assertEqual(item["locality"], "cloud")
+                self.assertEqual(item["locality_label"], "cloud")
+
+    def test_explicit_local_catalog_entry_wins_over_cloud_model_list(self):
+        # A cloud-list model explicitly declared local by the project catalog
+        # stays local (e.g. a self-hosted model that also exists in the cloud).
+        self.write_routes(json.dumps([{
+            "harness": "opencode", "provider": "custom",
+            "model": "gemini-3.8-flash", "locality": "local",
+            "assurance": 2, "cost_rank": 0}]))
+        task, _attempt, _ledger = self.seal_opencode_attempt(
+            "local-over-cloud-list", provider="custom",
+            model="gemini-3.8-flash")
+        strict = usage.strict_task_records(self.conn, self.project.id, task.id)
+        self.assertEqual([row.locality for row in strict], ["local"])
+        task_view = _task_usage_view(
+            self.service, task.id, role=None, locality=None,
+            precision=None, since=None, until=None)
+        self.assertEqual(task_view["items"][0]["locality_label"], "local")
+
+    def test_reserved_pair_wins_over_an_erroneous_local_catalog_entry(self):
+        # The dispatch router refuses a local entry for a reserved pair; if a
+        # catalog file still carries one, the fallback keeps the SAFE cloud
+        # classification — a reserved pair is never a local route.
+        self.write_routes(json.dumps([{
+            "harness": "codex", "provider": "openai",
+            "model": "gpt-6.3-astra", "locality": "local",
+            "assurance": 1, "cost_rank": 0}]))
+        task, _attempt, _ledger = self.seal_opencode_attempt(
+            "reserved-vs-catalog", harness="codex", provider="openai",
+            model="gpt-6.3-astra")
+        strict = usage.strict_task_records(self.conn, self.project.id, task.id)
+        self.assertEqual([row.locality for row in strict], ["cloud"])
+        task_view = _task_usage_view(
+            self.service, task.id, role=None, locality=None, precision=None,
+            since=None, until=None)
+        self.assertEqual([item["locality_label"] for item in task_view["items"]],
+                         ["cloud"])
+
     def test_catalog_problems_keep_locality_unknown_and_never_error(self):
+        # NOTE: an explicit CATALOG CLOUD entry is no longer a "problem" —
+        # it classifies the record as cloud (see the dedicated tests below);
+        # only ambiguity / malformed / missing evidence stays unknown.
         cases = {
             "bad_json": "[{oops",
             "bad_schema": json.dumps([{"harness": "opencode"}]),
             "no_match": json.dumps([{**self.LOCAL_ENTRY, "model": "other"}]),
-            "cloud_match": json.dumps([{**self.LOCAL_ENTRY,
-                                        "locality": "cloud"}]),
             "multi_match": json.dumps([self.LOCAL_ENTRY, self.LOCAL_ENTRY]),
             "diff_provider": json.dumps([{**self.LOCAL_ENTRY,
                                           "provider": "other"}]),

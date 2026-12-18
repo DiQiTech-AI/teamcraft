@@ -1,0 +1,23 @@
+{
+  "price_version": "project-override-2026-12-18",
+  "currency": "USD",
+  "source": "project_override",
+  "observed_at": "2026-12-18T00:00:00+00:00",
+  "models": {
+    "Qwen4-35B-A3B": {
+      "input": 60000,
+      "output": 360000,
+      "cache": 3000
+    },
+    "gpt-6.3-astra": {
+      "input": 8000000,
+      "output": 40000000,
+      "cache": 400000
+    },
+    "deepseek-flash": {
+      "input": 34000,
+      "output": 460000,
+      "cache": 9000
+    }
+  }
+}

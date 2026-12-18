@@ -842,11 +842,13 @@ def _strict_usage_rows(
 
     Locality authority mirrors :func:`teamcraft.usage.strict_task_records`
     exactly — frozen route/cloud evidence, then the sealed record's own
-    stored locality, then ONLY the project's explicit route catalog via the
-    SHARED :func:`teamcraft.usage._project_route_catalog` /
-    :func:`teamcraft.usage._catalog_local_place` helpers (the catalog never
-    infers cloud; any catalog problem degrades silently to the unchanged
-    NULL locality).  Both projections must stay same-source.
+    stored locality, then ONLY the shared fallback
+    :func:`teamcraft.usage._project_route_catalog` /
+    :func:`teamcraft.usage._locality_fallback_place` helpers (``codex`` /
+    ``claude`` harnesses and reserved cloud pairs classify as ``cloud``; a
+    UNIQUE explicit route-catalog entry classifies as its declared
+    ``local``/``cloud``; any catalog problem degrades silently to the
+    unchanged NULL locality).  Both projections must stay same-source.
     """
     attempts = conn.execute(
         "SELECT a.id,t.id,a.status,a.finished_at,t.created_at,"
@@ -935,14 +937,14 @@ def _strict_usage_rows(
         if sealed and not place:
             place = sealed.locality
         if place is None and sealed is not None:
-            # Explicit-catalog fallback (shared helpers — identical rules to
-            # usage.strict_task_records): frozen evidence wins, the catalog
-            # never infers cloud, any catalog problem degrades silently to
-            # the unchanged NULL locality.
+            # Shared fallback (identical helpers to usage.strict_task_records):
+            # frozen evidence wins, a reserved cloud pair classifies as cloud,
+            # a unique catalog entry as its declared locality, and any catalog
+            # problem degrades silently to the unchanged NULL locality.
             if not route_catalog_read:
                 route_catalog_read = True
                 route_catalog = usage._project_route_catalog(conn, project_id)
-            place = usage._catalog_local_place(route_catalog, sealed)
+            place = usage._locality_fallback_place(route_catalog, sealed)
         if sealed:
             projected[sealed] = usage._with_billing(
                 replace(sealed, locality=place), bills)

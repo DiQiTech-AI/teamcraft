@@ -46,10 +46,13 @@ Lane A5 (M5-05 extension) adds two read-only projections on top of the
 usage ledger views in this router: harness/model grouping
 (``breakdown.by_harness`` / ``by_model`` / ``by_harness_model``) and a
 savings block (``savings``).  The avoided-cloud-cost figure is an ESTIMATE
-that exists only when a registered :class:`teamcraft.usage.PriceSnapshot`
+that exists when the effective price table — the built-in default catalog
+(:mod:`teamcraft.model_prices`), the project's ``.teamcraft/model_prices.json``
+overrides, and registered :class:`teamcraft.usage.PriceSnapshot` events —
 covers the local records (via ``usage.estimate_cost_microunits``); it is
 forever labelled ``estimated`` with its ``price_version`` and coverage, and
-stays ``null`` with explicit reasons otherwise.  The savings block also
+stays ``null`` with explicit reasons otherwise (a corrupt price override
+file fails closed: no invented prices, no 500).  The savings block also
 carries ``estimated_saved_tokens`` — the exact reported local-model tokens
 restated as an explicit token-savings figure (null unless the local side is
 fully known — never 0; never a percentage, never a price).  No percentage
@@ -71,6 +74,7 @@ from fastapi import APIRouter
 
 from .. import delivery as delivery_core
 from .. import domain as domain_core
+from .. import model_prices
 from .. import storage
 from .. import usage as usage_core
 from ..errors import ConflictError, NotFoundError, StorageError, ValidationError
@@ -524,10 +528,13 @@ def _delivery_page_params(
 #   (known sums, unknown counts, completeness labels — NULL never 0);
 # * ``savings`` — local tokens (exact, as reported) vs cloud tokens, and the
 #   AVOIDED cloud cost.  The avoided figure is an ESTIMATE produced only by
-#   ``usage.estimate_cost_microunits`` over REGISTERED PriceSnapshots, is
-#   labelled ``estimated`` with its ``price_version`` and a coverage verdict
-#   (complete/partial + the count of records missing tokens), and stays
-#   ``null`` with explicit reasons when no price is registered, tokens are
+#   ``usage.estimate_cost_microunits`` over the effective price table — the
+#   built-in default catalog (:mod:`teamcraft.model_prices`), the project's
+#   ``.teamcraft/model_prices.json`` overrides, and REGISTERED
+#   PriceSnapshots — is labelled ``estimated`` with its ``price_version`` and
+#   a coverage verdict (complete/partial + the count of records missing
+#   tokens), and stays ``null`` with explicit reasons when a price is
+#   unavailable (bad/invalid price authorities fail closed), tokens are
 #   missing, or currencies mix.  Nothing here computes a percentage: the
 #   unconditional "saved 80%" claim has no representation on this surface.
 # ---------------------------------------------------------------------------
@@ -607,16 +614,32 @@ def _snapshot_sort_key(
         timezone.utc), snapshot.price_version)
 
 
+def _project_repo_path(conn: sqlite3.Connection, project_id: str) -> str | None:
+    """The project's durable ``repo_path`` (where ``.teamcraft`` lives), or
+    ``None`` when the project is unknown / carries no repo path.  Read-only."""
+
+    row = conn.execute(
+        "SELECT repo_path FROM projects WHERE id = ?", (project_id,)).fetchone()
+    return None if row is None or not row[0] else str(row[0])
+
+
 def _price_snapshots_by_model(
     conn: sqlite3.Connection, project_id: str,
 ) -> tuple[dict[str, usage_core.PriceSnapshot], str | None]:
-    """Latest registered snapshot per model, or ``({}, reason)`` on failure.
+    """Effective price table per model, or ``({}, reason)`` on failure.
 
-    Mirrors ``usage.latest_price_snapshot``'s newest-per-model choice.  A
-    stored snapshot that no longer re-proves itself is an integrity conflict:
-    pricing then stays UNAVAILABLE (never invented), but the usage view keeps
-    serving its ledger facts — one bad price row must not take down the
-    whole panel.
+    Merge order per model (later wins): the built-in DEFAULT catalog
+    (:mod:`teamcraft.model_prices`, in code — never written to the DB), the
+    project's ``.teamcraft/model_prices.json`` overrides, then the newest
+    REGISTERED snapshot per model (mirroring
+    ``usage.latest_price_snapshot``'s newest-per-model choice).  Defaults
+    nothing overrides are preserved.
+
+    Both price authorities fail CLOSED: a registered snapshot that no longer
+    re-proves itself is an integrity conflict, and a corrupt/invalid override
+    file is a config conflict — in either case pricing stays UNAVAILABLE
+    (never invented, no 500) while the usage view keeps serving its ledger
+    facts and the token-savings figures.
     """
 
     try:
@@ -630,7 +653,16 @@ def _price_snapshots_by_model(
         current = latest.get(snapshot.model)
         if current is None or _snapshot_sort_key(snapshot) > _snapshot_sort_key(current):
             latest[snapshot.model] = snapshot
-    return latest, None
+    try:
+        effective = model_prices.effective_price_snapshots(
+            latest.values(),
+            project_root=_project_repo_path(conn, project_id))
+    except ValidationError:
+        return {}, ("the project price override file"
+                    " (.teamcraft/model_prices.json) is invalid — cost"
+                    " derivation disabled (prices are never invented; fix or"
+                    " remove the file to re-enable estimates)")
+    return effective, None
 
 
 def _usage_savings_dto(
@@ -641,11 +673,13 @@ def _usage_savings_dto(
     """The savings panel numbers — exact tokens vs one honest estimate.
 
     ``avoided_cloud_cost_microunits`` is non-null ONLY when every local
-    record is estimable (complete tokens + a registered snapshot + compatible
-    rates/currency): a partially priced total is exactly the "saved X %"
-    mirage the roadmap refuses, so any gap keeps the figure NULL and states
-    the reason.  The figure, when present, is forever an ``estimated``
-    derivation labelled with the snapshot ``price_version``(s) it used.
+    record is estimable (complete tokens + a price in the effective table —
+    built-in default catalog, project ``.teamcraft/model_prices.json``
+    override, or registered PriceSnapshot — plus compatible rates/currency):
+    a partially priced total is exactly the "saved X %" mirage the roadmap
+    refuses, so any gap keeps the figure NULL and states the reason.  The
+    figure, when present, is forever an ``estimated`` derivation labelled
+    with the ``price_version``(s) it used.
     """
 
     local = [record for record in records if record.locality == "local"]
@@ -685,6 +719,11 @@ def _usage_savings_dto(
     # is never a percentage and never money.
     estimated_saved_tokens = local_tokens["strict_total"]
 
+    complete = (bool(local) and snapshot_error is None
+                and missing_token_records == 0 and unpriced_records == 0
+                and len(currencies) <= 1 and bool(estimates))
+    avoided = sum(estimates) if complete else None
+
     reasons: list[str] = []
     if snapshot_error is not None:
         reasons.append(snapshot_error)
@@ -699,20 +738,15 @@ def _usage_savings_dto(
                 " sum is never presented as a total")
         if not snapshots:
             reasons.append(
-                "no registered PriceSnapshot in this project — avoided cloud"
-                " cost stays unavailable (prices are never invented, and no"
-                " fixed percentage is ever claimed)")
-            if estimated_saved_tokens is not None:
-                reasons.append(
-                    "token savings are shown from exact local tokens"
-                    " (estimated_saved_tokens); the monetary estimate needs a"
-                    " registered PriceSnapshot")
+                "no price catalog or registered PriceSnapshot is available —"
+                " avoided cloud cost stays unavailable (prices are never"
+                " invented, and no fixed percentage is ever claimed)")
         else:
             unpriced_models = sorted({record.model for record in local
                                       if record.model
                                       and record.model not in snapshots})
             if unpriced_models:
-                reasons.append("no registered PriceSnapshot for local"
+                reasons.append("no PriceSnapshot for local"
                                " model(s): " + ", ".join(unpriced_models))
         if unpriced_records:
             reasons.append(
@@ -723,21 +757,24 @@ def _usage_savings_dto(
         if len(currencies) > 1:
             reasons.append("estimates span multiple currencies — never"
                            " merged into one number")
+        if avoided is None and estimated_saved_tokens is not None:
+            reasons.append(
+                "token savings are shown from exact local tokens"
+                " (estimated_saved_tokens); the monetary estimate needs a"
+                " PriceSnapshot covering every local model")
 
-    complete = (bool(local) and snapshot_error is None
-                and missing_token_records == 0 and unpriced_records == 0
-                and len(currencies) <= 1 and bool(estimates))
-    avoided = sum(estimates) if complete else None
     price_versions = sorted(versions)
     return {
         "basis": ("local tokens (exact, as reported) vs cloud tokens; the"
-                  " avoided cloud cost is an ESTIMATE derived only from"
-                  " registered PriceSnapshots via"
-                  " usage.estimate_cost_microunits — never a fixed"
-                  " percentage, never invented; estimated_saved_tokens"
-                  " restates the exact reported local tokens as an explicit"
-                  " token-savings figure (NULL unless the local side is"
-                  " fully known) — never a percentage, never a price"),
+                  " avoided cloud cost is an ESTIMATE derived from the"
+                  " effective price table (built-in default catalog + project"
+                  " .teamcraft/model_prices.json overrides + registered"
+                  " PriceSnapshots) via usage.estimate_cost_microunits —"
+                  " never a fixed percentage, never invented;"
+                  " estimated_saved_tokens restates the exact reported local"
+                  " tokens as an explicit token-savings figure (NULL unless"
+                  " the local side is fully known) — never a percentage,"
+                  " never a price"),
         "local_records": len(local),
         "cloud_records": len(cloud),
         "locality_unknown_records": unknown_locality,
@@ -809,10 +846,12 @@ def _usage_enrichment(
             "by_harness/by_model/by_harness_model group the WHOLE filtered"
             " ledger set (pagination narrows items only); NULL harness/model"
             " stays a visible 'unavailable' group, never dropped",
-            "savings.avoided_cloud_cost_microunits is an estimate from"
-            " registered PriceSnapshots only — null with reasons when no"
-            " price is registered, tokens are missing, or currencies mix;"
-            " no percentage saving is ever computed or claimed",
+            "savings.avoided_cloud_cost_microunits is an estimate from the"
+            " effective price table (built-in default catalog + project"
+            " .teamcraft/model_prices.json overrides + registered"
+            " PriceSnapshots) — null with reasons when a local model is"
+            " unpriced, tokens are missing, or currencies mix; no percentage"
+            " saving is ever computed or claimed",
             "savings.estimated_saved_tokens restates the EXACT reported"
             " local-model tokens as an explicit token-savings figure;"
             " null unless the local side is fully known (never 0), never a"

@@ -296,7 +296,8 @@ function usageRowsTable(items) {
       el("span", r.role || "—", "tag muted"),
       el("code", r.harness || "未上报"),
       el("code", r.model || "未上报"),
-      el("span", r.locality_label || "未上报", "tag " + (r.locality ? "ok" : "muted")),
+      el("span", r.locality_label || "未上报",
+        "tag " + (r.locality === "local" ? "ok" : r.locality === "cloud" ? "warn" : "muted")),
       el("span", r.precision || "—", "tag " + (r.precision === "exact" ? "ok" : r.precision === "estimated" ? "warn" : "bad")),
       usageQtyText(q.input_tokens), usageQtyText(q.output_tokens), usageQtyText(q.total_tokens),
       (q.cost_microunits && q.cost_microunits.available

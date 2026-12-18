@@ -909,17 +909,33 @@ def _with_billing(record, bills):
 
 
 # ---------------------------------------------------------------------------
-# Explicit route-catalog locality fallback (read-only, opt-in)
+# Locality fallback for records without frozen evidence (read-only, opt-in)
 #
 # An Attempt launched WITHOUT a frozen ``route.decided`` /
 # ``scheduler.cloud_reserved`` evidence trail leaves its sealed/strict usage
-# records with ``locality = NULL`` — unknown, never guessed.  When the project
-# itself declares an explicit route catalog (``<repo_path>/.teamcraft/routes.
-# json``, the same strictly parsed file the dispatch router uses), that
-# declaration is durable project evidence and may classify an otherwise
-# unknown record as LOCAL.  The catalog never infers CLOUD (missing cloud
-# evidence stays unknown, exactly as before), never matches on model-name
-# strings, and any catalog problem degrades silently to the unchanged NULL.
+# records with ``locality = NULL`` — unknown, never guessed.  Two durable,
+# explicit signals may classify such a record (:func:`_locality_fallback_place`,
+# shared by :func:`strict_task_records` and
+# :func:`teamcraft.query._strict_usage_rows`):
+#
+# * the ``codex`` / ``claude`` HARNESSES are cloud harnesses: all their
+#   tokens classify as ``cloud`` regardless of provider spelling;
+# * otherwise a RESERVED cloud harness/provider pair (:func:`teamcraft.
+#   providers.is_reserved_pair` — codex/openai, claude/anthropic,
+#   opencode/deepseek): the pair itself is the evidence, so the record
+#   classifies as ``cloud``.  Reserved cloud classification wins even over a
+#   catalog entry that wrongly claims ``local`` (a reserved pair is never a
+#   local route — the dispatch router refuses one outright), and nothing here
+#   guesses from model-name strings;
+# * otherwise the project's explicit route catalog (``<repo_path>/.teamcraft/
+#   routes.json``, the same strictly parsed file the dispatch router uses):
+#   a UNIQUE entry whose ``(harness, provider, model)`` exactly equals the
+#   record's identity classifies the record as that entry's declared
+#   ``locality`` (``local`` or ``cloud`` — the catalog schema is closed).
+#
+# Frozen evidence always wins, the sealed record's own stored locality always
+# wins over the fallback, ambiguity (no match / multiple matches / incomplete
+# identity) and any catalog problem degrade silently to the unchanged NULL.
 # ---------------------------------------------------------------------------
 
 def _project_route_catalog(conn: storage.TeamCraftConnection, project_id: str):
@@ -947,25 +963,54 @@ def _project_route_catalog(conn: storage.TeamCraftConnection, project_id: str):
         return None
 
 
-def _catalog_local_place(catalog: Any, record: UsageRecord | None) -> str | None:
-    """Explicit-catalog locality fallback for one record (pure, read-only).
+def _locality_fallback_place(catalog: Any, record: UsageRecord | None) -> str | None:
+    """Locality fallback for one record WITHOUT frozen evidence (pure, read-only).
 
-    Returns ``"local"`` ONLY when the catalog holds a UNIQUE entry whose
-    ``(harness, provider, model)`` exactly equals the record's identity and
-    whose ``locality`` is ``"local"``.  No match, multiple matches, a cloud
-    match, or an incomplete identity all stay ``None`` — the catalog never
-    infers ``cloud``, and ambiguity never becomes a classification.
+    Callers run this ONLY when neither frozen ``route.decided`` /
+    ``scheduler.cloud_reserved`` evidence nor the sealed record's own stored
+    locality exists.  Resolution order:
+
+    * the ``codex`` / ``claude`` harnesses are cloud harnesses: all tokens
+      from them classify as ``cloud`` (regardless of provider spelling);
+    * otherwise a RESERVED cloud harness/provider pair (:func:`teamcraft.
+      providers.is_reserved_pair`, e.g. codex/openai, claude/anthropic,
+      opencode/deepseek) classifies as ``cloud`` — the pair is the evidence,
+      never a model-name guess, and it wins even over a catalog entry that
+      wrongly declares ``local`` (reserved pairs are never local routes);
+    * otherwise a UNIQUE explicit catalog entry whose ``(harness, provider,
+      model)`` exactly equals the record's identity classifies the record as
+      that entry's declared ``locality`` (``local`` or ``cloud``; an explicit
+      local catalog entry wins over the cloud model list);
+    * otherwise a model in the explicit default cloud-model list
+      (:func:`teamcraft.model_prices.default_cloud_models`) classifies as
+      ``cloud``;
+    * no match, multiple ambiguous catalog matches, an incomplete identity,
+      or a missing/broken catalog all stay ``None`` — ambiguity never becomes
+      a classification.
     """
 
-    if (catalog is None or record is None or record.harness is None
-            or record.provider is None or record.model is None):
+    if record is None or record.harness is None:
         return None
-    triple = (record.harness, record.provider, record.model)
-    matches = [entry for entry in catalog
-               if (entry.harness, entry.provider, entry.model) == triple]
-    if len(matches) != 1 or matches[0].locality != "local":
-        return None
-    return "local"
+    from . import model_prices, providers
+
+    if record.harness in model_prices.CLOUD_HARNESSES:
+        return "cloud"
+    if record.provider is not None and providers.is_reserved_pair(
+            record.harness, record.provider):
+        return "cloud"
+    if record.provider is not None and record.model is not None and catalog is not None:
+        triple = (record.harness, record.provider, record.model)
+        matches = [entry for entry in catalog
+                   if (entry.harness, entry.provider, entry.model) == triple]
+        if len(matches) > 1:
+            return None
+        if len(matches) == 1:
+            place = matches[0].locality
+            return place if place in USAGE_LOCALITIES else None
+    if record.model is not None and model_prices.is_cloud_model(
+            record.model, harness=record.harness):
+        return "cloud"
+    return None
 
 
 def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
@@ -975,9 +1020,11 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
 
     Locality authority per Attempt, in order: frozen ``route.decided`` /
     ``scheduler.cloud_reserved`` evidence; the sealed ledger record's own
-    stored locality; and ONLY then the project's explicit route catalog
-    (:func:`_project_route_catalog`), which can classify an otherwise unknown
-    record as ``local`` but never infers ``cloud``.  Any catalog problem
+    stored locality; and ONLY then the shared fallback
+    (:func:`_locality_fallback_place`, over the project's explicit route
+    catalog :func:`_project_route_catalog` and the reserved cloud pairs): a
+    reserved cloud pair classifies as ``cloud``, a UNIQUE catalog entry
+    classifies as its declared ``local``/``cloud``.  Any catalog problem
     degrades silently — the record keeps its NULL locality.
     """
     from . import domain, harness_usage
@@ -1065,13 +1112,14 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
         if sealed and not place:
             place = sealed.locality
         if place is None and sealed is not None:
-            # Explicit-catalog fallback ONLY: frozen evidence above always
-            # wins, the catalog never infers cloud, and any catalog problem
-            # degrades silently to the unchanged NULL locality.
+            # Shared fallback ONLY: frozen evidence above always wins; a
+            # reserved cloud pair classifies as cloud, a unique catalog entry
+            # as its declared locality, and any catalog problem degrades
+            # silently to the unchanged NULL locality.
             if not route_catalog_read:
                 route_catalog_read = True
                 route_catalog = _project_route_catalog(conn, project_id)
-            place = _catalog_local_place(route_catalog, sealed)
+            place = _locality_fallback_place(route_catalog, sealed)
         if sealed and selected(sealed):
             result.append(_with_billing(replace(sealed, locality=place), bills))
         elif status in domain.TERMINAL_ATTEMPT_STATUSES or requested or marker is not None:

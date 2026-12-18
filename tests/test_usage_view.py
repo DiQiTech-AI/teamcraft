@@ -11,13 +11,16 @@ The contract pinned here (roadmap M5-05 extension, "cloud = harness CLI"):
 * ``savings.local_tokens`` / ``cloud_tokens`` are exact REPORTED figures:
   NULL stays NULL (never zero), partial sides keep the strict total NULL
   and label how many contributors were unknown.
-* ``savings.avoided_cloud_cost_microunits`` is an ESTIMATE that exists only
-  when a registered PriceSnapshot covers every local record and its tokens
-  are complete (``usage.estimate_cost_microunits``); it is labelled
-  ``estimated`` with its ``price_version`` and a coverage verdict
-  (complete/partial + the count of records missing tokens).  With no price
-  registered it stays null WITH reasons — never a number.  A partially
-  priced total is never presented as a total either.
+* ``savings.avoided_cloud_cost_microunits`` is an ESTIMATE that exists when
+  the effective price table covers every local record and its tokens are
+  complete (``usage.estimate_cost_microunits``): the built-in default
+  catalog (:mod:`teamcraft.model_prices`), the project's
+  ``.teamcraft/model_prices.json`` overrides, and registered PriceSnapshots.
+  It is labelled ``estimated`` with its ``price_version`` and a coverage
+  verdict (complete/partial + the count of records missing tokens).  With no
+  price for a local model it stays null WITH reasons — never a number; a
+  corrupt override file fails closed (prices unavailable, tokens still
+  shown).  A partially priced total is never presented as a total either.
 * No percentage saving is ever emitted: nothing on this surface computes an
   unconditional "saved 80%" claim, and the web/next assets never hardcode
   one.
@@ -46,7 +49,7 @@ try:  # the API needs the web stack; asset tests stay runnable without it
 except ImportError:  # pragma: no cover - depends on CI install order
     WEB_AVAILABLE = False
 
-from teamcraft import domain, fresh_start, storage, usage
+from teamcraft import domain, fresh_start, model_prices, storage, usage
 
 ERROR_KEYS = {"code", "message", "details", "request_id"}
 NEXT_DIR = (Path(__file__).resolve().parents[1] / "teamcraft" / "api"
@@ -116,6 +119,14 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
 
     def _record(self, project_id: str, record: usage.UsageRecord) -> None:
         usage.record_usage(self.conn, project_id, record)
+
+    def _write_price_override(self, name: str, document: dict) -> None:
+        """One ``<repo>/.teamcraft/model_prices.json`` for fixture ``name``."""
+        directory = os.path.join(self.root, "repos", name, ".teamcraft")
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, "model_prices.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump(document, handle)
 
     def _seed(self) -> dict:
         fx: dict = {}
@@ -190,6 +201,48 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         usage.record_price_snapshot(
             self.conn, fx["taskscope"],
             _snapshot(observed_at="2026-11-28T00:00:00+00:00"))
+        # -- defaults: a local record the BUILT-IN catalog already prices --
+        # Qwen4-35B-A3B: 1e6*60_000 + 1e5*360_000 + 0 = 9.6e10 -> 96_000
+        fx["defaults"] = self._project("defaults")
+        self._record(fx["defaults"], usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="opencode", model="Qwen4-35B-A3B", locality="local",
+            input_tokens=1_000_000, output_tokens=100_000, cache_tokens=0,
+            total_tokens=1_100_000, recorded_at=STAMP))
+
+        # -- override: same facts, a project price override file -----------
+        # Qwen4-35B-A3B @ custom rates: 1e6*120_000 + 1e5*720_000 -> 192_000
+        fx["override"] = self._project("override")
+        self._write_price_override(
+            "override", {
+                "price_version": "custom-override-1",
+                "currency": "USD",
+                "source": "project_override",
+                "observed_at": "2026-12-18T00:00:00+00:00",
+                "models": {"Qwen4-35B-A3B": {
+                    "input": 120_000, "output": 720_000, "cache": 6_000}},
+            })
+        self._record(fx["override"], usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="opencode", model="Qwen4-35B-A3B", locality="local",
+            input_tokens=1_000_000, output_tokens=100_000, cache_tokens=0,
+            total_tokens=1_100_000,
+            recorded_at="2026-12-01T09:00:01+00:00"))
+
+        # -- badcfg: a CORRUPT override file fails closed (never a 500) ----
+        fx["badcfg"] = self._project("badcfg")
+        bad_dir = os.path.join(self.root, "repos", "badcfg", ".teamcraft")
+        os.makedirs(bad_dir, exist_ok=True)
+        with open(os.path.join(bad_dir, "model_prices.json"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("[{oops")
+        self._record(fx["badcfg"], usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="opencode", model="Qwen4-35B-A3B", locality="local",
+            input_tokens=1_000_000, output_tokens=100_000, cache_tokens=0,
+            total_tokens=1_100_000,
+            recorded_at="2026-12-01T09:00:02+00:00"))
+
         # fx["empty"] stays empty on purpose: unavailable, never zero.
         return fx
 
@@ -293,7 +346,8 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
     def test_no_percentage_saving_is_ever_emitted(self) -> None:
         """The unconditional "saved 80%" claim has no representation."""
 
-        for key in ("priced", "unpriced", "partial", "empty"):
+        for key in ("priced", "unpriced", "partial", "empty", "defaults",
+                    "override", "badcfg"):
             payload = self.project_usage(key)
             serialized = json.dumps(payload)
             self.assertNotIn("%", serialized,
@@ -327,6 +381,59 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         self.assertEqual(savings["coverage"]["unpriced_records"], 1)
         self.assertIsNone(savings["price_version"])
         self.assertEqual(savings["price_versions"], [])
+
+    # -- savings: the built-in default catalog prices known models ---------
+
+    def test_default_catalog_estimates_local_qwen_record(self) -> None:
+        """No snapshot registered, yet the default catalog prices the model."""
+
+        savings = self.project_usage("defaults")["savings"]
+        self.assertIsNotNone(savings["avoided_cloud_cost_microunits"])
+        self.assertEqual(savings["avoided_cloud_cost_microunits"], 96_000)
+        self.assertIs(savings["estimated"], True)  # forever an estimate
+        self.assertEqual(savings["price_version"], "openrouter-2026-12-18")
+        self.assertEqual(savings["price_versions"], ["openrouter-2026-12-18"])
+        self.assertEqual(savings["currency"], "USD")
+        self.assertEqual(savings["reasons"], [])
+        self.assertEqual(savings["coverage"]["status"], "complete")
+        # token savings restate the exact reported local tokens
+        self.assertEqual(savings["estimated_saved_tokens"], 1_100_000)
+
+    def test_project_override_file_changes_the_estimate(self) -> None:
+        savings = self.project_usage("override")["savings"]
+        self.assertEqual(savings["avoided_cloud_cost_microunits"], 192_000)
+        self.assertIs(savings["estimated"], True)
+        self.assertEqual(savings["price_version"], "custom-override-1")
+        self.assertEqual(savings["currency"], "USD")
+        self.assertEqual(savings["reasons"], [])
+        # the override is per-project: the built-in table stays untouched
+        self.assertEqual(
+            model_prices.default_price_snapshots()["Qwen4-35B-A3B"]
+            .rates["input"], 60_000)
+
+    def test_bad_override_config_fails_closed_without_breaking_tokens(self) -> None:
+        # A corrupt .teamcraft/model_prices.json disables cost derivation
+        # (prices are never invented) but must NOT 500 and must NOT hide the
+        # exact token facts.
+        body = self.project_usage("badcfg")
+        savings = body["savings"]
+        self.assertIsNone(savings["avoided_cloud_cost_microunits"])
+        self.assertIsNone(savings["estimated"])
+        self.assertTrue(savings["reasons"])
+        self.assertTrue(any("model_prices.json" in reason
+                            for reason in savings["reasons"]),
+                        savings["reasons"])
+        self.assertIn("unavailable", savings["label"])
+        # token savings still show: exact local tokens are not prices
+        self.assertEqual(savings["estimated_saved_tokens"], 1_100_000)
+        self.assertEqual(savings["local_tokens"]["known_sum"], 1_100_000)
+
+    def test_default_catalog_does_not_cover_unknown_models(self) -> None:
+        # m-noprice stays null: the default catalog is explicit, never a guess
+        self.assertNotIn("m-noprice", model_prices.default_price_snapshots())
+        savings = self.project_usage("unpriced")["savings"]
+        self.assertIsNone(savings["avoided_cloud_cost_microunits"])
+        self.assertIsNone(savings["estimated"])
 
     # -- savings: partial coverage is labelled, never summed -------------------
 
@@ -455,6 +562,17 @@ class NextUsageAssetTests(unittest.TestCase):
         self.assertNotIn("80%", js)
         self.assertNotIn("省 80", js)
         # the panel must not compute or render ANY percentage character
+        self.assertNotIn("%", js)
+
+    def test_usage_rows_table_distinguishes_local_and_cloud_labels(self) -> None:
+        # locality renders through the tag system: local -> ok, cloud -> a
+        # distinct visible (warn) tag, unknown -> muted "unavailable" text.
+        js = self.read("app.js")
+        self.assertIn('r.locality === "local" ? "ok"', js)
+        self.assertIn('r.locality === "cloud" ? "warn"', js)
+        self.assertIn("locality_label", js)  # the API label, not a guess
+        for sink in FORBIDDEN_SINKS:
+            self.assertNotIn(sink, js)
         self.assertNotIn("%", js)
 
     def test_savings_panel_renders_token_savings_from_the_savings_field(self) -> None:
