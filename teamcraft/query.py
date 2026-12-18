@@ -839,6 +839,14 @@ def _strict_usage_rows(
     The core reader re-decodes the entire project per task and raises on
     corrupt rows. Keep append order and original event identities here,
     including when a projected locality or billing source changes the digest.
+
+    Locality authority mirrors :func:`teamcraft.usage.strict_task_records`
+    exactly — frozen route/cloud evidence, then the sealed record's own
+    stored locality, then ONLY the project's explicit route catalog via the
+    SHARED :func:`teamcraft.usage._project_route_catalog` /
+    :func:`teamcraft.usage._catalog_local_place` helpers (the catalog never
+    infers cloud; any catalog problem degrades silently to the unchanged
+    NULL locality).  Both projections must stay same-source.
     """
     attempts = conn.execute(
         "SELECT a.id,t.id,a.status,a.finished_at,t.created_at,"
@@ -867,6 +875,11 @@ def _strict_usage_rows(
             evidence.setdefault(aid, []).append((eid, kind, owner, raw))
 
     missing = []
+    # Lazy, read at most once per projection: the explicit route catalog is
+    # only needed when some Attempt has no frozen locality evidence at all
+    # (shared with usage.strict_task_records — one implementation, both paths).
+    route_catalog = None
+    route_catalog_read = False
     for aid, tid, status, finished, created, member_role in attempts:
         group = groups[aid]
         bindings = {}
@@ -919,9 +932,20 @@ def _strict_usage_rows(
             elif row.source_attests_cost:
                 bills.append(row)
         place = "cloud" if cloud else "local" if local else None
+        if sealed and not place:
+            place = sealed.locality
+        if place is None and sealed is not None:
+            # Explicit-catalog fallback (shared helpers — identical rules to
+            # usage.strict_task_records): frozen evidence wins, the catalog
+            # never infers cloud, any catalog problem degrades silently to
+            # the unchanged NULL locality.
+            if not route_catalog_read:
+                route_catalog_read = True
+                route_catalog = usage._project_route_catalog(conn, project_id)
+            place = usage._catalog_local_place(route_catalog, sealed)
         if sealed:
             projected[sealed] = usage._with_billing(
-                replace(sealed, locality=place or sealed.locality), bills)
+                replace(sealed, locality=place), bills)
         elif status in TERMINAL_ATTEMPT_STATUSES or requested or marker is not None:
             missing.append(usage.UsageRecord(
                 role=role, source=usage.HARNESS_SESSION_LEDGER_SOURCE, precision="unavailable",

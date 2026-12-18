@@ -273,6 +273,11 @@ function usageTokenSideText(t) {
   if (t.unknown_count) return base + "（部分 — " + t.unknown_count + "/" + t.records + " 条未知）";
   return base + "（exact — 全部记录已上报）";
 }
+function usageSavedTokensText(s) {
+  const v = s ? s.estimated_saved_tokens : null;
+  if (v == null) return "unavailable — 本地 token 不全或无本地记录（非 0）";
+  return String(v) + "（本地模型节省 token 预估 · exact 上报，非价格、非百分比）";
+}
 function usageGroupTable(bucket) {
   const keys = Object.keys(bucket || {}).sort();
   if (!keys.length) return el("p", "暂无分组记录", "empty");
@@ -325,13 +330,14 @@ function usageSavingsPanel(s) {
   body.append(
     fields([
       ["本地 tokens（exact）", usageTokenSideText(s.local_tokens)],
+      ["本地模型节省 tokens（估算）", usageSavedTokensText(s)],
       ["云 tokens", usageTokenSideText(s.cloud_tokens)],
       ["本地性未知记录", s.locality_unknown_records + " 条（可见，绝不假定）"],
       ["覆盖度", covText],
     ]),
     costLine,
     el("p", s.label || "", "muted"),
-    el("p", "节省面板只展示由注册 PriceSnapshot 推导的估算值（estimated + price_version + 覆盖度）；绝不展示无条件百分比节省。", "muted"));
+    el("p", "节省面板的 token 节省是本地模型 exact 上报 tokens 的预估（非价格、非百分比）；金额估算只展示由注册 PriceSnapshot 推导的值（estimated + price_version + 覆盖度）；绝不展示无条件百分比节省。", "muted"));
   return card("节省面板（estimated）", body);
 }
 function usageView() {

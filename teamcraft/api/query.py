@@ -49,9 +49,12 @@ savings block (``savings``).  The avoided-cloud-cost figure is an ESTIMATE
 that exists only when a registered :class:`teamcraft.usage.PriceSnapshot`
 covers the local records (via ``usage.estimate_cost_microunits``); it is
 forever labelled ``estimated`` with its ``price_version`` and coverage, and
-stays ``null`` with explicit reasons otherwise.  No percentage saving is
-ever computed or emitted here — an unconditional "saved 80%" claim is
-structurally impossible on this surface.
+stays ``null`` with explicit reasons otherwise.  The savings block also
+carries ``estimated_saved_tokens`` — the exact reported local-model tokens
+restated as an explicit token-savings figure (null unless the local side is
+fully known — never 0; never a percentage, never a price).  No percentage
+saving is ever computed or emitted here — an unconditional "saved 80%"
+claim is structurally impossible on this surface.
 """
 
 from __future__ import annotations
@@ -671,6 +674,17 @@ def _usage_savings_dto(
         else:
             unpriced_records += 1
 
+    local_tokens = _usage_token_side_dto(
+        local, empty_label="unavailable — no local usage records (not zero)")
+    cloud_tokens = _usage_token_side_dto(
+        cloud, empty_label="unavailable — no cloud usage records (not zero)")
+    # An explicit, honest TOKEN-savings figure: the exact reported local
+    # token count re-expressed as the tokens saved by running on explicitly
+    # local models.  It follows the local side's strict_total discipline —
+    # NULL (never 0) unless every local record reported its tokens — and it
+    # is never a percentage and never money.
+    estimated_saved_tokens = local_tokens["strict_total"]
+
     reasons: list[str] = []
     if snapshot_error is not None:
         reasons.append(snapshot_error)
@@ -688,6 +702,11 @@ def _usage_savings_dto(
                 "no registered PriceSnapshot in this project — avoided cloud"
                 " cost stays unavailable (prices are never invented, and no"
                 " fixed percentage is ever claimed)")
+            if estimated_saved_tokens is not None:
+                reasons.append(
+                    "token savings are shown from exact local tokens"
+                    " (estimated_saved_tokens); the monetary estimate needs a"
+                    " registered PriceSnapshot")
         else:
             unpriced_models = sorted({record.model for record in local
                                       if record.model
@@ -715,14 +734,17 @@ def _usage_savings_dto(
                   " avoided cloud cost is an ESTIMATE derived only from"
                   " registered PriceSnapshots via"
                   " usage.estimate_cost_microunits — never a fixed"
-                  " percentage, never invented"),
+                  " percentage, never invented; estimated_saved_tokens"
+                  " restates the exact reported local tokens as an explicit"
+                  " token-savings figure (NULL unless the local side is"
+                  " fully known) — never a percentage, never a price"),
         "local_records": len(local),
         "cloud_records": len(cloud),
         "locality_unknown_records": unknown_locality,
-        "local_tokens": _usage_token_side_dto(
-            local, empty_label="unavailable — no local usage records (not zero)"),
-        "cloud_tokens": _usage_token_side_dto(
-            cloud, empty_label="unavailable — no cloud usage records (not zero)"),
+        "local_tokens": local_tokens,
+        "cloud_tokens": cloud_tokens,
+        # NULL when the local side is unknown or partial — never 0.
+        "estimated_saved_tokens": estimated_saved_tokens,
         "avoided_cloud_cost_microunits": avoided,
         # NULL, never false-as-exact: no figure means nothing to label.
         "estimated": True if avoided is not None else None,
@@ -791,6 +813,10 @@ def _usage_enrichment(
             " registered PriceSnapshots only — null with reasons when no"
             " price is registered, tokens are missing, or currencies mix;"
             " no percentage saving is ever computed or claimed",
+            "savings.estimated_saved_tokens restates the EXACT reported"
+            " local-model tokens as an explicit token-savings figure;"
+            " null unless the local side is fully known (never 0), never a"
+            " percentage, never a price",
         ],
     }
 

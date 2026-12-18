@@ -53,6 +53,7 @@ import json
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from . import escalation, events, storage
@@ -907,10 +908,78 @@ def _with_billing(record, bills):
                    currency=bill.currency, price_version=bill.price_version)
 
 
+# ---------------------------------------------------------------------------
+# Explicit route-catalog locality fallback (read-only, opt-in)
+#
+# An Attempt launched WITHOUT a frozen ``route.decided`` /
+# ``scheduler.cloud_reserved`` evidence trail leaves its sealed/strict usage
+# records with ``locality = NULL`` — unknown, never guessed.  When the project
+# itself declares an explicit route catalog (``<repo_path>/.teamcraft/routes.
+# json``, the same strictly parsed file the dispatch router uses), that
+# declaration is durable project evidence and may classify an otherwise
+# unknown record as LOCAL.  The catalog never infers CLOUD (missing cloud
+# evidence stays unknown, exactly as before), never matches on model-name
+# strings, and any catalog problem degrades silently to the unchanged NULL.
+# ---------------------------------------------------------------------------
+
+def _project_route_catalog(conn: storage.TeamCraftConnection, project_id: str):
+    """Read-only: the project's explicit route catalog, or ``None``.
+
+    ``<repo_path>/.teamcraft/routes.json`` is parsed by
+    :func:`teamcraft.dispatch_routing.load_catalog` (strict closed schema,
+    read-only).  ANY failure — missing file, unreadable/non-UTF-8 content,
+    malformed JSON or schema, unknown project — degrades to ``None``: the
+    fallback is opt-in by explicit catalog, must never break a usage read,
+    must never leak catalog content, and writes nothing.
+    """
+
+    try:
+        row = conn.execute(
+            "SELECT repo_path FROM projects WHERE id = ?",
+            (project_id,)).fetchone()
+        repo_path = "" if row is None or not row[0] else str(row[0])
+        if not repo_path:
+            return None
+        from . import dispatch_routing
+        return dispatch_routing.load_catalog(
+            Path(repo_path) / ".teamcraft" / dispatch_routing.CATALOG_FILENAME)
+    except Exception:  # silent by contract: unknown locality stays NULL
+        return None
+
+
+def _catalog_local_place(catalog: Any, record: UsageRecord | None) -> str | None:
+    """Explicit-catalog locality fallback for one record (pure, read-only).
+
+    Returns ``"local"`` ONLY when the catalog holds a UNIQUE entry whose
+    ``(harness, provider, model)`` exactly equals the record's identity and
+    whose ``locality`` is ``"local"``.  No match, multiple matches, a cloud
+    match, or an incomplete identity all stay ``None`` — the catalog never
+    infers ``cloud``, and ambiguity never becomes a classification.
+    """
+
+    if (catalog is None or record is None or record.harness is None
+            or record.provider is None or record.model is None):
+        return None
+    triple = (record.harness, record.provider, record.model)
+    matches = [entry for entry in catalog
+               if (entry.harness, entry.provider, entry.model) == triple]
+    if len(matches) != 1 or matches[0].locality != "local":
+        return None
+    return "local"
+
+
 def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
                         task_id: str, *, usage_ids: frozenset[str] | None = None,
                         locality: str | None = None) -> tuple[UsageRecord, ...]:
-    """Read-only projection. Resolve authority per Attempt, then filter locality."""
+    """Read-only projection. Resolve authority per Attempt, then filter locality.
+
+    Locality authority per Attempt, in order: frozen ``route.decided`` /
+    ``scheduler.cloud_reserved`` evidence; the sealed ledger record's own
+    stored locality; and ONLY then the project's explicit route catalog
+    (:func:`_project_route_catalog`), which can classify an otherwise unknown
+    record as ``local`` but never infers ``cloud``.  Any catalog problem
+    degrades silently — the record keeps its NULL locality.
+    """
     from . import domain, harness_usage
 
     if locality is not None and locality not in USAGE_LOCALITIES:
@@ -935,6 +1004,10 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
                 (row.task_id is None and usage_ids is not None)) and selected(row):
             independent.append(row)
     result = list(harness_usage.split_strict_advisory(independent)[0])
+    # Lazy, read at most once per projection: the explicit route catalog is
+    # only needed when some Attempt has no frozen locality evidence at all.
+    route_catalog = None
+    route_catalog_read = False
     for aid, status, finished, created, member_role in attempts:
         rows = groups[aid]
         strict, reports = harness_usage.split_strict_advisory(rows)
@@ -991,6 +1064,14 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
         place = "cloud" if cloud else "local" if local else None
         if sealed and not place:
             place = sealed.locality
+        if place is None and sealed is not None:
+            # Explicit-catalog fallback ONLY: frozen evidence above always
+            # wins, the catalog never infers cloud, and any catalog problem
+            # degrades silently to the unchanged NULL locality.
+            if not route_catalog_read:
+                route_catalog_read = True
+                route_catalog = _project_route_catalog(conn, project_id)
+            place = _catalog_local_place(route_catalog, sealed)
         if sealed and selected(sealed):
             result.append(_with_billing(replace(sealed, locality=place), bills))
         elif status in domain.TERMINAL_ATTEMPT_STATUSES or requested or marker is not None:

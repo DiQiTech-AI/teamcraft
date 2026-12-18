@@ -367,6 +367,45 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         for bucket in ("by_harness", "by_model", "by_harness_model"):
             self.assertEqual(body["breakdown"][bucket], {})
 
+    # -- savings: explicit token-savings field (never a percentage/price) ----
+
+    def test_estimated_saved_tokens_restates_local_tokens_honestly(self) -> None:
+        # priced: the local side is complete, so the explicit token-savings
+        # figure equals the exact reported local tokens
+        savings = self.project_usage("priced")["savings"]
+        self.assertEqual(savings["estimated_saved_tokens"], 1_651_000)
+        self.assertEqual(savings["estimated_saved_tokens"],
+                         savings["local_tokens"]["known_sum"])
+        self.assertEqual(savings["estimated_saved_tokens"],
+                         savings["local_tokens"]["strict_total"])
+
+        # unpriced: tokens complete but no PriceSnapshot — the token savings
+        # still show while the MONEY stays null with explicit reasons
+        savings = self.project_usage("unpriced")["savings"]
+        self.assertEqual(savings["estimated_saved_tokens"], 1_200)
+        self.assertIsNone(savings["avoided_cloud_cost_microunits"])
+        self.assertTrue(any("PriceSnapshot" in reason
+                            for reason in savings["reasons"]),
+                        savings["reasons"])
+        self.assertTrue(any("estimated_saved_tokens" in reason
+                            for reason in savings["reasons"]),
+                        savings["reasons"])
+
+        # partial: the local side is NOT fully known -> NULL, never a
+        # partial sum presented as a total, never 0
+        savings = self.project_usage("partial")["savings"]
+        self.assertIsNone(savings["estimated_saved_tokens"])
+        self.assertNotEqual(savings["estimated_saved_tokens"], 0)
+
+        # empty: unavailable, never zero
+        savings = self.project_usage("empty")["savings"]
+        self.assertIsNone(savings["estimated_saved_tokens"])
+
+        # the response notes pin the field's semantics
+        body = self.project_usage("priced")
+        self.assertTrue(any("estimated_saved_tokens" in note
+                            for note in body["notes"]), body["notes"])
+
     # -- task-level usage carries the same projections -------------------------
 
     def test_task_usage_carries_grouping_and_savings(self) -> None:
@@ -416,6 +455,20 @@ class NextUsageAssetTests(unittest.TestCase):
         self.assertNotIn("80%", js)
         self.assertNotIn("省 80", js)
         # the panel must not compute or render ANY percentage character
+        self.assertNotIn("%", js)
+
+    def test_savings_panel_renders_token_savings_from_the_savings_field(self) -> None:
+        js = self.read("app.js")
+        # the explicit token-savings figure is read from the API field and
+        # rendered via the createElement/textContent helpers only
+        self.assertIn("estimated_saved_tokens", js)
+        self.assertIn("usageSavedTokensText", js)
+        self.assertIn("本地模型节省 tokens", js)
+        # missing/partial data stays "unavailable" text — never a fabricated 0
+        self.assertIn("非 0", js)
+        # and the console still contains no dynamic sink or percentage
+        for sink in FORBIDDEN_SINKS:
+            self.assertNotIn(sink, js)
         self.assertNotIn("%", js)
 
 
