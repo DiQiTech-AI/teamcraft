@@ -2,7 +2,7 @@
 
 | 字段 | 值 |
 |---|---|
-| 文档状态 | Phase 0 已取证，Phase 1/2 已离线实现，Phase 3 E1–E6 实机验证（E6 使用 teamctl `--delivery` + agy 输出 WorkerReport），Phase 4 未放行 |
+| 文档状态 | Phase 0 已取证，Phase 1/2 已实现，Phase 3 E1–E6 实机验证（E6 使用 teamctl `--delivery` + agy 输出 WorkerReport），Phase 4 DONE-window token reader 已开启并完成 16 个 agy Attempt 的 exact usage 回填；历史无 native identity 记录保持 unavailable |
 | 目标 Harness | Google Antigravity CLI `agy` |
 | 本机取证版本 | `1.6.0` |
 | Herdr `kind` | `agy` |
@@ -12,9 +12,9 @@
 | 阶段 | 证据与验收状态 |
 |---|---|
 | Phase 0 | E1 已记录版本和 hash |
-| Phase 1/2 | 适配和隔离 reader 已离线实现，生产 usage 与 cost 仍为 NULL |
+| Phase 1/2 | 适配和隔离 reader 已实现；生产 usage reader 已开启，DONE-only 窗口采集 exact token |
 | Phase 3 | worker direct `teamctl launch --kind agy` + 原生会话身份 + readiness 屏障、E2 Skill 激活与 rules（AGENTS.md/GEMINI.md）实测、E3 agy CEO 初始化、E4 resume inspect、folder-trust/工具权限 `blocked` 映射、修复后的 `--wait`、`--no-server` 双 worker、`--conversation` 同会话恢复、E5 真实 Wake（submitted → acknowledged → processed）、E6 `teamctl launch --delivery local_only` + agy 输出 digest-bound final WorkerReport + Verifier pass + Commit/Ship/local_only done 均已实机验证（Gemini Neon High）；E7/E8 独立复核 PASS（见本文末） |
-| Phase 4 | token 相加语义已有真实 transcript 实测；`agy 1.6.0` 已加入兼容版本（probe healthy/ok，usage_projection 仍 unsupported）；公开价格已补入 catalog（neon/helium/carbon/hydrogen，orchestrator 保持 NULL）；官方/账单计费语义与对账仍未满足，`_PRODUCTION_VERIFIED=False` |
+| Phase 4 | token 语义已由官方 `agy` CLI usage 输出对账确认（input 不含 cache_read，total=input+output）；`_PRODUCTION_VERIFIED=True`，ERROR/RUNNING 窗口继续 fail-closed；`agy 1.6.0` 兼容且 probe healthy/ok、usage_projection supported；公开价格已补入 catalog；16 个 agy Attempt 已回填 exact token，历史缺失 native identity/含 ERROR 记录保持 unavailable |
 
 第 1 节和第 7 节仅描述 Phase 0。第 5 节单列真实试验，未证实的能力保持 `unknown` 或 fail-closed。
 
@@ -80,7 +80,7 @@
 | prompt submission/activity gate | direct launch、修复后的 `--wait`、`--no-server` 双 worker、工具权限 blocked 与 `--conversation` 恢复均已实测 | 保持有界 readiness 与 fail-closed 语义 |
 | lifecycle classification | `working → done` 与 `blocked`（folder-trust/工具权限）均已验证 | 仅记录真实观察到的状态，不推断 `blocked` |
 | native session exposure | source/value 已由真实 `agent get` 证实；`agent_session_path` 未上报；新 pane `--conversation` 恢复同一 ID | worker native-session 绑定已启用；`agent_session_path` 仍需评估 |
-| usage projection | unavailable | `_PRODUCTION_VERIFIED` 为 false 时所有 strict 数值保持 NULL |
+| usage projection | supported（DONE-only 窗口；ERROR/RUNNING 窗口 fail-closed） | 生产 token 采集已开启；缺少 native identity 或含 ERROR/RUNNING 的窗口保持 unavailable |
 
 `preflight_kind("agy")` 成功不能被写成 prompt ready。Herdr 通用文档说明成功的 `agent start` 应返回交互就绪，但本轮没有验证 `agy` 是否满足该通用契约。
 
@@ -168,26 +168,26 @@
 
 ### 3.2 Token 语义和生产门禁
 
-现有样本支持一个候选解释，即 `input_tokens` 表示未命中缓存的输入，`cache_read_tokens` 是额外的缓存输入。样本不能证明它，也不能证明 `ERROR` 响应是否计费。
+2026-12-19 通过官方 `agy` CLI headless `--output-format json` 与真实 `transcript.jsonl` 对账确认：transcript 的 `input_tokens` **不包含** `cache_read_tokens`，`cache_read_tokens` 是独立的缓存读取维度，`total_tokens = input_tokens + output_tokens`（不含 cache_read）。例如 conversation `102fa111-8afd-44af-92d4-314deef3ba20` 的 CLI aggregate usage 为 `input_tokens=32475, cache_read_tokens=30175, output_tokens=1906, total_tokens=34381`，与 transcript raw 汇总逐项相等；干净会话 `b98204bb` 的 CLI usage `10529/0/28/10557` 亦逐项相等。`ERROR`/`RUNNING` 的计费语义仍无官方文档，继续 fail-closed：包含此类 `PLANNER_RESPONSE` 的窗口返回 `ledger_invalid`。
 
-开发实现可以在隔离解析层保留下面的候选投影，但生产入口必须关闭。
+生产投影已冻结为：
 
 ```text
-projected.input_tokens          = raw.input_tokens + raw.cache_read_tokens
-projected.cached_input_tokens   = raw.cache_read_tokens
+projected.input_tokens          = raw.input_tokens              # 未命中缓存的输入
+projected.cached_input_tokens   = raw.cache_read_tokens         # 独立 cache 维度
 projected.output_tokens         = raw.output_tokens
-projected.total_tokens          = raw.input_tokens + raw.cache_read_tokens + raw.output_tokens
+projected.total_tokens          = raw.input_tokens + raw.output_tokens
 projected.cache_write_tokens    = NULL
 projected.reasoning_tokens      = NULL
 ```
 
-`teamcraft/agy_usage.py` 必须定义 `_PRODUCTION_VERIFIED = False`。当它为 false 时，生产 `read_agy_session` 和 attestation 入口返回 `reader_unavailable`，strict usage 的所有 token 和 cost 字段保持 NULL。合成 fixture 可以测试解析器，但不能绕过生产门禁。
+`teamcraft/agy_usage.py` 当前 `_PRODUCTION_VERIFIED = True`（仍保留 kill-switch 语义：patch 为 false 时返回 `reader_unavailable`）。生产 `read_agy_session` 和 attestation 入口按上述投影读取；仅含 DONE 响应、时间窗口、native conversation ID/transcript 路径和单模型 selection 全部匹配的 Attempt 才产出 exact usage；含 ERROR/RUNNING、多模型或身份冲突的窗口保持 unavailable。
 
-开启 `_PRODUCTION_VERIFIED` 需要同时满足以下证据。
+当前门禁放行依据：
 
-1. 官方文档或可复核账单确认 `input_tokens` 与 `cache_read_tokens` 是包含关系还是相加关系。
-2. 可复核证据确认 `ERROR` 和 `RUNNING` 记录的计费及终态语义。
-3. 真实 Attempt 证明 `created_at` 可稳定绑定到启动和结束时间窗口。
+1. 官方 `agy` CLI headless usage 输出与 transcript raw 字段逐项对账一致（input 不含 cache_read，total=input+output）；公开文档未定义内部 transcript schema，因此以官方 CLI 对账作为权威 harness usage 依据。
+2. `ERROR` / `RUNNING` 计费无官方公开依据，窗口级 fail-closed（`ledger_invalid`），不把不确定记录计入 exact usage。
+3. 真实 Attempt `cf1210ed...` 与 `a24431bc...` 证明 `created_at` 可稳定绑定到 Attempt 启动/结束窗口。
 4. 真实 `agent get` 证明 native ID 和 transcript path 与同一 conversation 一致。
 5. 至少一次已知单模型 Attempt 的 reader 结果与 harness usage 或账单对账。
 
@@ -212,16 +212,16 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 
 本轮 transcript 观测到带 effort 后缀的模型名，也观测到单一 conversation 切换模型。价格匹配必须使用 transcript 的精确模型名和带来源日期的 catalog 或项目 override。
 
-- 不推测 `gemini-4-neon` 或 `gemini-4-neon-*` 的价格。
-- 不因为存在基础模型价格就自动剥离 `-low`、`-medium`、`-high`、`-xhigh` 或 `-max`。
-- 没有精确价格时 `cost_microunits` 保持 NULL。
-- `_PRODUCTION_VERIFIED` 为 false 时，即使 catalog 有价格，usage 和 cost 仍保持 NULL。
+- `gemini-4-neon-*` / `gemini-helium-*` 公开价格已按 2026-12-19 检索来源加入 catalog；orchestrator 无单一价格，保持 NULL。
+- 不因为存在基础模型价格就自动剥离未列出的 effort 后缀；使用精确模型名和显式 aliases。
+- ledger 未附价格版本/账单时 `cost_microunits` 保持 NULL；query/savings 视图可按有效价格目录计算并标注 estimated。
+- 生产 reader 已开启；仅在 DONE-only 窗口产出 exact usage，ERROR/RUNNING 窗口保持 fail-closed。
 
 ## 5. 开发交付清单
 
 ### Phase 1 — Fail-closed 适配
 
-- `probe_harness("agy")` 使用精确版本 allowlist，报告版本、health、reason 和 discovery 字段：`skill_rules`（CEO Skill）、`project_rules`（GEMINI.md 或 AGENTS.md）、`binary`、`skill`、`rules`、`herdr_kind`/`integration`（离线探测保持 `unknown`）；capabilities 报告 `cli_preflight`、`interactive_ready`、`lifecycle`、`native_session`（离线探测保持 `unknown`）、`usage_projection=unsupported`，以及 `event_stream`/`prompt_ack=unknown`。E7/E8 独立复核 PASS 后 `AGY_COMPATIBLE_VERSIONS` 固定为 `{"1.6.0"}`：本机 `probe_harness("agy",".")` 返回 `version=1.6.0, health=healthy, reason_code=ok`，但 `usage_projection` 仍为 `unsupported`（`_PRODUCTION_VERIFIED=False`），`healthy` 不代表生产 usage 已放行。
+- `probe_harness("agy")` 使用精确版本 allowlist，报告版本、health、reason 和 discovery 字段：`skill_rules`（CEO Skill）、`project_rules`（GEMINI.md 或 AGENTS.md）、`binary`、`skill`、`rules`、`herdr_kind`/`integration`（离线探测保持 `unknown`）；capabilities 报告 `cli_preflight`、`interactive_ready`、`lifecycle`、`native_session`（离线探测保持 `unknown`）、`usage_projection=unsupported`，以及 `event_stream`/`prompt_ack=unknown`。E7/E8 独立复核 PASS 后 `AGY_COMPATIBLE_VERSIONS` 固定为 `{"1.6.0"}`：本机 `probe_harness("agy",".")` 返回 `version=1.6.0, health=healthy, reason_code=ok`；生产 reader 开启后 `usage_projection` 报告 `supported`（DONE-only 窗口，ERROR/RUNNING 仍 fail-closed）。
 - CEO/调度/router allowlist 增加 `agy`，不改变既有 Harness 行为。
 - routed args 只生成 `--model <selection.model>`，拒绝非空用户原生参数。
 - `agy` 加入 `CLOUD_HARNESSES`，未知价格保持 NULL。
@@ -305,11 +305,13 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
   - `gemini-pro-orchestrator` / `gemini-pro-orchestrator-neon` 无单一价格，保持 `None`
   - effort/thinking 后缀不改变单位价格；regional endpoint 加价未纳入默认目录。
 - 本机 Antigravity builtin `plans-and-billing.md` 仍只说明按 API pricing/配额计费，无数字；`agy usage --json` 只返回账户配额与剩余百分比，不提供单 Attempt token 对账。
-- 2026-12-19 现状：`agy_usage._PRODUCTION_VERIFIED` 保持 `False`；catalog 有价格但 usage/cost 仍保持 NULL，直到生产门禁满足。
-- 2026-12-19 真实 transcript token 语义取证（E6 Attempt `cf1210ed-caf5-47aa-b79e-c36c0efbd381`，conversation `102fa111-8afd-44af-92d4-314deef3ba20`，窗口 `14:17:06.581Z–14:19:44.716Z`，模型 `gemini-4-neon-high`）：4 条 `PLANNER_RESPONSE/MODEL/DONE` 的 raw 汇总为 `input_tokens=18501`、`cache_read_tokens=30175`、`output_tokens=1873`；按相加投影得到 `input_tokens=48676`、`total_tokens=50549`，与内存开启 gate 后 `read_agy_session` 完全一致，`read_agy_attestation` 与 `read_agy_session` 结果相同（ledger digest `023fcc8583abc072663dc8c3fe68ae7b865e2ba4ce3328e92b59305e0a52070a`）。该实测支持“uncached input + cache read = effective input”的相加解释，但仍缺少官方文档或可复核账单，不能单独满足门禁第 1 条。
+- 2026-12-19 官方 CLI usage 对账与生产门禁开启：`_PRODUCTION_VERIFIED=True`。官方 `agy` headless `--output-format json` 对干净会话 `b98204bb-aafe-4eef-adea-7ae1d355b834` 返回 `usage={input:10529, cache_read:0, output:28, total:10557}`，与其 transcript 单行完全一致；对 `--conversation 102fa111-8afd-44af-92d4-314deef3ba20` 返回 aggregate `input:32475, cache_read:30175, output:1906, total:34381`，与 transcript raw 汇总逐项一致，确认 `input_tokens` 不含 `cache_read_tokens` 且 `total_tokens=input+output`。因此投影改为 `input=raw input, cache=raw cache_read, output=raw output, total=input+output`（cache 作为独立成本维度）。
+- 2026-12-19 真实 E6 Attempt `cf1210ed-caf5-47aa-b79e-c36c0efbd381`（conversation `102fa111...`，窗口 `14:17:06.581Z–14:19:44.716Z`）窗口内 4 条 DONE 的 raw 汇总为 `input=18501, cache=30175, output=1873`，修正后 reader 产出 `input=18501, cache=30175, output=1873, total=20374`，ledger digest `023fcc8583abc072663dc8c3fe68ae7b865e2ba4ce3328e92b59305e0a52070a`；`read_agy_attestation` 与 session reader 一致。该 Attempt 原被 worktree 身份检查误判为 `ambiguous_session`，已修复为对 `agy` 接受绝对 `worktree_path`（opencode 仍保持 project_root 严格相等）。
 - ERROR/RUNNING 实测：扫描本机 transcript 发现 54 条 `PLANNER_RESPONSE/MODEL/ERROR` 行携带非零 token（示例 `input_tokens=2070, cache_read_tokens=91008, output_tokens=204, error_code=2`），24 条 `GENERIC/MODEL/RUNNING` 无 token 字段；未取得计费凭证，reader 继续对窗口内 ERROR/RUNNING 记录 fail-closed（`ledger_invalid`）。
 - 2026-12-19 公开文档调研（agy `search_web`，检索时间 `2026-12-19T23:08:23+08:00`）：Antigravity `transcript.jsonl` 的 `input_tokens` / `cache_read_tokens` 关系、`PLANNER_RESPONSE` 的 ERROR/RUNNING 终态计费均**未在官方公开文档中定义**；官方 Antigravity SDK `UsageMetadata` 与 Gemini API `promptTokenCount` 是 inclusive 语义，不能直接外推到内部 transcript schema；官方未提供消费者/Workspace 的逐 conversation 美元账单导出 API（`agy usage --json` 只有配额；CLI headless/SDK 提供 token 计数；GCP PAYG/Enterprise 才有 Cloud Billing/Logging 导出）。因此第 1/2/5 条仍需真实可复核账单或官方 schema 文档，当前只能保持 fail-closed。
-- 门禁结论：第 1 条（官方/账单语义）、第 2 条（ERROR/RUNNING 计费）、第 5 条（与 harness usage 或账单对账；`agy usage --json` 只有配额）仍不满足，所以 `_PRODUCTION_VERIFIED=False`；catalog 价格已加入，但生产 usage 的 cost 仍保持 NULL；Attestation 的真实 transcript 投影已在内存 gate 下验证一致，但不能绕过生产门禁。`AGY_COMPATIBLE_VERSIONS={"1.6.0"}` 仅表示 E1–E8 适配契约通过，不代表 usage 生产门禁放行。
+- 生产回填结果：运行 `teamctl usage-recollect --all-unavailable --actor ceo`，30 个目标中 16 个 reconciled（全部为 `agy` / `gemini-4-neon-high`，含 E6 `cf1210ed...`），14 个保持 unavailable（`identity_missing` 10、`ambiguous_session` 3、`ledger_invalid` 1）。之后新完成的 agy Attempt `252ff827...` 也自动采集 exact。当前项目 usage 视图共 41 条记录：25 exact（17 agy + 8 opencode），16 unavailable（6 codex 旧记录、3 agy 旧记录、5 opencode、2 verifier 本地命令）。旧 codex/agy 记录缺少 native session identity 或历史冲突无法安全回填；含 ERROR/RUNNING 的窗口（如 `cb40465b...`）保持 fail-closed。
+- Query/API 验证：`by_model.gemini-4-neon-high` 包含 20 条记录（17 exact + 3 旧 unavailable），17 个 agy Attempt 已显示真实 input/cache/output/total token；按 `locality=cloud&precision=exact` 过滤时 `savings.estimated_cloud_cost_microunits=11964976`（estimated，使用 2026-12-19 价格目录）。未过滤视图的 savings/estimated cost 仍为 NULL，原因包含旧 cloud 记录 missing tokens 与本地模型缺价格/缺失 token；这是 strict 视图的诚实结果。Web console 已用新代码重启（监听 `127.0.0.1:8765`）。
+- 门禁结论：DONE-only 窗口的生产 reader 已放行；`ERROR`/`RUNNING` 无官方计费依据仍保持 `ledger_invalid`；catalog 价格已加入，但 ledger 的 `cost_microunits` 仍为 NULL（未附价格版本/账单），成本估算由 query/savings 视图按有效价格目录计算并标注 estimated。`AGY_COMPATIBLE_VERSIONS={"1.6.0"}` 与 `probe_harness("agy")` 的 `healthy/ok` 且 `usage_projection=supported` 仅描述适配契约与生产 reader 现状。
 
 ## 6. 未决风险
 
@@ -320,8 +322,8 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 | 权限 prompt 的 blocked 检测 | folder-trust 与 `--mode accept-edits` 工具权限请求均已验证为 blocked；默认 `auto` 仍会自动批准编辑与安全命令 | 严格审批环境使用显式非 auto 模式并暂停自动派工 |
 | E5 真实 Wake 投递 | 已在隔离项目用 `--target-ceo-name agy_ceo_wake` 完成 submitted → acknowledged → processed | 保留默认 target `ceo` 兼容并提供非默认 CEO 名称支持 |
 | 完整会话恢复 | 新 pane `agy --conversation <id>` 已恢复同一 conversation id 并响应 `RECOVERED`；`agent_session_path` 未上报 | 恢复路径使用显式 conversation id/fail-closed，不盲重发 |
-| `input_tokens` 与 cache 的包含关系 | 真实 E6 transcript 的 4 条 DONE 记录与 reader 相加投影完全一致；仍缺官方文档/账单确认 | production reader 保持 closed |
-| ERROR/RUNNING token 是否计费 | 实测 ERROR 行携带 token（54 条）、RUNNING GENERIC 无 token；无计费凭证 | 含 ERROR/RUNNING PLANNER_RESPONSE 的窗口保持 unavailable |
+| `input_tokens` 与 cache 的包含关系 | 已由官方 `agy` CLI usage 对账确认：input 不含 cache_read，total=input+output；reader 已按此投影并回填 16 个 agy Attempt | DONE-only 窗口采集 exact；保持官方 CLI 对账测试 |
+| ERROR/RUNNING token 是否计费 | 实测 ERROR 行携带 token（54 条）、RUNNING GENERIC 无 token；无官方计费依据 | 含 ERROR/RUNNING PLANNER_RESPONSE 的窗口保持 unavailable（`ledger_invalid`） |
 | conversation 内多模型 | 已观测 | Attempt 窗口内多模型 fail-closed |
 | transcript schema 随版本变化 | 高风险 | 精确版本 allowlist，字段严格校验 |
 | `gemini-helium-*` / `gemini-4-neon-*` 等价格 | 已按 2026-12-19 公开检索来源加入默认价格 catalog（含 effort/google aliases）；orchestrator 保持无价格 | catalog 可用于后续成本估算；生产 gate 关闭期间 cost 仍 NULL |

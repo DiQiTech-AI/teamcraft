@@ -43,14 +43,14 @@ class AgyUsageTests(unittest.TestCase):
             encoding="utf-8")
 
     def read(self, **limits):
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True):
-            return agy_usage.read_agy_session(
-                SESSION, brain_root=self.root, started_at=START,
-                finished_at=FINISH, selection=SELECTION, **limits)
+        return agy_usage.read_agy_session(
+            SESSION, brain_root=self.root, started_at=START,
+            finished_at=FINISH, selection=SELECTION, **limits)
 
-    def test_gate_is_closed_without_touching_transcript(self):
-        self.assertFalse(agy_usage._PRODUCTION_VERIFIED)
-        result = agy_usage.read_agy_session(SESSION, brain_root=self.root)
+    def test_production_gate_is_open_and_kill_switch_fails_closed(self):
+        self.assertTrue(agy_usage._PRODUCTION_VERIFIED)
+        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", False):
+            result = agy_usage.read_agy_session(SESSION, brain_root=self.root)
         self.assertFalse(result.available)
         self.assertEqual(result.reason, "reader_unavailable")
 
@@ -69,20 +69,63 @@ class AgyUsageTests(unittest.TestCase):
         self.assertEqual(result.session_id, SESSION)
         self.assertEqual(result.provider, "google")
         self.assertEqual(result.model, "gemini-4-neon-high")
-        self.assertEqual(result.input_tokens, 18)
+        self.assertEqual(result.input_tokens, 14)
         self.assertEqual(result.cached_input_tokens, 4)
         self.assertEqual(result.output_tokens, 7)
-        self.assertEqual(result.total_tokens, 25)
+        self.assertEqual(result.total_tokens, 21)
+        self.assertIsNone(result.cache_write_input_tokens)
+        self.assertIsNone(result.reasoning_output_tokens)
         self.assertEqual(result.response_count, 2)
         self.assertRegex(result.ledger_digest or "", r"^[0-9a-f]{64}$")
         self.assertEqual(result.attested_response_at,
                          "2026-12-19T03:02:23+00:00")
         self.assertNotIn("private", repr(result))
 
+    def test_done_transcript_raw_sums_exclude_cache_from_input_and_total(self):
+        # Matches verified headless CLI reconciliation:
+        # input_tokens=32475, cache_read_tokens=30175, output_tokens=1906,
+        # total_tokens=34381 (input + output; cache_read is a separate additive
+        # cost dimension).
+        self.write([
+            row(created_at="2026-12-19T03:01:00Z",
+                input_tokens=12475, cache_read_tokens=10175, output_tokens=906),
+            row(created_at="2026-12-19T03:02:00Z",
+                input_tokens=20000, cache_read_tokens=20000, output_tokens=1000),
+        ])
+        result = self.read()
+        self.assertTrue(result.available, result.reason)
+        self.assertEqual(result.input_tokens, 32475)
+        self.assertEqual(result.cached_input_tokens, 30175)
+        self.assertEqual(result.output_tokens, 1906)
+        self.assertEqual(result.total_tokens, 34381)
+        self.assertIsNone(result.cache_write_input_tokens)
+        self.assertIsNone(result.reasoning_output_tokens)
+        self.assertEqual(result.response_count, 2)
+        record = result.to_record(task_id="t-1", attempt_id="a-1")
+        self.assertEqual(record.input_tokens, 32475)
+        self.assertEqual(record.cache_tokens, 30175)
+        self.assertEqual(record.output_tokens, 1906)
+        self.assertEqual(record.total_tokens, 34381)
+
+        # Clean zero-cache run matching headless CLI verification.
+        self.write([
+            row(created_at="2026-12-19T03:03:00Z",
+                input_tokens=10529, cache_read_tokens=0, output_tokens=28),
+        ])
+        clean = self.read()
+        self.assertTrue(clean.available, clean.reason)
+        self.assertEqual(clean.input_tokens, 10529)
+        self.assertEqual(clean.cached_input_tokens, 0)
+        self.assertEqual(clean.output_tokens, 28)
+        self.assertEqual(clean.total_tokens, 10557)
+        self.assertIsNone(clean.cache_write_input_tokens)
+        self.assertIsNone(clean.reasoning_output_tokens)
+
     def test_missing_invalid_and_multiple_model_transcripts_fail_closed(self):
         self.assertEqual(self.read().reason, "ledger_missing")
         cases = [
             (row(status="RUNNING"), "ledger_invalid"),
+            (row(status="ERROR"), "ledger_invalid"),
             (row(input_tokens=-1), "ledger_invalid"),
             (row(input_tokens=True), "ledger_invalid"),
             (row(input_tokens=1.5), "ledger_invalid"),
@@ -104,6 +147,16 @@ class AgyUsageTests(unittest.TestCase):
                 self.assertIsNone(result.total_tokens)
         self.write([row(step_index=2), row(step_index=1)])
         self.assertEqual(self.read().reason, "ledger_invalid")
+        for bad_status in ("ERROR", "RUNNING"):
+            with self.subTest(mixed_status=bad_status):
+                self.write([
+                    row(created_at="2026-12-19T03:01:00Z", status="DONE"),
+                    row(created_at="2026-12-19T03:02:00Z", status=bad_status),
+                ])
+                mixed = self.read()
+                self.assertFalse(mixed.available)
+                self.assertEqual(mixed.reason, "ledger_invalid")
+                self.assertIsNone(mixed.total_tokens)
         self.write([row(), row(model="gemini-3.8-flash")])
         self.assertEqual(self.read().reason, "multiple_models")
         self.write([row(error_code=0, exit_code=0, step_index=1)])
@@ -134,29 +187,32 @@ class AgyUsageTests(unittest.TestCase):
                          "ledger_invalid")
 
     def test_strict_id_and_attestation_path_shape(self):
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True):
-            refused = agy_usage.read_agy_session(
-                "../" + SESSION, brain_root=self.root)
-            short = agy_usage.read_agy_attestation(
-                self.root / "transcript.jsonl", brain_root=self.root)
-            credential = agy_usage.read_agy_session(
-                SESSION, brain_root=self.root / "auth.json",
-                started_at=START, finished_at=FINISH, selection=SELECTION)
+        refused = agy_usage.read_agy_session(
+            "../" + SESSION, brain_root=self.root)
+        short = agy_usage.read_agy_attestation(
+            self.root / "transcript.jsonl", brain_root=self.root)
+        credential = agy_usage.read_agy_session(
+            SESSION, brain_root=self.root / "auth.json",
+            started_at=START, finished_at=FINISH, selection=SELECTION)
         self.assertEqual(refused.reason, "ledger_refused")
         self.assertEqual(short.reason, "ledger_refused")
         self.assertEqual(credential.reason, "ledger_refused")
 
     def test_attestation_obeys_gate_then_reads_exact_layout(self):
         self.write([row()])
-        closed = agy_usage.read_agy_attestation(
-            self.path, brain_root=self.root)
+        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", False):
+            closed = agy_usage.read_agy_attestation(
+                self.path, brain_root=self.root)
         self.assertEqual(closed.reason, "reader_unavailable")
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True):
-            result = agy_usage.read_agy_attestation(
-                self.path, brain_root=self.root, started_at=START,
-                finished_at=FINISH, selection=SELECTION)
+        result = agy_usage.read_agy_attestation(
+            self.path, brain_root=self.root, started_at=START,
+            finished_at=FINISH, selection=SELECTION)
         self.assertTrue(result.available)
         self.assertEqual(result.attested_model, "gemini-4-neon-high")
+        self.assertEqual(result.input_tokens, 10)
+        self.assertEqual(result.cached_input_tokens, 3)
+        self.assertEqual(result.output_tokens, 2)
+        self.assertEqual(result.total_tokens, 12)
 
     def test_opaque_safe_conversation_id_and_refused_components(self):
         self.write([row()])
@@ -164,10 +220,9 @@ class AgyUsageTests(unittest.TestCase):
         opaque_transcript = opaque / ".system_generated/logs/transcript.jsonl"
         opaque_transcript.parent.mkdir(parents=True)
         opaque_transcript.write_text(json.dumps(row()) + "\n", encoding="utf-8")
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True):
-            result = agy_usage.read_agy_session(
-                "conversation_abc-123", brain_root=self.root,
-                started_at=START, finished_at=FINISH, selection=SELECTION)
+        result = agy_usage.read_agy_session(
+            "conversation_abc-123", brain_root=self.root,
+            started_at=START, finished_at=FINISH, selection=SELECTION)
         self.assertTrue(result.available, result.reason)
         self.assertEqual(result.session_id, "conversation_abc-123")
         for bad in ("..", ".", "a/b", "", "a\\b"):
@@ -179,11 +234,10 @@ class AgyUsageTests(unittest.TestCase):
 
     def test_selection_and_attempt_window_are_mandatory(self):
         self.write([row()])
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True):
-            missing = agy_usage.read_agy_session(SESSION, brain_root=self.root)
-            wrong = agy_usage.read_agy_session(
-                SESSION, brain_root=self.root, started_at=START,
-                finished_at=FINISH, selection={"model": "gemini-3.8-flash"})
+        missing = agy_usage.read_agy_session(SESSION, brain_root=self.root)
+        wrong = agy_usage.read_agy_session(
+            SESSION, brain_root=self.root, started_at=START,
+            finished_at=FINISH, selection={"model": "gemini-3.8-flash"})
         self.assertEqual(missing.reason, "ledger_refused")
         self.assertEqual(wrong.reason, "ambiguous_session")
 
@@ -197,8 +251,7 @@ class AgyUsageTests(unittest.TestCase):
                 target.write(b"\n")
             return result
 
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True), \
-                mock.patch.object(agy_usage, "_parse_handle", side_effect=mutate):
+        with mock.patch.object(agy_usage, "_parse_handle", side_effect=mutate):
             result = agy_usage.read_agy_session(
                 SESSION, brain_root=self.root, started_at=START,
                 finished_at=FINISH, selection=SELECTION)
@@ -218,13 +271,12 @@ class AgyUsageTests(unittest.TestCase):
                 Path(SESSION) / ".system_generated/logs/transcript.jsonl",
                 brain_root=Path(".")).reason,
             "ledger_refused")
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True):
-            ok = agy_usage.read_agy_session(
-                SESSION, brain_root=self.root, session_path=self.path,
-                started_at=START, finished_at=FINISH, selection=SELECTION)
-            conflict = agy_usage.read_agy_session(
-                SESSION, brain_root=self.root, session_path=wrong_path,
-                started_at=START, finished_at=FINISH, selection=SELECTION)
+        ok = agy_usage.read_agy_session(
+            SESSION, brain_root=self.root, session_path=self.path,
+            started_at=START, finished_at=FINISH, selection=SELECTION)
+        conflict = agy_usage.read_agy_session(
+            SESSION, brain_root=self.root, session_path=wrong_path,
+            started_at=START, finished_at=FINISH, selection=SELECTION)
         self.assertTrue(ok.available, ok.reason)
         self.assertEqual(conflict.reason, "ledger_refused")
 
@@ -238,15 +290,16 @@ class AgyUsageTests(unittest.TestCase):
         self.assertEqual(record.provider, "google")
         self.assertEqual(record.model, "gemini-4-neon-high")
         self.assertEqual(record.precision, "exact")
-        self.assertEqual(record.input_tokens, 13)
+        self.assertEqual(record.input_tokens, 10)
         self.assertEqual(record.cache_tokens, 3)
         self.assertEqual(record.output_tokens, 2)
-        self.assertEqual(record.total_tokens, 15)
+        self.assertEqual(record.total_tokens, 12)
         self.assertIsNone(record.cost_microunits)
         self.assertIsNone(record.currency)
         self.assertIsNone(record.price_version)
 
-        closed = agy_usage.read_agy_session(SESSION, brain_root=self.root)
+        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", False):
+            closed = agy_usage.read_agy_session(SESSION, brain_root=self.root)
         with self.assertRaises(ValidationError):
             closed.to_record()
         unavailable = closed.to_record(recorded_at=FINISH)

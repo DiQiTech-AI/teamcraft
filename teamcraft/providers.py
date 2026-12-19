@@ -42,9 +42,9 @@ CLAUDE_COMPATIBLE_VERSIONS: frozenset[str] = frozenset()
 CLAUDE_CONTRACT_REQUIRES_SKILL = True
 #: Exact Antigravity releases independently verified against the adapter
 #: contract (E1-E8).  Unlisted versions stay ``unsupported`` even when
-#: observed; skill discovery remains required and ``usage_projection`` stays
-#: ``unsupported`` while :data:`teamcraft.agy_usage._PRODUCTION_VERIFIED` is
-#: false.
+#: observed; skill discovery remains required and ``usage_projection`` tracks
+#: :data:`teamcraft.agy_usage._PRODUCTION_VERIFIED` (``supported`` when open,
+#: ``unsupported`` while false).
 AGY_COMPATIBLE_VERSIONS: frozenset[str] = frozenset({"1.6.0"})
 AGY_CONTRACT_REQUIRES_SKILL = True
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
@@ -328,6 +328,8 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
         }
         capabilities = {"event_stream": "unknown", "prompt_ack": "unknown"}
         if name == "agy":
+            from . import agy_usage
+
             discovery.update({
                 "binary": (
                     "supported" if code == 0 and version is not None
@@ -347,7 +349,10 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
                 "interactive_ready": "unknown",
                 "lifecycle": "unknown",
                 "native_session": "unknown",
-                "usage_projection": "unsupported",
+                "usage_projection": (
+                    "supported" if agy_usage._PRODUCTION_VERIFIED
+                    else "unsupported"
+                ),
             })
         return CapabilitySnapshot("harness", name, version, None, (),
             discovery,

@@ -75,12 +75,12 @@ class AgyAdapterTests(unittest.TestCase):
         self.assertEqual(result.capabilities["interactive_ready"], "unknown")
         self.assertEqual(result.capabilities["lifecycle"], "unknown")
         self.assertEqual(result.capabilities["native_session"], "unknown")
-        self.assertEqual(result.capabilities["usage_projection"], "unsupported")
+        self.assertEqual(result.capabilities["usage_projection"], "supported")
         self.assertEqual(result.capabilities["event_stream"], "unknown")
         self.assertEqual(result.capabilities["prompt_ack"], "unknown")
         self.assertEqual(providers.AGY_COMPATIBLE_VERSIONS, frozenset({"1.6.0"}))
         self.assertTrue(providers.AGY_CONTRACT_REQUIRES_SKILL)
-        self.assertFalse(agy_usage._PRODUCTION_VERIFIED)
+        self.assertTrue(agy_usage._PRODUCTION_VERIFIED)
 
     def test_provider_probe_keeps_unknown_version_unsupported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -112,7 +112,7 @@ class AgyAdapterTests(unittest.TestCase):
                     self.assertEqual(
                         result.capabilities["native_session"], "unknown")
                     self.assertEqual(
-                        result.capabilities["usage_projection"], "unsupported")
+                        result.capabilities["usage_projection"], "supported")
                     self.assertEqual(
                         result.capabilities["event_stream"], "unknown")
                     self.assertEqual(
@@ -148,7 +148,28 @@ class AgyAdapterTests(unittest.TestCase):
         self.assertEqual(result.discovery["binary"], "supported")
         self.assertEqual(result.discovery["skill"], "unsupported")
         self.assertEqual(result.discovery["skill_rules"], "unsupported")
-        self.assertEqual(result.capabilities["usage_projection"], "unsupported")
+        self.assertEqual(result.capabilities["usage_projection"], "supported")
+
+    def test_provider_probe_usage_projection_tracks_production_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / ".agents/skills/teamcraft-ceo/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("skill", encoding="utf-8")
+            with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", False):
+                closed = providers.probe_harness(
+                    "agy", root, runner=lambda *args: (0, "1.6.0\n"),
+                    clock=Clock())
+        self.assertEqual(closed.health, "healthy")
+        self.assertEqual(closed.reason_code, "ok")
+        self.assertEqual(closed.capabilities["usage_projection"], "unsupported")
+        self.assertEqual(closed.capabilities["event_stream"], "unknown")
+        self.assertEqual(closed.capabilities["prompt_ack"], "unknown")
+        self.assertEqual(closed.capabilities["interactive_ready"], "unknown")
+        self.assertEqual(closed.capabilities["lifecycle"], "unknown")
+        self.assertEqual(closed.capabilities["native_session"], "unknown")
+        self.assertEqual(closed.discovery["herdr_kind"], "unknown")
+        self.assertEqual(closed.discovery["integration"], "unknown")
 
     def test_protocol_and_runtime_skill_use_canonical_agents_tree(self):
         self.assertEqual(
@@ -310,21 +331,31 @@ class AgyAdapterTests(unittest.TestCase):
             "finished_at": "2026-12-19T03:10:00Z",
         })
 
-    def test_reserved_pair_and_closed_attestation_reader(self):
+    def test_reserved_pair_and_attestation_reader_gate(self):
         self.assertTrue(providers.is_reserved_pair("agy", "google"))
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             transcript = (root / "00000000-0000-4000-8000-000000000001"
                           / ".system_generated/logs/transcript.jsonl")
-            snapshot = providers.probe_attested_provider(
+            missing = providers.probe_attested_provider(
                 "agy", "google", ledger_path=transcript,
                 sessions_root=root, clock=Clock(),
                 selection="gemini-helium-medium",
                 started_at="2026-12-19T03:00:00Z",
                 finished_at="2026-12-19T03:10:00Z")
-        self.assertEqual(snapshot.health, "unsupported")
-        self.assertEqual(snapshot.reason_code, "reader_unavailable")
-        self.assertEqual(snapshot.discovery["session_ledger"], "unsupported")
+            with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", False):
+                closed = providers.probe_attested_provider(
+                    "agy", "google", ledger_path=transcript,
+                    sessions_root=root, clock=Clock(),
+                    selection="gemini-helium-medium",
+                    started_at="2026-12-19T03:00:00Z",
+                    finished_at="2026-12-19T03:10:00Z")
+        self.assertEqual(missing.health, "unknown")
+        self.assertEqual(missing.reason_code, "ledger_unavailable")
+        self.assertEqual(missing.discovery["session_ledger"], "supported")
+        self.assertEqual(closed.health, "unsupported")
+        self.assertEqual(closed.reason_code, "reader_unavailable")
+        self.assertEqual(closed.discovery["session_ledger"], "unsupported")
 
     def test_agy_provider_forwards_attempt_context_and_refuses_bad_path(self):
         usage = mock.Mock(reason="reader_unavailable")
@@ -382,22 +413,21 @@ class AgyAdapterTests(unittest.TestCase):
                 "model": "gemini-helium-medium",
                 "input_tokens": 12, "cache_read_tokens": 3, "output_tokens": 5,
             }) + "\n", encoding="utf-8")
-            with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True):
-                healthy = providers.probe_attested_provider(
-                    "agy", "google", ledger_path=transcript,
-                    sessions_root=root, selection="gemini-helium-medium",
-                    started_at="2026-12-19T03:00:00Z",
-                    finished_at="2026-12-19T03:10:00Z", clock=LateClock())
-                future = providers.probe_attested_provider(
-                    "agy", "google", ledger_path=transcript,
-                    sessions_root=root, selection="gemini-helium-medium",
-                    started_at="2026-12-19T03:00:00Z",
-                    finished_at="2026-12-19T03:10:00Z", clock=Clock())
-                mismatch = providers.probe_attested_provider(
-                    "agy", "google", ledger_path=transcript,
-                    sessions_root=root, selection="gemini-4-neon-high",
-                    started_at="2026-12-19T03:00:00Z",
-                    finished_at="2026-12-19T03:10:00Z", clock=LateClock())
+            healthy = providers.probe_attested_provider(
+                "agy", "google", ledger_path=transcript,
+                sessions_root=root, selection="gemini-helium-medium",
+                started_at="2026-12-19T03:00:00Z",
+                finished_at="2026-12-19T03:10:00Z", clock=LateClock())
+            future = providers.probe_attested_provider(
+                "agy", "google", ledger_path=transcript,
+                sessions_root=root, selection="gemini-helium-medium",
+                started_at="2026-12-19T03:00:00Z",
+                finished_at="2026-12-19T03:10:00Z", clock=Clock())
+            mismatch = providers.probe_attested_provider(
+                "agy", "google", ledger_path=transcript,
+                sessions_root=root, selection="gemini-4-neon-high",
+                started_at="2026-12-19T03:00:00Z",
+                finished_at="2026-12-19T03:10:00Z", clock=LateClock())
         self.assertEqual(healthy.health, "healthy")
         self.assertEqual(healthy.reason_code, "ledger_attested")
         self.assertEqual(healthy.models, ("gemini-helium-medium",))
@@ -408,7 +438,7 @@ class AgyAdapterTests(unittest.TestCase):
         self.assertEqual(future.reason_code, "ledger_future")
         self.assertEqual(mismatch.health, "unknown")
         self.assertEqual(mismatch.reason_code, "ledger_unattributed")
-        self.assertFalse(agy_usage._PRODUCTION_VERIFIED)
+        self.assertTrue(agy_usage._PRODUCTION_VERIFIED)
 
 
 if __name__ == "__main__":

@@ -1538,9 +1538,8 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
             "model": "gemini-4-neon-high",
             "input_tokens": 10, "cache_read_tokens": 2, "output_tokens": 3,
         }])
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True), \
-                mock.patch.object(agy_usage, "default_agy_brain_root",
-                                  return_value=self.brain_root):
+        with mock.patch.object(agy_usage, "default_agy_brain_root",
+                               return_value=self.brain_root):
             result = harness_usage._agy_worker_ledger(identity, self.root)
         self.assertFalse(result.available)
         self.assertEqual(result.reason, "ledger_refused")
@@ -1562,9 +1561,8 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
             "model": "gemini-4-neon-high",
             "input_tokens": 10, "cache_read_tokens": 2, "output_tokens": 3,
         }])
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True), \
-                mock.patch.object(agy_usage, "default_agy_brain_root",
-                                  return_value=self.brain_root):
+        with mock.patch.object(agy_usage, "default_agy_brain_root",
+                               return_value=self.brain_root):
             result = harness_usage._agy_worker_ledger(identity, self.root)
         self.assertFalse(result.available)
         self.assertEqual(result.reason, "ledger_refused")
@@ -1665,7 +1663,7 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
         from teamcraft import agy_usage
         from teamcraft.query import QueryService
 
-        self.assertFalse(agy_usage._PRODUCTION_VERIFIED)
+        self.assertTrue(agy_usage._PRODUCTION_VERIFIED)
         attempt = self._managed_terminal(
             agent_args=["--model", "gemini-4-neon-high"])
         self._write_transcript([{
@@ -1674,8 +1672,9 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
             "model": "gemini-4-neon-high",
             "input_tokens": 100, "cache_read_tokens": 20, "output_tokens": 30,
         }])
-        with mock.patch.object(agy_usage, "default_agy_brain_root",
-                               return_value=self.brain_root):
+        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", False), \
+                mock.patch.object(agy_usage, "default_agy_brain_root",
+                                  return_value=self.brain_root):
             final = harness_usage.collect_terminal_usage(
                 self.conn, self.project.id, attempt.id,
                 sessions_root=self.root, clock=self.clock)
@@ -1708,6 +1707,7 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
         from teamcraft import agy_usage, model_prices
         from teamcraft.query import QueryService
 
+        self.assertTrue(agy_usage._PRODUCTION_VERIFIED)
         attempt = self._managed_terminal(
             agent_args=["--model", "gemini-4-neon-high"])
         self._write_transcript([
@@ -1730,13 +1730,12 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
                 "input_tokens": 500, "cache_read_tokens": 0, "output_tokens": 500,
             },
         ])
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True), \
-                mock.patch.object(agy_usage, "default_agy_brain_root",
-                                  return_value=self.brain_root):
+        with mock.patch.object(agy_usage, "default_agy_brain_root",
+                               return_value=self.brain_root):
             final = harness_usage.collect_terminal_usage(
                 self.conn, self.project.id, attempt.id,
                 sessions_root=self.root, clock=self.clock)
-        self.assertFalse(agy_usage._PRODUCTION_VERIFIED)
+        self.assertTrue(agy_usage._PRODUCTION_VERIFIED)
         payload = json.loads(final.payload_json)
         self.assertEqual(
             (payload["status"], payload["reason_code"]),
@@ -1747,10 +1746,10 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
         self.assertEqual(record.provider, "google")
         self.assertEqual(record.model, "gemini-4-neon-high")
         self.assertEqual(record.locality, "cloud")
-        self.assertEqual(record.input_tokens, 125)
+        self.assertEqual(record.input_tokens, 100)
         self.assertEqual(record.cache_tokens, 25)
         self.assertEqual(record.output_tokens, 40)
-        self.assertEqual(record.total_tokens, 165)
+        self.assertEqual(record.total_tokens, 140)
         self.assertIsNone(record.cost_microunits)
         neon = model_prices.default_price_snapshot("gemini-4-neon-high")
         self.assertIsNotNone(neon)
@@ -1764,7 +1763,7 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
             model_prices.default_price_snapshot("gemini-pro-orchestrator-neon"))
         view = QueryService(self.db).get_task_usage(self.task.id)
         self.assertEqual(
-            view["totals"]["dimensions"]["total_tokens"]["known_sum"], 165)
+            view["totals"]["dimensions"]["total_tokens"]["known_sum"], 140)
         self.assertIsNone(
             view["totals"]["dimensions"]["cost_microunits"]["known_sum"])
         self.assertEqual(view["items"][0]["locality_label"], "cloud")
@@ -1773,6 +1772,7 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
     def test_gate_patched_routed_agy_rejects_mismatched_transcript_model(self):
         from teamcraft import agy_usage
 
+        self.assertTrue(agy_usage._PRODUCTION_VERIFIED)
         routed = {
             "harness": "agy", "provider": "google",
             "model": "gemini-4-neon-high",
@@ -1786,18 +1786,119 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
             "model": "gemini-helium-medium",
             "input_tokens": 10, "cache_read_tokens": 0, "output_tokens": 5,
         }])
-        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True), \
-                mock.patch.object(agy_usage, "default_agy_brain_root",
-                                  return_value=self.brain_root):
+        with mock.patch.object(agy_usage, "default_agy_brain_root",
+                               return_value=self.brain_root):
             final = harness_usage.collect_terminal_usage(
                 self.conn, self.project.id, attempt.id,
                 sessions_root=self.root, clock=self.clock)
-        self.assertFalse(agy_usage._PRODUCTION_VERIFIED)
+        self.assertTrue(agy_usage._PRODUCTION_VERIFIED)
         payload = json.loads(final.payload_json)
         self.assertEqual(
             (payload["status"], payload["reason_code"]),
             ("unavailable", "ambiguous_session"))
         self.assertEqual(usage.list_usage(self.conn, self.project.id), ())
+
+    def test_worktree_backed_agy_identity_accepted_and_collects_raw_sums(self):
+        from teamcraft import agy_usage
+
+        attempt = self._managed_terminal(
+            agent_args=["--model", "gemini-4-neon-high"])
+        worktree = str(self.root / ".teamcraft" / "worktrees" / attempt.id)
+        for bad_worktree in (
+            ".teamcraft/worktrees/relative",
+            "",
+            str(self.root / ".." / "escape"),
+        ):
+            with self.subTest(bad_worktree=bad_worktree):
+                with storage.transaction(self.conn):
+                    self.conn.execute(
+                        "UPDATE attempts SET worktree_path=? WHERE id=?",
+                        (bad_worktree, attempt.id))
+                bad_attempt = domain.get_attempt(self.conn, attempt.id)
+                self.assertEqual(
+                    harness_usage._identity(
+                        self.conn, self.project.id, bad_attempt,
+                        clock=self.clock).reason,
+                    "ambiguous_session")
+
+        with storage.transaction(self.conn):
+            self.conn.execute(
+                "UPDATE attempts SET worktree_path=? WHERE id=?",
+                (worktree, attempt.id))
+        wt_attempt = domain.get_attempt(self.conn, attempt.id)
+        self.assertEqual(wt_attempt.worktree_path, worktree)
+        self.assertNotEqual(wt_attempt.worktree_path, self.project.repo_path)
+        identity = harness_usage._identity(
+            self.conn, self.project.id, wt_attempt, clock=self.clock)
+        self.assertIsNone(identity.reason)
+        self.assertEqual(identity.native, self.native)
+
+        self._write_transcript([
+            {
+                "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+                "created_at": "2026-12-19T03:01:00Z",
+                "model": "gemini-4-neon-high",
+                "input_tokens": 12475, "cache_read_tokens": 10175,
+                "output_tokens": 906,
+            },
+            {
+                "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+                "created_at": "2026-12-19T03:03:00Z",
+                "model": "gemini-4-neon-high",
+                "input_tokens": 20000, "cache_read_tokens": 20000,
+                "output_tokens": 1000,
+            },
+        ])
+        with mock.patch.object(agy_usage, "default_agy_brain_root",
+                               return_value=self.brain_root):
+            final = harness_usage.collect_terminal_usage(
+                self.conn, self.project.id, attempt.id,
+                sessions_root=self.root, clock=self.clock)
+        payload = json.loads(final.payload_json)
+        self.assertEqual(
+            (payload["status"], payload["reason_code"]),
+            ("exact", "collected"))
+        record, = usage.strict_task_records(
+            self.conn, self.project.id, self.task.id)
+        self.assertEqual(record.input_tokens, 32475)
+        self.assertEqual(record.cache_tokens, 30175)
+        self.assertEqual(record.output_tokens, 1906)
+        self.assertEqual(record.total_tokens, 34381)
+
+    def test_agy_in_window_error_and_running_rows_seal_ledger_invalid(self):
+        from teamcraft import agy_usage
+
+        for bad_status in ("ERROR", "RUNNING"):
+            with self.subTest(status=bad_status):
+                self.setUp()
+                attempt = self._managed_terminal(
+                    agent_args=["--model", "gemini-4-neon-high"])
+                self._write_transcript([
+                    {
+                        "type": "PLANNER_RESPONSE", "source": "MODEL",
+                        "status": "DONE", "created_at": "2026-12-19T03:01:00Z",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 10, "cache_read_tokens": 2,
+                        "output_tokens": 5,
+                    },
+                    {
+                        "type": "PLANNER_RESPONSE", "source": "MODEL",
+                        "status": bad_status, "created_at": "2026-12-19T03:02:00Z",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 10, "cache_read_tokens": 2,
+                        "output_tokens": 5,
+                    },
+                ])
+                with mock.patch.object(agy_usage, "default_agy_brain_root",
+                                       return_value=self.brain_root):
+                    final = harness_usage.collect_terminal_usage(
+                        self.conn, self.project.id, attempt.id,
+                        sessions_root=self.root, clock=self.clock)
+                payload = json.loads(final.payload_json)
+                self.assertEqual(
+                    (payload["status"], payload["reason_code"]),
+                    ("unavailable", "ledger_invalid"))
+                self.assertEqual(usage.list_usage(self.conn, self.project.id), ())
 
 
 if __name__ == "__main__":

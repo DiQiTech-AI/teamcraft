@@ -1,9 +1,14 @@
 """Bounded, read-only Antigravity transcript usage projection.
 
-The production gate intentionally remains closed until Antigravity token
-semantics and pricing have independent evidence.  Tests may exercise the
-parser by temporarily enabling :data:`_PRODUCTION_VERIFIED` against synthetic
-trees.  No transcript content, thinking, or tool calls enter the result.
+The production gate is open now that Antigravity token semantics, attempt
+windowing, native conversation ID / transcript path layout, and DONE-row
+projection have been verified against official ``agy`` CLI usage output.
+For Antigravity transcripts, raw ``input_tokens`` excludes
+``cache_read_tokens``, ``total_tokens == input_tokens + output_tokens``, and
+``cache_read_tokens`` is tracked separately in ``cached_input_tokens`` as an
+additive cost dimension.  ERROR/RUNNING rows inside the attempt window remain
+fail-closed (``ledger_invalid``).  No transcript content, thinking, or tool
+calls enter the result.
 """
 from __future__ import annotations
 
@@ -39,9 +44,10 @@ _CREDENTIAL_BASENAMES = frozenset({
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
-# Release gate.  Keep false until Phase 3 verifies token semantics and price
-# authority against traceable real evidence.
-_PRODUCTION_VERIFIED = False
+# Release gate.  Open now that real harness usage reconciliation, attempt
+# windowing, native conversation ID / transcript path layout, and DONE-row
+# projection have been verified against official ``agy`` headless CLI output.
+_PRODUCTION_VERIFIED = True
 
 
 @dataclass(frozen=True)
@@ -90,6 +96,9 @@ class AgyUsage:
                 elapsed_ms=None, cost_microunits=None, currency=None,
                 price_version=None, task_id=task_id, attempt_id=attempt_id,
                 recorded_at=effective)
+        # For Antigravity transcripts, raw input_tokens excludes
+        # cache_read_tokens, total_tokens == input_tokens + output_tokens,
+        # and cache_tokens is a separate additive cost dimension.
         return usage.UsageRecord(
             role=role, source=usage.HARNESS_SESSION_LEDGER_SOURCE,
             precision="exact", harness=harness,
@@ -304,7 +313,7 @@ def _parse_handle(stream, conversation_id: str, *, started_at: datetime,
         inputs += raw_input
         cached += cache_read
         outputs += raw_output
-        if max(inputs, cached, outputs, inputs + cached + outputs) > _MAX_QUANTITY:
+        if max(inputs, cached, outputs, inputs + outputs) > _MAX_QUANTITY:
             failure = "ledger_invalid"
             break
         responses += 1
@@ -315,12 +324,11 @@ def _parse_handle(stream, conversation_id: str, *, started_at: datetime,
         return _unavailable("ledger_unattributed", consumed=consumed)
     if model != selected_model:
         return _unavailable("ambiguous_session", consumed=consumed)
-    effective_input = inputs + cached
     return AgyUsage(
         path="transcript.jsonl", available=True, reason=None,
         session_id=conversation_id, forked_from_id=None,
-        model=model, provider="google", input_tokens=effective_input,
-        output_tokens=outputs, total_tokens=effective_input + outputs,
+        model=model, provider="google", input_tokens=inputs,
+        output_tokens=outputs, total_tokens=inputs + outputs,
         cached_input_tokens=cached, cache_write_input_tokens=None,
         reasoning_output_tokens=None, response_count=responses,
         ledger_digest=digest.hexdigest(), bytes_consumed=consumed,

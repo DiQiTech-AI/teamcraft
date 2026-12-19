@@ -322,6 +322,18 @@ class OpenCodeTerminalCollectionTests(unittest.TestCase):
             final = self._collect()
         self.assertEqual(json.loads(final.payload_json)["status"], "exact")
 
+    def test_opencode_rejects_worktree_path_different_from_project_root(self):
+        self._managed_terminal()
+        worktree = str(self.root / ".teamcraft" / "worktrees" / self.attempt.id)
+        with storage.transaction(self.conn):
+            self.conn.execute(
+                "UPDATE attempts SET worktree_path=? WHERE id=?",
+                (worktree, self.attempt.id))
+        attempt = domain.get_attempt(self.conn, self.attempt.id)
+        identity = harness_usage._identity(
+            self.conn, self.project.id, attempt, clock=self.clock)
+        self.assertEqual(identity.reason, "ambiguous_session")
+
     def test_identity_change_after_read_discards_usage(self):
         self._managed_terminal()
         def change(*args, **kwargs):

@@ -1549,8 +1549,16 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
         project_root = domain.get_project(conn, project_id).repo_path
         if not project_root or not attempt.started_at or not attempt.finished_at:
             return missing
-        if (not Path(project_root).is_absolute()
-                or attempt.worktree_path not in (None, project_root)):
+        if not Path(project_root).is_absolute():
+            return ambiguous
+        if kind == HARNESS_AGY:
+            if attempt.worktree_path is not None and (
+                    not isinstance(attempt.worktree_path, str)
+                    or "\x00" in attempt.worktree_path
+                    or not Path(attempt.worktree_path).is_absolute()
+                    or ".." in Path(attempt.worktree_path).parts):
+                return ambiguous
+        elif attempt.worktree_path not in (None, project_root):
             return ambiguous
     confirmed = conn.execute(
         "SELECT c.kind,json_extract(c.payload_json,'$.member'),"
