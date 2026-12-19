@@ -92,6 +92,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from ._version import APP_VERSION
 from .clock import SystemClock, require_utc
 from .errors import (
     BackupError,
@@ -100,6 +101,7 @@ from .errors import (
     SchemaTooNewError,
     StorageError,
     UnsupportedLocationError,
+    ValidationError,
     WriteOutsideTransactionError,
 )
 
@@ -119,8 +121,13 @@ from .errors import (
 #: and pinned-execution evidence is enforced by triggers at the storage edge).
 SCHEMA_VERSION = 17
 
-#: Mirrors ``pyproject.toml`` until a single source of truth is chosen.
-APP_VERSION = "0.2.0.dev0"
+#: Application version — single source of truth (P1.5).  Resolved once in
+#: :mod:`teamcraft._version` (source checkout: ``pyproject.toml``
+#: ``[project].version``; installed wheel: distribution metadata; offline
+#: fallback constant) and imported above, so this module, the diagnostics
+#: surface and the FastAPI app version can never drift apart.  Kept as
+#: ``teamcraft.storage.APP_VERSION`` for existing callers and re-exported by
+#: ``teamcraft/__init__.py``.
 
 #: Default database filename inside the project runtime directory (8.2-1).
 DEFAULT_DATABASE_FILENAME = "teamcraft.db"

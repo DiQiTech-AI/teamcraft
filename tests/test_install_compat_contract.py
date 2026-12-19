@@ -202,6 +202,11 @@ class InstallerCompatContractTests(unittest.TestCase):
             ".agents/skills/teamcraft/scripts/core/teamcraft/__init__.py",
             installed,
         )
+        # P0.3: the generated manifest travels with the bundle.
+        self.assertIn(
+            ".agents/skills/teamcraft/scripts/core/.manifest.json",
+            installed,
+        )
         self.assertFalse([p for p in installed if "__pycache__" in p
                          or p.endswith((".pyc", ".pyo")) or ".DS_Store" in p])
         self.assertIn(".opencode/agents/herdr-ceo.md", installed)

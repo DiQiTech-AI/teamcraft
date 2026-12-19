@@ -58,6 +58,31 @@ jobs:
       - name: Install project with test extras
         run: python -m pip install '.[test]'
 
+      # P1.7 quality gates.  ruff is a blocking gate (ships with the [test]
+      # extra).  The mypy step is advisory (continue-on-error): mypy is not
+      # installed in the local dev environment, so a blocking gate could not be
+      # verified.  See the worker report for details.
+      - name: Ruff lint (P1.7 quality gate)
+        run: ruff check .
+
+      - name: Set up Node (bundled JS syntax check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Bundled JS syntax check (node --check)
+        run: |
+          for f in teamcraft/api/web/app.js teamcraft/api/web/next/*.js; do
+            echo "node --check $f"
+            node --check "$f"
+          done
+
+      - name: mypy type check (advisory, non-blocking)
+        continue-on-error: true
+        run: |
+          python -m pip install "mypy>=1.8"
+          mypy teamcraft/errors.py
+
       - name: Full unittest suite (core, pytest-free)
         run: python -B -m unittest discover -s tests -v
 
@@ -125,6 +150,11 @@ jobs:
               "teamcraft/api/web/index.html",
               "teamcraft/api/web/app.js",
               "teamcraft/api/web/style.css",
+              "teamcraft/api/web/next/index.html",
+              "teamcraft/api/web/next/app.js",
+              "teamcraft/api/web/next/style.css",
+              "teamcraft/api/web/next/relationships.js",
+              "teamcraft/api/web/next/relationships.css",
           }
           missing = required - names
           assert not missing, f"wheel missing web assets: {sorted(missing)}"

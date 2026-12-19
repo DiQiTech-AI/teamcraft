@@ -135,6 +135,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import Any
 import shutil
 import signal
 import sqlite3
@@ -147,6 +148,7 @@ import unittest
 from unittest import mock
 
 from teamcraft import (
+    APP_VERSION,
     SCHEMA_VERSION,
     BackupError,
     CorruptDatabaseError,
@@ -1090,7 +1092,9 @@ class StorageM103Tests(unittest.TestCase):
 
         manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], SCHEMA_VERSION)
-        self.assertEqual(manifest["app_version"], "0.2.0.dev0")
+        # P1.5: the manifest records the single source-of-truth version
+        # (teamcraft._version), not a hand-mirrored literal.
+        self.assertEqual(manifest["app_version"], APP_VERSION)
         self.assertEqual(manifest["applicable_generation"], "gen-0001")
         self.assertEqual(manifest["backup_sha256"], result.sha256)
         self.assertEqual(manifest["integrity_check"], "ok")

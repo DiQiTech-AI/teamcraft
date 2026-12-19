@@ -28,10 +28,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Test-only extras: TestClient needs httpx.
+# Test-only extras: TestClient needs httpx; ruff backs the P1.7 CI lint gate.
 test = [
     "pytest>=8",
     "httpx>=0.27",
+    "ruff>=0.5",
 ]
 
 [project.scripts]
@@ -48,3 +49,27 @@ include = ["teamcraft*"]
 # inside site-packages after a packaged install.
 [tool.setuptools.package-data]
 teamcraft = ["api/web/index.html", "api/web/app.js", "api/web/style.css", "api/web/next/*.html", "api/web/next/*.js", "api/web/next/*.css"]
+
+# --- P1.7 CI quality gates (ruff) ------------------------------------------
+# Syntax/undefined-name baseline verified passing with ruff 0.16.4 against the
+# current tree (no per-file ignores).
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+# E9  syntax/parse errors
+# F63 invalid comparison operands
+# F7  control-flow errors (return/continue/break outside loop/function)
+# F82 undefined names (F821 undefined-name, F822 undefined in __all__)
+select = ["E9", "F63", "F7", "F82"]
+
+# --- P1.7 CI quality gates (mypy, advisory only) ----------------------------
+# mypy is NOT installed in the local dev environment, so a blocking mypy gate
+# could not be verified.  The CI step is therefore advisory (continue-on-error)
+# and scoped to teamcraft/errors.py (stdlib-only, fully annotated).  The CEO
+# should decide when/how to make this blocking once it can be verified.
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true

@@ -1027,6 +1027,42 @@ class TeamctlParserTests(unittest.TestCase):
                 self.assertIn("install.sh", message)
 
 
+class UsageRecollectParserTests(unittest.TestCase):
+    """usage-recollect: target/exactly-one, attestation, handler routing."""
+
+    def test_usage_recollect_parses_single_attempt_and_project_mode(self) -> None:
+        parser = TEAMCTL.build_parser()
+        one = parser.parse_args([
+            "usage-recollect", "att-1", "--actor", "a", "--reason", "r"])
+        self.assertIs(one.handler, TEAMCTL.usage_recollect)
+        self.assertEqual(one.attempt_id, "att-1")
+        self.assertFalse(one.all_unavailable)
+        every = parser.parse_args([
+            "usage-recollect", "--all-unavailable", "--actor", "a",
+            "--reason", "r"])
+        self.assertIs(every.handler, TEAMCTL.usage_recollect)
+        self.assertIsNone(every.attempt_id)
+        self.assertTrue(every.all_unavailable)
+
+    def test_usage_recollect_requires_actor_and_reason(self) -> None:
+        parser = TEAMCTL.build_parser()
+        for argv in (["usage-recollect", "att-1", "--actor", "a"],
+                     ["usage-recollect", "att-1", "--reason", "r"],
+                     ["usage-recollect", "--all-unavailable"],
+                     ["usage-recollect"]):
+            with self.subTest(argv=argv):
+                with self.assertRaises(SystemExit) as ctx:
+                    parser.parse_args(argv)
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_usage_recollect_repeated_attestation_is_refused(self) -> None:
+        parser = TEAMCTL.build_parser()
+        with self.assertRaises(SystemExit) as ctx:
+            parser.parse_args(["usage-recollect", "att-1", "--actor", "a",
+                               "--actor", "b", "--reason", "r"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
 class LaunchDirectionTests(unittest.TestCase):
     """New members default to the down split; explicit right stays valid."""
 

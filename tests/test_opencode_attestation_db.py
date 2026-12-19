@@ -214,10 +214,25 @@ class ProjectionFixture(unittest.TestCase):
         for data in (raw.replace(', "completed": 2000', ''),
                      raw.replace('"stop"', '"error"'),
                      raw.replace('"stop"', '"stop", "finish": "stop"'),
-                     raw.ljust(ou._MIB + 1)):
+                     raw.ljust(ou.MAX_MESSAGE_DATA_BYTES + 1)):
             self.conn.execute("UPDATE session_message SET data=?", (data,))
             with self.assertRaisesRegex(ou._Failure, "ledger_invalid"):
                 self._project()
+
+    def test_large_message_within_limit_projects(self):
+        # OpenCode 1.18 can attach multi-megabyte payloads to message data;
+        # anything within the bounded per-message cap stays readable.
+        self._session()
+        self._assistant()
+        data = {"time": {"created": 1500, "completed": 2000}, "finish": "stop",
+                "model": {"providerID": "deepseek", "id": "deepseek-flash"},
+                "tokens": {"input": 3, "output": 2, "reasoning": 0,
+                           "cache": {"read": 0, "write": 0}},
+                "content": [{"type": "text", "text": "z" * (4 * ou._MIB)}]}
+        self.conn.execute("UPDATE session_message SET data=?", (json.dumps(data),))
+        result = self._project()
+        self.assertTrue(result["attestable"])
+        self.assertEqual(result["total"], 5)
 
     @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK),
                          "requires Darwin sandbox-exec")
@@ -312,4 +327,25 @@ class ProbeTests(unittest.TestCase):
             other.chmod(0o600)
             db.symlink_to(other)
             with self.assertRaisesRegex(ou._Failure, "ledger_refused"):
+                ou._snapshot(db)
+
+    def test_snapshot_db_size_guard_uses_configured_limit(self):
+        # Sparse files pin st_size at the configured bound without consuming
+        # disk: a main database exactly at the limit is accepted, one byte
+        # beyond is rejected. The WAL/SHM bounds stay tight and independent.
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory).resolve() / "opencode.db"
+            for suffix, size in (("", ou.MAX_DB_FILE_BYTES), ("-wal", 32),
+                                 ("-shm", 32768)):
+                path = db.with_name(db.name + suffix)
+                with open(path, "wb") as handle:
+                    handle.truncate(size)
+                path.chmod(0o600)
+            self.assertTrue(ou._snapshot(db))
+            os.truncate(db, ou.MAX_DB_FILE_BYTES + 1)
+            with self.assertRaisesRegex(ou._Failure, "ledger_invalid"):
+                ou._snapshot(db)
+            os.truncate(db, ou.MAX_DB_FILE_BYTES)
+            os.truncate(db.with_name(db.name + "-wal"), ou.MAX_WAL_FILE_BYTES + 1)
+            with self.assertRaisesRegex(ou._Failure, "ledger_invalid"):
                 ou._snapshot(db)

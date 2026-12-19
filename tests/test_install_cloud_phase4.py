@@ -34,6 +34,20 @@ class InstalledCloudSurfaceTests(unittest.TestCase):
             target = Path(temporary) / "project"
             self.install(target)
             core = target / ".agents/skills/teamcraft/scripts/core"
+
+            # P0.1/P0.3: the generated manifest must pin the cloud surface.
+            manifest = json.loads(
+                (core / ".manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema"], "teamcraft-core-manifest/v1")
+            for module in ("harness_usage", "opencode_usage", "providers",
+                           "scheduler", "usage"):
+                self.assertIn(f"teamcraft/{module}.py", manifest["files"])
+                self.assertEqual(
+                    manifest["files"][f"teamcraft/{module}.py"],
+                    hashlib.sha256(
+                        (core / "teamcraft" / f"{module}.py").read_bytes()
+                    ).hexdigest(), module)
+
             check = """
 from pathlib import Path
 import sys

@@ -40,6 +40,13 @@ logger = logging.getLogger("teamcraft.api.serve")
 #: M3-05 bundled console directory (static shell only; no data, no tokens).
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 
+#: P0.4: upper bound (seconds) for joining the teamctl observer thread during
+#: shutdown.  The observer checks the stop event between observations, so a
+#: healthy thread exits within one poll interval; the bound keeps a wedged
+#: observer from delaying process exit indefinitely.  The thread is a daemon,
+#: so even a timed-out join still lets the interpreter finish shutting down.
+OBSERVER_JOIN_TIMEOUT_SECONDS = 10.0
+
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -215,11 +222,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             server.config.port,
         )
     stop_observer = Event()
+    observer: Thread | None = None
     if args.observe_teamctl:
+        from ..config import load_config
         from ..console_worker import loop
+        # P0.4: --project-root is optional, so args.project_root may be None
+        # here.  Resolve it through the same load_config path the API config
+        # itself uses (explicit argument > TEAMCRAFT_PROJECT_ROOT > cwd) so
+        # the observer watches exactly the project the server serves instead
+        # of raising TypeError on Path(None).
+        project_root = load_config(args.project_root).project_root
         observer = Thread(
             target=loop,
-            args=(Path(args.observe_teamctl), Path(args.project_root),
+            args=(Path(args.observe_teamctl), project_root,
                   args.observe_interval, args.dispatch_wakes, stop_observer,
                   lambda: server.started and not server.should_exit),
             daemon=True,
@@ -231,6 +246,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 130
     finally:
         stop_observer.set()
+        if observer is not None:
+            # P0.4: signal alone is not enough — join with a bounded timeout
+            # so the observer (and any teamctl child it spawned) is given a
+            # chance to finish before the process exits, without ever letting
+            # a wedged observer outlive shutdown indefinitely.
+            observer.join(timeout=OBSERVER_JOIN_TIMEOUT_SECONDS)
     return 0
 
 

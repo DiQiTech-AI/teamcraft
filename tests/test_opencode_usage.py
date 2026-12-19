@@ -380,8 +380,11 @@ class OpenCodeSandboxTests(unittest.TestCase):
 
         conn = reader._connect(":memory:")
         self.addCleanup(conn.close)
+        # The length limit tracks the bounded session-data constant, so real
+        # OpenCode 1.18 messages stay readable while oversized values are cut.
         with self.assertRaisesRegex(reader.sqlite3.Error, "too big"):
-            conn.execute("SELECT zeroblob(2097153)").fetchone()
+            conn.execute("SELECT zeroblob(%d)"
+                         % (reader.MAX_SESSION_DATA_BYTES + 1)).fetchone()
         with self.assertRaisesRegex(reader.sqlite3.Error, "too many attached"):
             conn.execute("ATTACH ':memory:' AS extra")
 
@@ -513,6 +516,35 @@ for path in sys.argv[1:]:
                 self.assertIsNone(result.total_tokens)
                 self.assertNotIn("DO_NOT_LOG", repr(result))
 
+    def test_v1_large_summary_object_message_accepted(self):
+        """OpenCode 1.18 compatibility on the legacy (v1) path.
+
+        The compacted user message carries an opaque summary object with
+        diffs[].patch and exceeds the historical 1 MiB per-message cap. The
+        object is accepted as opaque metadata: its content is never echoed,
+        while data beyond the bounded cap still fails closed.
+        """
+        if not self.mac:
+            return
+        patch = "x" * (2 * self.reader._MIB)
+        user = {"role": "user", "time": {"created": 1100},
+                "summary": {"diffs": [{"patch": patch}]},
+                "content": [{"type": "text", "text": "SECRET_SUMMARY"}]}
+        self.writer.execute("UPDATE message SET data=? WHERE id='user'",
+                            (json.dumps(user),))
+        result = self.read()
+        self.assertTrue(result.available, result.reason)
+        self.assertEqual((result.total_tokens, result.response_count), (25, 1))
+        self.assertNotIn("SECRET_SUMMARY", repr(result))
+        # Beyond the bounded per-message cap the ledger fails closed.
+        oversized = {"role": "user",
+                     "summary": {"diffs": [{"patch": "y" * self.reader.MAX_MESSAGE_DATA_BYTES}]}}
+        self.writer.execute("UPDATE message SET data=? WHERE id='user'",
+                            (json.dumps(oversized),))
+        result = self.read()
+        self.assertEqual(result.reason, "ledger_invalid")
+        self.assertIsNone(result.total_tokens)
+
     def test_rejects_ambiguous_session_or_schema(self):
         if not self.mac:
             return
@@ -528,11 +560,13 @@ for path in sys.argv[1:]:
                 "INSERT INTO message SELECT * FROM message WHERE id='answer'",
                 "DROP INDEX message_session_time_created_id_idx",
                 "DROP INDEX session_parent_idx", "ALTER TABLE session DROP COLUMN revert",
-                "UPDATE message SET data=zeroblob(1048577)",
+                "UPDATE message SET data=zeroblob(%d)"
+                % (self.reader.MAX_MESSAGE_DATA_BYTES + 1),
                 "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096)"
                 " INSERT INTO message SELECT 'm'||i,'ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ',1200,1500,'{}' FROM n",
                 "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<17)"
-                " INSERT INTO message SELECT 'm'||i,'ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ',1200,1500,zeroblob(1000000) FROM n"):
+                " INSERT INTO message SELECT 'm'||i,'ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ',1200,1500,"
+                "zeroblob(%d) FROM n" % (self.reader.MAX_SESSION_DATA_BYTES // 17 + 1)):
             with self.subTest(statement=statement):
                 fixture = OpenCodeReaderTests()
                 self.addCleanup(fixture.doCleanups)
@@ -871,7 +905,7 @@ class OpenCodeReaderV2Tests(unittest.TestCase):
         self.assertEqual(self.read().reason, "ledger_invalid")
         self.reset()
         self.writer.execute("UPDATE session_message SET data=? WHERE id='answer'",
-                            ("x" * 1048577,))
+                            ("x" * (self.reader.MAX_MESSAGE_DATA_BYTES + 1),))
         self.assertEqual(self.read().reason, "ledger_invalid")
 
     def test_model_cross_checks_and_selection(self):
@@ -1049,6 +1083,45 @@ class OpenCodeReaderV2Tests(unittest.TestCase):
         # Neither table has the id.
         self.assertEqual(self.read(self.third).reason, "ledger_missing")
 
+    def test_v2_renamed_parent_index_shape_accepted(self):
+        if not self.mac:
+            return
+        # OpenCode 1.18 ships session_v2_parent_time_updated_idx instead of
+        # the legacy session_v2_parent_idx. The renamed index must be accepted
+        # once its verified leading key column is parent_id in BINARY
+        # collation, and the resolved name must satisfy INDEXED BY.
+        self.writer.executescript(
+            "DROP INDEX session_v2_parent_idx;"
+            " CREATE INDEX session_v2_parent_time_updated_idx"
+            " ON session_v2(parent_id,time_updated);")
+        names = {row[1] for row in self.writer.execute("PRAGMA index_list(session_v2)")}
+        self.assertNotIn("session_v2_parent_idx", names)
+        self.assertIn("session_v2_parent_time_updated_idx", names)
+        result = self.read()
+        self.assertTrue(result.available, result.reason)
+        self.assertEqual(result.total_tokens, 25)
+        # A decoy legacy index whose leading column is not parent_id is
+        # skipped, while the validated current-shape index is still selected.
+        self.writer.execute(
+            "CREATE INDEX session_v2_parent_idx ON session_v2(project_id)")
+        result = self.read()
+        self.assertTrue(result.available, result.reason)
+        self.assertEqual(result.total_tokens, 25)
+
+    def test_v2_large_message_within_limit_accepted(self):
+        if not self.mac:
+            return
+        # OpenCode 1.18 sessions can carry multi-megabyte message payloads
+        # (for example summary objects with diffs[].patch). Anything within
+        # the bounded per-message cap stays readable.
+        data = copy.deepcopy(self.data)
+        data["content"] = [{"type": "text", "text": "z" * (4 * self.reader._MIB)}]
+        self.set_answer(data)
+        result = self.read()
+        self.assertTrue(result.available, result.reason)
+        self.assertEqual(result.total_tokens, 25)
+        self.assertNotIn("SECRET_BODY", repr(result))
+
     def test_v2_schema_failures_are_ledger_invalid(self):
         if not self.mac:
             return
@@ -1077,6 +1150,12 @@ class OpenCodeReaderV2Tests(unittest.TestCase):
                 " ON session_message(time_created,id,session_id)",
                 "DROP INDEX session_v2_parent_idx;"
                 " CREATE INDEX session_v2_parent_idx ON session_v2(project_id)",
+                "DROP INDEX session_v2_parent_idx;"
+                " CREATE INDEX session_v2_parent_time_updated_idx"
+                " ON session_v2(project_id,time_updated)",
+                "DROP INDEX session_v2_parent_idx;"
+                " CREATE INDEX session_v2_parent_time_updated_idx"
+                " ON session_v2(time_updated,parent_id)",
                 "DROP INDEX session_message_session_seq_idx;"
                 " CREATE UNIQUE INDEX session_message_session_seq_idx"
                 " ON session_message(session_id,seq) WHERE seq IS NOT NULL"):

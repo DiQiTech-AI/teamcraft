@@ -9,6 +9,8 @@ temporary target rather than depending on local generated state.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -51,6 +53,28 @@ class M405OfflineBundleTests(unittest.TestCase):
                     (bundled / name).read_bytes(),
                     (CANONICAL / name).read_bytes(),
                     f"installer did not copy canonical M4-05 dependency: {name}",
+                )
+
+            # P0.1/P0.3: the generated manifest pins exactly these bytes and
+            # never bundles the FastAPI-dependent api/ subpackage.
+            manifest = json.loads(
+                (bundled.parent / ".manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema"], "teamcraft-core-manifest/v1")
+            self.assertEqual(manifest["algorithm"], "sha256")
+            self.assertFalse(
+                [key for key in manifest["files"] if "api" in key.split("/")])
+            for name in (
+                "delivery.py",
+                "domain.py",
+                "github_adapter.py",
+                "recovery.py",
+                "runtime_adapter.py",
+                "verification.py",
+            ):
+                self.assertEqual(
+                    manifest["files"][f"teamcraft/{name}"],
+                    hashlib.sha256((CANONICAL / name).read_bytes()).hexdigest(),
+                    f"manifest digest drift for {name}",
                 )
 
             env = {

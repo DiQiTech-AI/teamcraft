@@ -69,7 +69,12 @@ def _process_identity(pid: int) -> str | None:
         return None
     except PermissionError:
         return None
-    result = subprocess.run(["ps", "-o", "lstart=,command=", "-p", str(pid)], check=False, capture_output=True, text=True)
+    # P0.4: pin LC_ALL=C so the ``lstart`` layout (English weekday/month
+    # abbreviations, fixed 24-character field) is locale-independent; the
+    # identity slice below assumes exactly that spelling, and a daemon
+    # inherited with a non-English locale must not change it.
+    result = subprocess.run(["ps", "-o", "lstart=,command=", "-p", str(pid)], check=False, capture_output=True, text=True,
+                            env={**os.environ, "LC_ALL": "C"})
     identity = result.stdout.strip()
     if not identity:
         return None
@@ -127,9 +132,18 @@ def start(project_root: str | None, *, host: str | None = None, port: int | None
         database = runtime / DATABASE_FILENAME
         if database.exists():
             # A head database needs no write transaction.  Older schemas use
-            # the repository's normal forward-only migration path.
+            # the repository's normal forward-only migration path.  P0.4: a
+            # database written by a *newer* TeamCraft is refused up front —
+            # read-only PRAGMA, no migration attempt — so this build never
+            # launches a server that would operate on a schema it cannot
+            # understand (and corrupt it by writing backwards).
             with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            if version > SCHEMA_VERSION:
+                raise ConfigurationError(
+                    f"database {database} was created by a newer TeamCraft "
+                    f"(user_version {version} > {SCHEMA_VERSION}); refusing to start"
+                )
             if version < SCHEMA_VERSION:
                 migrate_to_head(database)
         resolved_host, resolved_port = host or "127.0.0.1", 8765 if port is None else port

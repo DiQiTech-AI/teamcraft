@@ -18,6 +18,16 @@ if TYPE_CHECKING:
 
 _ATTESTED_PAIR = ("deepseek", "deepseek-flash")
 _MIB = 1 << 20
+# OpenCode 1.18 stores compacted-session summaries (with diffs[].patch) inside
+# message data, and its stores grow past the original 512 MiB guard. Every
+# bound below stays explicit and finite, but is wide enough for normal large
+# sessions: a single message up to 16 MiB, a session up to 32 MiB, and a main
+# database file up to 4 GiB. WAL/SHM bounds remain tight.
+MAX_MESSAGE_DATA_BYTES = 16 * _MIB
+MAX_SESSION_DATA_BYTES = 32 * _MIB
+MAX_DB_FILE_BYTES = 4 * 1024 * _MIB
+MAX_WAL_FILE_BYTES = 64 * _MIB
+MAX_SHM_FILE_BYTES = 4 * _MIB
 _MAX = (1 << 63) - 1
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _PROFILE = """(version 1)
@@ -117,14 +127,15 @@ def _snapshot(db, *, helper=False):
         else:
             raise _Failure(refused)
         result = []
-        for suffix, limit in (("", 512), ("-wal", 64), ("-shm", 4)):
+        for suffix, limit in (("", MAX_DB_FILE_BYTES), ("-wal", MAX_WAL_FILE_BYTES),
+                              ("-shm", MAX_SHM_FILE_BYTES)):
             try:
                 info = inspect(suffix)
             except FileNotFoundError:
                 raise _Failure("reader_unavailable" if suffix else "ledger_missing") from None
             _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
                      and info.st_uid == uid and not info.st_mode & 0o022, refused)
-            _require(info.st_size <= limit * _MIB)
+            _require(info.st_size <= limit)
             if suffix:
                 _require(info.st_size >= (32 if suffix == "-wal" else 32768),
                          "reader_unavailable")
@@ -162,8 +173,15 @@ _INDEX = "message_session_time_created_id_idx"
 _INDEX_V2 = "session_message_session_time_created_id_idx"
 _SEQ_INDEX_V2 = "session_message_session_seq_idx"
 _PARENT_INDEX_V2 = "session_v2_parent_idx"
+# OpenCode 1.18 renamed the v2 parent index. Both names are eligible, but each
+# must pass the index_xinfo leading-key check before it may be used in SQL.
+_PARENT_INDEX_V2_NAMES = (_PARENT_INDEX_V2, "session_v2_parent_time_updated_idx")
 _TYPES_V2 = frozenset(("assistant", "user", "idle", "synthetic", "system",
                        "compaction", "model-switched", "agent-switched"))
+# OpenCode 1.18 stores an opaque summary object (diffs[].patch) on the
+# compacted user message. Only the JSON type is validated here; the opaque
+# content is never projected, logged or echoed.
+_SUMMARY_TYPES_V1 = frozenset((None, "false", "true", "object"))
 
 
 def _authorize(action, first, second, schema, source):
@@ -190,6 +208,7 @@ def _schema(conn):
     has_v2 = tables.get("session_v2") == "table" and tables.get("session_message") == "table"
     _require(has_v1 or has_v2)
     checks = []
+    parent_index_v2 = None
     if has_v1:
         for name in ("session", "message"):
             _require(tables.get(name) == "table")
@@ -204,10 +223,21 @@ def _schema(conn):
             _require(tables.get(name) == "table")
             columns = {row[1] for row in conn.execute(f"PRAGMA main.table_info({name})")}
             _require(columns.issuperset(_COLUMNS[name]))
+        # Only the allowlisted names are candidates, and a candidate is accepted
+        # only when its verified index_xinfo leading key column is parent_id in
+        # BINARY collation. The resolved name is the sole INDEXED BY argument.
+        present = {row[1] for row in conn.execute("PRAGMA main.index_list(session_v2)")
+                   if not row[4]}
+        for name in _PARENT_INDEX_V2_NAMES:
+            if name in present and [(r[2], r[4])
+                                    for r in conn.execute(f"PRAGMA main.index_xinfo({name})")
+                                    if r[5]][:1] == [("parent_id", "BINARY")]:
+                parent_index_v2 = name
+                break
+        _require(parent_index_v2 is not None)
         checks.extend((
             ("session_message", _INDEX_V2, ["session_id", "time_created", "id"]),
             ("session_message", _SEQ_INDEX_V2, ["session_id", "seq"]),
-            ("session_v2", _PARENT_INDEX_V2, ["parent_id"]),
         ))
     for table, index, keys in checks:
         _require(any(r[1] == index and not r[4]
@@ -217,7 +247,7 @@ def _schema(conn):
     _require(conn.execute("PRAGMA journal_mode").fetchone() == ("wal",), "reader_unavailable")
     _require(conn.execute("PRAGMA query_only").fetchone() == (1,), "reader_unavailable")
     _require(conn.execute("PRAGMA trusted_schema").fetchone() == (0,), "reader_unavailable")
-    return {"v1": has_v1, "v2": has_v2}
+    return {"v1": has_v1, "v2": has_v2, "parent_index_v2": parent_index_v2}
 
 
 def _number(x):
@@ -287,9 +317,9 @@ def _project_v1(conn, native, root, start, end):
         _require(isinstance(mid, str) and 0 < len(mid) <= 256 and mid not in ids)
         ids.add(mid)
         _interval(first, last, created, end)
-        _require(_number(length) and length <= _MIB)
+        _require(_number(length) and length <= MAX_MESSAGE_DATA_BYTES)
         size += length
-        _require(size <= 16*_MIB and len(ids) <= 4096)
+        _require(size <= MAX_SESSION_DATA_BYTES and len(ids) <= 4096)
     sums = [0]*5
     labels = [set(), set()]
     count = completed = 0
@@ -302,7 +332,7 @@ def _project_v1(conn, native, root, start, end):
         types, values = cells[::2], cells[1::2]
         role, began, done, finish, provider, model, *tokens = values
         _require(role in ("assistant", "user") and types[0] == "text")
-        _require(summary in (None, "false", "true"))
+        _require(summary in _SUMMARY_TYPES_V1)
         if began is not None:
             _require(types[1] == "integer")
             _interval(began, began, created, end)
@@ -331,8 +361,11 @@ def _project_v1(conn, native, root, start, end):
                 attestable=False)
 
 
-def _project_v2(conn, native, root, start, end, rows):
+def _project_v2(conn, native, root, start, end, rows, parent_index):
     _require(len(rows) == 1, "ambiguous_session")
+    # The identifier is interpolated into SQL, so re-check the allowlist that
+    # _schema resolved against verified PRAGMA metadata.
+    _require(parent_index in _PARENT_INDEX_V2_NAMES)
     (sid, project, directory, workspace, parent, fork, boundary, revert, compact,
      archived, suspended, created, updated, t_in, t_out, t_r, t_cr, t_cw,
      session_model, worktree) = rows[0]
@@ -344,7 +377,7 @@ def _project_v2(conn, native, root, start, end, rows):
     _interval(created, updated, start, end)
     session_tokens = [t_in, t_out, t_r, t_cr, t_cw]
     _require(all(map(_number, session_tokens)))
-    _require(conn.execute(f"SELECT parent_id FROM session_v2 INDEXED BY {_PARENT_INDEX_V2} "
+    _require(conn.execute(f"SELECT parent_id FROM session_v2 INDEXED BY {parent_index} "
                           "WHERE parent_id COLLATE BINARY=? LIMIT 1", (native,)).fetchone()
              is None, "ambiguous_session")
     session_row = (sid, project, directory, workspace, parent, fork, boundary, revert,
@@ -361,9 +394,9 @@ def _project_v2(conn, native, root, start, end, rows):
         _require(_number(seq))
         _require(isinstance(kind, str) and kind in _TYPES_V2, "ambiguous_session")
         _interval(first, last, created, end)
-        _require(_number(length) and length <= _MIB)
+        _require(_number(length) and length <= MAX_MESSAGE_DATA_BYTES)
         size += length
-        _require(size <= 16*_MIB and len(ids) <= 4096)
+        _require(size <= MAX_SESSION_DATA_BYTES and len(ids) <= 4096)
     sums = [0]*5
     labels = [set(), set()]
     count = completed = 0
@@ -455,7 +488,8 @@ def _project(conn, native, root, start, end, schema):
             "ON p.id COLLATE BINARY=s.project_id "
             "WHERE s.id COLLATE BINARY=? LIMIT 2", (native,)).fetchall()
         if rows:
-            return _project_v2(conn, native, root, start, end, rows)
+            return _project_v2(conn, native, root, start, end, rows,
+                               schema["parent_index_v2"])
     if schema["v1"]:
         return _project_v1(conn, native, root, start, end)
     raise _Failure("ledger_missing")
@@ -465,7 +499,9 @@ def _connect(uri):
     options = dict(uri=True, timeout=0.05, isolation_level=None)
     if hasattr(sqlite3.Connection, "setlimit"):
         conn = sqlite3.connect(uri, **options)
-        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2*_MIB)
+        # The length limit must stay above the largest projected message data
+        # so real OpenCode 1.18 messages remain readable, while still bounded.
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_SESSION_DATA_BYTES)
         conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         return conn
 
@@ -482,7 +518,7 @@ def _connect(uri):
     @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
     def configure(handle, error, api):
         nonlocal applied
-        for category, value in ((0, 2*_MIB), (7, 0)):  # LENGTH, ATTACHED
+        for category, value in ((0, MAX_SESSION_DATA_BYTES), (7, 0)):  # LENGTH, ATTACHED
             limit(handle, category, value)
             if limit(handle, category, -1) != value:
                 return sqlite3.SQLITE_DENY
@@ -631,7 +667,7 @@ def _project_result(db, native, start, end, selection, result):
              and all(map(_number, sums)) and sums[4] == 0 and _number(result["total"])
              and sum(sums) == result["total"] and _number(result["count"])
              and 1 <= result["count"] <= min(4096, result["total"])
-             and _number(result["size"]) and 0 < result["size"] <= 16*_MIB
+             and _number(result["size"]) and 0 < result["size"] <= MAX_SESSION_DATA_BYTES
              and re.fullmatch("[a-f0-9]{64}", result["digest"]))
     _interval(result["completed"], result["completed"], start, end)
     for field in ("provider", "model"):

@@ -430,6 +430,31 @@ class InstallScriptTests(unittest.TestCase):
                              f"stderr:\n{result.stderr}")
             self.assertIn("usage", result.stdout.lower())
 
+    def test_installed_core_manifest_pins_bundle_and_excludes_api(self) -> None:
+        """P0.1/P0.3: the generated core manifest pins the bundled bytes."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "project"
+            self.run_installer(target)
+
+            core = target / ".agents/skills/teamcraft/scripts/core"
+            manifest = json.loads(
+                (core / ".manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema"], "teamcraft-core-manifest/v1")
+            self.assertEqual(manifest["algorithm"], "sha256")
+            files = manifest["files"]
+            self.assertTrue(files)
+            self.assertFalse([key for key in files if "api" in key.split("/")])
+            for relative, digest in files.items():
+                self.assertEqual(
+                    hashlib.sha256((core / relative).read_bytes()).hexdigest(),
+                    digest, relative)
+            # The manifest travels byte-identically into the .claude tree.
+            self.assertEqual(
+                (target / ".claude/skills/teamcraft/scripts/core"
+                 / ".manifest.json").read_bytes(),
+                (core / ".manifest.json").read_bytes())
+
     def test_dry_run_does_not_create_target(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary) / "project"

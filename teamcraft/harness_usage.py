@@ -46,7 +46,14 @@ Discipline (mirrors :mod:`teamcraft.usage`):
 * idempotent binding: :func:`emit_session_binding` keys its event on
   ``(attempt_id, ledger digest)``, so replaying the same collection is a
   no-op while the same key naming different facts (project, task, native
-  session, harness, path, digest) fails loudly.
+  session, harness, path, digest) fails loudly;
+* append-only supersession: :func:`reconcile_terminal_usage` re-collects a
+  terminal Attempt whose ``usage.collection_finalized`` marker sealed
+  ``unavailable`` WITHOUT mutating or deleting any event — on success it
+  durably records the real ledger record and binding, then appends a
+  validated ``usage.collection_reconciled`` marker that supersedes the
+  finalized marker; a ledger that is still unavailable yields the honest
+  reason and nothing else (never a fabricated quantity).
 """
 
 from __future__ import annotations
@@ -64,7 +71,7 @@ from typing import Any, Callable, Mapping
 
 from . import briefs, domain, events, storage, usage
 from .clock import Clock, SystemClock
-from .errors import ConflictError, NotFoundError, ValidationError
+from .errors import ConflictError, NotFoundError, StorageError, ValidationError
 from .ids import require_entity_id
 
 #: Harness names this module may bind and read ledgers for (Lane B P2).
@@ -79,6 +86,14 @@ SUPPORTED_HARNESSES = frozenset(
 #: Event kind of the session-binding record: ties one Attempt to one native
 #: harness session and one consumed ledger digest.
 SESSION_BINDING_EVENT = "usage.session_binding"
+
+#: Event kind of the validated SUPERSEDING reconciliation marker: one
+#: append-only correction for a terminal Attempt whose original
+#: ``usage.collection_finalized`` marker sealed ``unavailable``.  The
+#: original marker is never mutated or deleted; a well-formed reconciled
+#: marker — whose binding/usage/ledger digests verify against the durable
+#: events — is the strict projection's authority for that Attempt.
+COLLECTION_RECONCILED_EVENT = "usage.collection_reconciled"
 
 #: Hard read limits for one rollout file.  The observed corpus tops out at
 #: ~36.5 MB / ~16.5k lines / ~1.1 MB per line; the defaults leave generous
@@ -1746,7 +1761,403 @@ def drain_terminal_usage(conn: storage.TeamCraftConnection, project_id: str, *,
     return tuple(finalized)
 
 
+# ---------------------------------------------------------------------------
+# Safe re-collection / reconciliation of finalized-unavailable Attempts
+#
+# A terminal Attempt whose collection finalized ``unavailable`` (the ledger
+# was unreadable when the collector ran) keeps that immutable marker forever:
+# events are append-only and the marker is the Attempt's sealed history.  The
+# ONLY sanctioned correction is a SUPERSEDING ``usage.collection_reconciled``
+# marker appended after the real facts are durably recorded:
+#
+# * preconditions (fail closed): the Attempt is TERMINAL, its canonical
+#   ``usage.collection_requested`` is intact, and exactly one
+#   ``usage.collection_finalized`` marker exists for it with
+#   ``status == "unavailable"`` — an exact or not_applicable seal is never
+#   superseded, and a missing marker is never invented;
+# * success path (one transaction, nothing invented): re-observe the ledger
+#   through the SAME identity/observation pipeline as collection; on an
+#   available ledger emit the idempotent session binding, durably record the
+#   real :class:`teamcraft.usage.UsageRecord` via ``usage.record_usage``,
+#   then append the reconciled marker carrying the exact
+#   status/binding/usage/ledger/record digests and the operator audit;
+# * idempotency: the marker's event id is derived from
+#   ``(attempt_id, ledger digest)``, and an already-valid reconciled marker
+#   is re-verified against the durable events and replayed — a second run
+#   never appends a second marker; a conflicting one fails closed;
+# * still unavailable: the honest reason is returned and NOTHING is written
+#   — no zero, no fabricated tokens, no fake success.
+# ---------------------------------------------------------------------------
+
+#: Identity fields a reconciled marker must carry to be replayable.
+_RECONCILE_ID_FIELDS = ("harness", "native_session_id", "binding_event_id",
+                        "ledger_digest", "usage_id", "record_digest")
+
+
+def _audit(actor: Any, reason: Any) -> dict[str, str]:
+    """Operator attestation carried by every reconciled marker."""
+
+    for name, value, limit in (("actor", actor, 128), ("reason", reason, 1024)):
+        if (not isinstance(value, str) or not value.strip()
+                or len(value) > limit or not value.isprintable()):
+            raise ValidationError(f"invalid reconcile {name}")
+        _reject_secrets(value)
+    return {"actor": actor.strip(), "reason": reason.strip()}
+
+
+def _unavailable_result(attempt_id: str, reason_code: str) -> dict[str, Any]:
+    """The honest nothing-was-written result: NULL quantities, no marker."""
+
+    return {
+        "schema_version": 1, "attempt_id": attempt_id,
+        "status": "unavailable", "reason_code": reason_code, "replayed": False,
+        "event_id": None, "supersedes_event_id": None,
+        "binding_event_id": None, "usage_id": None, "record_digest": None,
+        "ledger_digest": None, "harness": None, "native_session_id": None,
+        "input_tokens": None, "output_tokens": None, "total_tokens": None,
+    }
+
+
+def _finalized_marker(conn: storage.TeamCraftConnection, project_id: str,
+                      attempt: domain.Attempt) -> tuple[str, dict] | None:
+    """The one ``usage.collection_finalized`` marker of an Attempt, or None.
+
+    Fail closed: duplicate markers or malformed payloads raise
+    :class:`ConflictError`; a marker is returned only after its scope
+    (task/attempt envelope and payload identity) verifies.
+    """
+
+    rows = conn.execute(
+        "SELECT event_id,task_id,payload_json FROM events "
+        "WHERE project_id=? AND attempt_id=? AND kind='usage.collection_finalized'"
+        " ORDER BY seq", (project_id, attempt.id)).fetchall()
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise ConflictError("duplicate usage.collection_finalized markers")
+    event_id, owner, raw = rows[0]
+    try:
+        payload = json.loads(str(raw))
+    except (TypeError, ValueError) as exc:
+        raise ConflictError("malformed usage.collection_finalized marker") from exc
+    if (not isinstance(payload, dict) or str(owner) != attempt.task_id
+            or payload.get("attempt_id") != attempt.id):
+        raise ConflictError("invalid usage.collection_finalized marker scope")
+    return str(event_id), payload
+
+
+def _reconcilable_attempt(conn: storage.TeamCraftConnection, project_id: str,
+                          attempt_id: str) -> tuple[domain.Attempt, tuple[str, dict]]:
+    """Validate the reconcile preconditions; return ``(attempt, marker)``.
+
+    * the Attempt exists in the project and is TERMINAL (its canonical
+      ``usage.collection_requested`` must be intact — :func:`_request`);
+    * exactly one ``usage.collection_finalized`` marker exists and it sealed
+      ``unavailable``: reconciliation never rewrites an exact or
+      not_applicable seal, and never invents a collection that never ran.
+    """
+
+    attempt = _request(conn, project_id, attempt_id)
+    marker = _finalized_marker(conn, project_id, attempt)
+    if marker is None:
+        raise NotFoundError("attempt has no finalized usage collection marker")
+    event_id, payload = marker
+    if payload.get("status") != "unavailable":
+        raise ConflictError(
+            "reconcile requires a finalized-unavailable marker; found "
+            f"status={payload.get('status')!r}")
+    return attempt, (event_id, payload)
+
+
+def _reconciled_marker(conn: storage.TeamCraftConnection, project_id: str,
+                       attempt: domain.Attempt) -> tuple[str, dict] | None:
+    """The one ``usage.collection_reconciled`` marker of an Attempt, or None.
+
+    Strictly validated: malformed payloads, duplicates, or scope errors raise
+    :class:`ConflictError` — a damaged supersession fact is never replayed
+    as success.
+    """
+
+    rows = conn.execute(
+        "SELECT event_id,task_id,payload_json FROM events "
+        "WHERE project_id=? AND attempt_id=? AND kind=? ORDER BY seq",
+        (project_id, attempt.id, COLLECTION_RECONCILED_EVENT)).fetchall()
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise ConflictError("duplicate usage.collection_reconciled markers")
+    event_id, owner, raw = rows[0]
+    try:
+        payload = json.loads(str(raw))
+    except (TypeError, ValueError) as exc:
+        raise ConflictError("malformed usage.collection_reconciled marker") from exc
+    if (not isinstance(payload, dict) or str(owner) != attempt.task_id
+            or payload.get("schema_version") != 1
+            or payload.get("attempt_id") != attempt.id):
+        raise ConflictError("invalid usage.collection_reconciled marker scope")
+    return str(event_id), payload
+
+
+def _resolve_reconciled(conn: storage.TeamCraftConnection, project_id: str,
+                        attempt: domain.Attempt, marker_event_id: str,
+                        marker: dict, finalized_event_id: str) -> dict[str, Any]:
+    """Re-verify a stored reconciled marker against the durable events.
+
+    Returns the projected result (``replayed=True``) only when the marker
+    still supersedes ``finalized_event_id`` and its binding/usage/ledger
+    digests resolve to the very same facts; ANY mismatch raises
+    :class:`ConflictError` — a supersession that no longer verifies is
+    never served as success.
+    """
+
+    def conflict() -> ConflictError:
+        return ConflictError("conflicting usage.collection_reconciled marker")
+
+    if (marker.get("status") != "exact"
+            or marker.get("supersedes_event_id") != finalized_event_id):
+        raise conflict()
+    for name in _RECONCILE_ID_FIELDS:
+        value = marker.get(name)
+        if not isinstance(value, str) or not value:
+            raise conflict()
+    if (not _SHA256_HEX.fullmatch(marker["ledger_digest"])
+            or not _SHA256_HEX.fullmatch(marker["record_digest"])):
+        raise conflict()
+    binding_row = conn.execute(
+        "SELECT kind,project_id,task_id,attempt_id,payload_json FROM events"
+        " WHERE event_id=?", (marker["binding_event_id"],)).fetchone()
+    if (binding_row is None or str(binding_row[0]) != SESSION_BINDING_EVENT
+            or str(binding_row[1]) != project_id
+            or str(binding_row[3]) != attempt.id
+            or (binding_row[2] is not None
+                and str(binding_row[2]) != attempt.task_id)):
+        raise conflict()
+    try:
+        binding = json.loads(str(binding_row[4]))
+    except (TypeError, ValueError) as exc:
+        raise conflict() from exc
+    ref = binding.get("ledger_ref") if isinstance(binding, dict) else None
+    if (not isinstance(ref, dict)
+            or ref.get("digest") != marker["ledger_digest"]
+            or binding.get("attempt_id") != attempt.id
+            or binding.get("native_session_id") != marker["native_session_id"]
+            or binding.get("harness") != marker["harness"]):
+        raise conflict()
+    record_row = conn.execute(
+        "SELECT payload_json FROM events WHERE project_id=? AND task_id=? "
+        "AND attempt_id=? AND kind=? AND event_id=?",
+        (project_id, attempt.task_id, attempt.id, usage.USAGE_EVENT,
+         "evt-usage-" + marker["record_digest"][:40])).fetchone()
+    if record_row is None:
+        raise conflict()
+    try:
+        record = usage.decode_usage_event(str(record_row[0]))
+    except ConflictError as exc:
+        raise conflict() from exc
+    if (record.usage_id != marker["usage_id"]
+            or record.record_digest != marker["record_digest"]
+            or record.source != usage.HARNESS_SESSION_LEDGER_SOURCE
+            or record.precision != "exact"
+            or record.task_id != attempt.task_id
+            or record.attempt_id != attempt.id
+            or record.harness != marker["harness"]):
+        raise conflict()
+    return {
+        "schema_version": 1, "attempt_id": attempt.id, "status": "reconciled",
+        "reason_code": None, "replayed": True,
+        "event_id": marker_event_id,
+        "supersedes_event_id": finalized_event_id,
+        "binding_event_id": marker["binding_event_id"],
+        "usage_id": record.usage_id, "record_digest": record.record_digest,
+        "ledger_digest": marker["ledger_digest"],
+        "harness": record.harness,
+        "native_session_id": marker["native_session_id"],
+        "input_tokens": record.input_tokens,
+        "output_tokens": record.output_tokens,
+        "total_tokens": record.total_tokens,
+    }
+
+
+def reconcile_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
+                             attempt_id: str, *, sessions_root: Path,
+                             actor: str, reason: str,
+                             clock: Clock | None = None) -> dict[str, Any]:
+    """Safely re-collect usage for one terminal Attempt finalized unavailable.
+
+    Append-only by construction: the existing ``usage.collection_finalized``
+    marker is never updated or deleted.  On success the real ledger record
+    is durably stored (:func:`teamcraft.usage.record_usage`), the session
+    binding is emitted idempotently (:func:`emit_session_binding`), and a
+    validated ``usage.collection_reconciled`` marker is appended carrying
+    the exact status/binding/usage/ledger/record digests plus the operator
+    audit.  Replaying a completed reconcile re-verifies and returns the
+    stored marker (``replayed=True``) without appending; a conflicting or
+    malformed marker fails closed.  While the ledger is still unavailable
+    the honest reason is returned and NOTHING is written — unknown stays
+    unknown, never zero.
+    """
+
+    if conn.in_transaction:
+        raise ValidationError("reconcile requires committed state")
+    audit = _audit(actor, reason)
+    project_id = require_entity_id(project_id)
+    attempt_id = require_entity_id(attempt_id)
+    attempt, (finalized_event_id, finalized) = _reconcilable_attempt(
+        conn, project_id, attempt_id)
+
+    # An existing validated reconciled marker IS the idempotent replay:
+    # re-verify it against the durable events and report it, never append.
+    existing = _reconciled_marker(conn, project_id, attempt)
+    if existing is not None:
+        return _resolve_reconciled(conn, project_id, attempt, existing[0],
+                                   existing[1], finalized_event_id)
+
+    identity = _identity(conn, project_id, attempt, clock=clock)
+    if identity.reason == "native_pending":
+        raise CollectionPending("worker native identity is still being observed")
+    ledger, unavailable = _observe(identity, Path(sessions_root))
+    record = None
+    if ledger is not None:
+        try:
+            record = replace(ledger.to_record(
+                role=identity.role, task_id=attempt.task_id, attempt_id=attempt_id,
+                harness=identity.harness,
+                recorded_at=ledger.recorded_at or attempt.finished_at),
+                locality=identity.locality)
+        except ValidationError:
+            unavailable = "ledger_invalid"
+    if record is None or unavailable:
+        # Still unavailable: report the honest reason.  Nothing is appended
+        # and no quantity is invented — an unavailable ledger stays NULL.
+        return _unavailable_result(attempt_id, unavailable or "ledger_invalid")
+
+    with storage.transaction(conn):
+        attempt, (finalized_event_id, finalized) = _reconcilable_attempt(
+            conn, project_id, attempt_id)
+        existing = _reconciled_marker(conn, project_id, attempt)
+        if existing is not None:
+            return _resolve_reconciled(conn, project_id, attempt, existing[0],
+                                       existing[1], finalized_event_id)
+        current = _identity(conn, project_id, attempt, clock=clock)
+        if current.reason == "native_pending":
+            raise CollectionPending("worker native identity is still being observed")
+        if current.reason or current != identity:
+            # The identity drifted under the observation: refuse without
+            # writing rather than seal facts for a session that moved.
+            return _unavailable_result(attempt_id,
+                                       current.reason or "ambiguous_session")
+        if _binding_conflict(conn, project_id, attempt, current, ledger):
+            raise ConflictError(
+                "session binding conflict: the Attempt already names a "
+                "different session or ledger")
+        binding = emit_session_binding(
+            conn, project_id, attempt_id=attempt_id, task_id=attempt.task_id,
+            native_session_id=current.native, harness=current.harness,
+            ledger_path=ledger.path, ledger_digest=ledger.ledger_digest,
+            clock=clock)
+        usage.record_usage(conn, project_id, record)
+        payload = {
+            "schema_version": 1,
+            "attempt_id": attempt_id,
+            "supersedes_event_id": finalized_event_id,
+            "superseded_status": finalized.get("status"),
+            "superseded_reason_code": finalized.get("reason_code"),
+            "status": "exact",
+            "harness": current.harness,
+            "native_session_id": current.native,
+            "binding_event_id": binding.event_id,
+            "ledger_digest": ledger.ledger_digest,
+            "usage_id": record.usage_id,
+            "record_digest": record.record_digest,
+            "actor": audit["actor"],
+            "reason": audit["reason"],
+            "reconciled_at": _iso(_now(clock)),
+        }
+        _reject_secrets(payload)
+        event_id = "evt-ucr-" + _digest(
+            {"attempt_id": attempt_id,
+             "ledger_digest": ledger.ledger_digest})[:40]
+        try:
+            event, inserted = events.append_event_idempotent(
+                conn, COLLECTION_RECONCILED_EVENT, project_id=project_id,
+                task_id=attempt.task_id, attempt_id=attempt_id,
+                event_id=event_id, payload_json=_canonical(payload), clock=clock)
+        except StorageError as exc:
+            raise ConflictError(
+                "reconciled marker identity collision: the same Attempt "
+                "already names a different reconciliation") from exc
+    return {
+        "schema_version": 1, "attempt_id": attempt_id, "status": "reconciled",
+        "reason_code": None, "replayed": not inserted,
+        "event_id": event.event_id,
+        "supersedes_event_id": finalized_event_id,
+        "binding_event_id": binding.event_id,
+        "usage_id": record.usage_id, "record_digest": record.record_digest,
+        "ledger_digest": ledger.ledger_digest,
+        "harness": current.harness, "native_session_id": current.native,
+        "input_tokens": record.input_tokens,
+        "output_tokens": record.output_tokens,
+        "total_tokens": record.total_tokens,
+    }
+
+
+def _unreconciled_unavailable_attempts(conn: storage.TeamCraftConnection,
+                                       project_id: str) -> list[str]:
+    """Terminal Attempts finalized unavailable and not yet reconciled.
+
+    Deterministic order (Attempt id); an Attempt with a reconciled marker
+    has already left this candidate set, which is what makes the
+    project-scoped replay idempotent.
+    """
+
+    placeholders = ",".join("?" for _ in domain.TERMINAL_ATTEMPT_STATUSES)
+    rows = conn.execute(
+        "SELECT a.id FROM attempts a JOIN tasks t ON t.id=a.task_id "
+        "WHERE t.project_id=? AND a.status IN (" + placeholders + ") "
+        "AND EXISTS (SELECT 1 FROM events f WHERE f.attempt_id=a.id "
+        "  AND f.kind='usage.collection_finalized' "
+        "  AND json_extract(f.payload_json,'$.status')='unavailable') "
+        "AND NOT EXISTS (SELECT 1 FROM events r WHERE r.attempt_id=a.id "
+        "  AND r.kind='usage.collection_reconciled') "
+        "ORDER BY a.id",
+        (project_id, *sorted(domain.TERMINAL_ATTEMPT_STATUSES))).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def reconcile_unavailable_attempts(conn: storage.TeamCraftConnection,
+                                   project_id: str, *, sessions_root: Path,
+                                   actor: str, reason: str,
+                                   clock: Clock | None = None,
+                                   limit: int = 32) -> tuple[dict[str, Any], ...]:
+    """Project-scoped reconcile over every finalized-unavailable Attempt.
+
+    Deterministic idempotent replay: already-reconciled Attempts are not
+    candidates, and re-running the driver appends nothing new.  A still-open
+    native observation window is reported as ``pending`` and skipped, never
+    forced; other refusals propagate.
+    """
+
+    if conn.in_transaction:
+        raise ValidationError("reconcile requires committed state")
+    _validate_bound("limit", limit)
+    domain.get_project(conn, project_id)
+    audit = _audit(actor, reason)
+    results: list[dict[str, Any]] = []
+    candidates = _unreconciled_unavailable_attempts(conn, project_id)
+    for attempt_id in candidates[:min(limit, len(candidates))]:
+        try:
+            results.append(reconcile_terminal_usage(
+                conn, project_id, attempt_id, sessions_root=sessions_root,
+                clock=clock, actor=audit["actor"], reason=audit["reason"]))
+        except CollectionPending:
+            pending = dict(_unavailable_result(attempt_id, "native_pending"))
+            pending["status"] = "pending"
+            results.append(pending)
+    return tuple(results)
+
+
 __all__ = [
+    "COLLECTION_RECONCILED_EVENT",
     "DEFAULT_MAX_LINE_BYTES",
     "DEFAULT_MAX_ROLLOUT_BYTES",
     "DEFAULT_MAX_ROLLOUT_LINES",
@@ -1766,5 +2177,7 @@ __all__ = [
     "emit_session_binding",
     "parse_codex_rollout",
     "read_session_ledger",
+    "reconcile_terminal_usage",
+    "reconcile_unavailable_attempts",
     "split_strict_advisory",
 ]

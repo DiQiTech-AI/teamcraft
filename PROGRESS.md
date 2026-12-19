@@ -2,58 +2,51 @@
 
 > 让 AI 各司其职，协作交付。
 
-更新日期：2026-10-23
+更新日期：2026-12-19
 
-## 已完成
+本文件是项目当前状态快照（M6 及之后），只转述仓库已登记事实，不产生新的验收结论。逐项证据与历史见 [CHANGELOG.md](CHANGELOG.md)、[doc/TEAMCRAFT_2_0_M0_REVIEW.md](doc/TEAMCRAFT_2_0_M0_REVIEW.md)（§12.x 登记）与 [doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md](doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md)；使用方式见 [README.zh-CN.md](README.zh-CN.md) / [README.md](README.md)。
 
-- 支持 CEO、CTO、研发、设计、测试及自定义角色；角色职责与 harness 类型独立选择，按任务需要创建成员。
-- 在当前 Herdr tab 中创建同项目目录的 sibling pane，保持焦点；先解析当前有效 pane ID，避免 pane 移动后布局匹配失败。
-- 将成员、任务、责任路径、pane 身份及执行阶段持久化到 `.teamcraft/state.json`；使用原子写入、状态锁和成员生命周期锁。
-- 编辑任务必须声明文件或目录范围；拒绝活动任务间的相同或父子路径冲突，支持只读任务及中文、空格路径。
-- 提供 `status`、`resume`、`complete`、`release`。恢复时核验 terminal ID 和已有原生 Agent session，复用已记录的 pane。
-- 对 split 结果不明、任务可能已发送等情况要求显式选择，默认恢复不会重复发送任务；无法核实实时状态时报告 unknown，不展示旧缓存为当前状态。
-- 完成或释放任务前检查 Agent 状态；working、blocked、unknown 需要显式 `--force`。这些命令不关闭 pane 或终止 Agent。
-- 新增六种 OpenCode 工种配置，使用 `omlx/Qwen3.8-Flash-Next-oQ4e-mtp`；通过 pane 局部配置选择角色，并合并已有 JSON 配置。本机 `opencode.json` 保持私有，仓库提供 `opencode.example.json`。
-- 增加 harness、角色配置文件、任务编码及路径预检、子进程超时处理，以及运行状态和 Python 缓存的 Git 忽略规则。
+## 当前状态
 
-## M1-02 条件验收及后续修订
+- **版本**：`0.2.1`（2026-12-06 补丁版本，尚未上传公共包索引）；首个正式版本 `0.2.0`（2026-11-30）。发布流程见 [doc/RELEASING.md](doc/RELEASING.md)。
+- **里程碑**：M2–M6 共 34 项全部登记「验收通过（含范围限定）」（2026-11-29 统计，验收摘要 §2.6）。「验收通过」仅指里程碑交付层面；外部条件（真实云端 E2E、GAP-7 人类第二方评审、CEO ack 等）仍逐条保留在验收摘要 §3。
+- **后 2.0 工作流**：Lane A–E（用量计量、云门禁与云决策、Codex native 对账、worker 停稳 Wake、OpenCode 只读 reader 与隔离实机验证）已实现并分范围登记（验收摘要 §2.7）；Lane A–D 已登记独立只读 tester PASS（§12.68），Lane E 有 CTO 只读评审 approve 与隔离实机 harness 账本验证。
+- **CEO Protocol 1.1.0**：由 `8edaa2b` 准备，2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住并生效（§12.67）；`receipt_source=assumed_default` 是临时假设，不是 host-trusted receipt。
+- **CI**：GitHub Actions workflow `CI` 持续运行；最近记录为测试级 4/4 全绿（run `50276702095` @ `6725ecd`，2026-12-18，§12.73）。CI 仅覆盖离线 unittest、Skill 套件与安装/打包检查，不含真实 Harness、真实云端 transport 或真实模型调用。
 
-- Skill 技术名和目录已改为 `teamcraft`；运行状态目录随后按用户指示改为 `.teamcraft/`。检测到旧 `.herdr-team/state.json` 时会在 Herdr 调用和新状态写入前安全拒绝，不做自动迁移或双状态写入。
-- 已新增 Python 3.10+ 的最小 `teamcraft` 包，只定义 opaque ID、UTC Clock、错误类型和无写入的配置加载边界，未引入数据库、Scheduler、Watcher、Web、Worktree 或模型 Router；本机仅用 Python 3.13.14 验证，3.10 和 Linux 仍待 CI 证据。
+## 代码与测试规模（本机可复核）
 
-## 关键文件
+- 实现代码约 65k 行 Python（Python ≥ 3.10）：`teamcraft/` 核心包约 50k 行（含 `api/`），`teamctl` CLI 约 7.5k 行，`scripts/` 约 8k 行；不含测试与 Git 忽略的运行时 vendored 副本（`.agents/skills/teamcraft/scripts/core/`）。
+- 测试：`tests/` 纳入版本控制的测试文件 105 个、约 65k 行；Skill 套件位于 `.agents/skills/teamcraft/tests/`（3 个文件；CI 记录每腿 95 项 Skill 测试）。
+- 持久化：SQLite，schema v17（`teamcraft/storage.py` `SCHEMA_VERSION = 17`），默认库 `.teamcraft/teamcraft.db`；高于支持版本的库拒绝写入。
+- 最近登记的全量回归：pytest 2150 passed / 4 skipped / 985 subtests（2026-12-17，§12.66）；CI 每腿运行 2147 项核心测试 + 95 项 Skill 测试（§12.69）。本次文档改写未重跑全量套件；快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
 
-| 文件 | 用途 |
-| --- | --- |
-| `.agents/skills/teamcraft/SKILL.md` | 使用规则、团队职责及操作示例 |
-| `.agents/skills/teamcraft/scripts/teamctl.py` | 团队启动、状态、恢复和责任范围管理 |
-| `.agents/skills/teamcraft/tests/test_teamctl.py` | 保留的回归测试 |
-| `teamcraft/`、`pyproject.toml` | M1-02 最小 Python 包及版本边界 |
-| `.opencode/agents/herdr-*.md` | 六类 OpenCode 角色配置 |
-| `.gitignore` | 排除本地运行状态和缓存 |
+## 主要能力
 
-## 验证结果
+- **`teamctl` CLI**：`launch`/`resume`/`status`/`release`/`complete`，任务生命周期与策略（`create-task`/`edit-task`/`task-pause`/`task-resume`/`task-policy`），Wake（`wake-request`/`wake-dispatch`/`wake-ack` 等），验证与 Worktree（`verify`/`worktree-verify`/`integration-*`），以及 `providers-probe`、`cloud-decide`、`task-usage-baseline`。ownership 是协调约束，不是操作系统级文件隔离。
+- **本地 API 与控制台**：`python3 -m teamcraft.api` 默认绑定 `127.0.0.1:8765`（session token + CSRF + 同源校验），提供 Query/SSE/Command 路由；经典控制台 `/static/index.html` 与新版控制台 `/static/next/index.html` 共用同一 v17 数据库。
+- **调度与交付**：fenced Leader、Scheduler、确定性 Watcher、Wake Dispatcher（不盲重发）、Verifier/Diff Gate、Worktree 生命周期、local-only 提交与证据、GitHub PR adapter（仅 Fake GitHub 验证）。
+- **用量与成本**：harness 账本严格采集（Codex rollout、OpenCode SQLite、Claude C1 合成格式 reader）；`locality_label` 为 local/cloud/unavailable；内置 OpenRouter `openrouter-2026-12-18` 价格目录（35 个 canonical 模型、81 个名称/别名），项目可用 `.teamcraft/model_prices.json` 覆盖（仓库根提供 `model_prices.example.json`），DB `PriceSnapshot` 优先；节省比例仅在本地 avoided cost、云端估算与币种完整一致时给出，未知不补零。
+- **安装器**（`scripts/install.sh`）：复制 Skill/角色/模板，仅在缺失时创建 `opencode.json`，向 `.gitignore` 补充运行目录规则并保留原有内容；同时在 `.claude/skills/` 安装两棵 Skill 树的字节一致受管副本并生成带标记的精简受管 `CLAUDE.md`（标记 + `--force` 升级）；从不创建/编辑 `AGENTS.md`，从不覆盖用户自有 `CLAUDE.md` 或 `opencode.json`；支持 `--dry-run`/`--force`，预检 fail-before-write，不联网、不安装依赖、不安装或探测 Claude Code 二进制。
 
-```bash
-python3 -B -m unittest discover -s .agents/skills/teamcraft/tests -v
-python3 -B -m unittest discover -s tests -v
-python3 -B "${SKILL_CREATOR_DIR}/scripts/quick_validate.py" .agents/skills/teamcraft
-```
+## Claude 适配（M6-07）状态
 
-`SKILL_CREATOR_DIR` 需指向本机已安装的 `skill-creator` Skill 目录；其中的 `quick_validate.py` 是外部校验工具，不属于本仓库依赖。
+- install/协议层面已登记：`.claude/skills/` 受管副本 + 薄受管 `CLAUDE.md`；范围与验收边界登记于 [doc/M6_07_CLAUDE_ADAPTER.md](doc/M6_07_CLAUDE_ADAPTER.md)（该文件为 2026-11-27 的 docs-only 登记快照）。
+- 真实 local-only 腿登记为通过（M0 评审 §12.47/§12.48，2026-11-28）：Claude Code 2.1.332 + 本地 oMLX Claude API（非云端）；边界：`prompt_ack=unknown`、无 host-trusted receipt、DONE 需 human accept。
+- 运行时兼容门保持关闭：`CLAUDE_COMPATIBLE_VERSIONS` 为空集合，未注入 runner 的探测保持 `unsupported/adapter_pending`；Claude 云端侧（attestation C1 为待核实假设、真实云调用、账单对账）仍 PENDING（§12.70/§12.73，A4）。
 
-M1-02 离线回归在 Python 3.13.14 上通过：Skill 40/40，仓库测试 28/28（21 项安装器、7 项最小 Core 边界），退出码均为 0；`quick_validate.py` 对新 Skill 入口校验通过，退出码为 0。测试使用临时目录和 mock Herdr，未连接实际 Herdr 会话；59 项 M1-01 既有契约保持通过，并增加新 Skill 发现/安装与无导入副作用等边界检查。2026-10-27 运行目录统一后，同一环境重新得到 Skill 42/42、仓库 28/28，退出码均为 0；新增用例覆盖五个 CLI 的旧状态 fail-closed 与新旧运行目录 symlink。干净临时目录安装和已安装 CLI `--help` 均退出 0，目标 `.gitignore` 只写入 `/.teamcraft/` 与 `/opencode.json`。2026-10-18 的 `herdr pane --help` 实机确认仍是历史证据，本轮未重复操作 Herdr。
+## 云端与真实样本
 
-### 实机示例
+- 真实云端 transport：Codex `gpt-6.3-astra` 与 OpenCode `deepseek/deepseek-flash` 已有登记的真实通过样本，与原生账本一致（§12.72/§12.73）；Claude 云端 PENDING（真实格式超出 C1，`ledger_unattributed`，门禁关闭）。
+- 独立供应商账单对账：BLOCKED（A5，待脱敏账单或 billing API 授权）。
+- 经 TeamCraft transport 的正式 cloud-vs-mixed 对照：PENDING。
 
-2026-10-18 在当前 Herdr tab 中启动了一个真实 OpenCode 团队：
+## 尚未验证及边界（PENDING 摘要）
 
-- `demo_ceo` 加载 `Herdr-Ceo · Qwen3.8-Flash-Next-oQ4e-mtp`，按任务创建成员并收集结果。
-- `demo_dev` 加载 `Herdr-Developer` 配置，只在 `examples/team-demo/**` 下创建 `index.html`。
-- `demo_test` 加载 `Herdr-Tester` 配置，以只读方式验收标题、主标题、CEO/Developer/Tester 角色列表和无外部依赖，结论为通过且无阻塞。
-- 实机发现 Herdr 的 `pane current` 响应可能不含成员名；状态核验现会通过 `agent get <recorded-name>` 补全名字，并再次核对 pane、terminal、kind 和原生 session，避免把正确成员误报为无关 occupant。
-- 实机还发现已完成成员可能保持 `idle` 而不切换为 `done`；Skill 现明确将两者都视为 settled，禁止只等待 `done`。本次停止 CEO 的错误轮询时 `Ctrl+C` 同时退出了其 OpenCode，但 pane 保留为空闲 shell，已有开发和测试结果未受影响，三个成员随后通过 `teamctl complete` 正常归档。
-- 所有交互权限仅按本次本地任务逐项允许；已有用户 Agent 和本机 `opencode.json` 未修改。
+- GAP-7（M6-05 远程/多机 RFC 的人类第二方安全评审）OPEN；实施状态 No change。
+- CEO ack 未发生；真实 Herdr 重启恢复未单列验证；auto-start 保持关闭。
+- 真实 GitHub PR、非 Chromium 浏览器、模板真实 Herdr 投递、长时运维数据等维持既有未验证状态，逐条见验收摘要 §3。
+- ownership 是协调约束，不是文件访问隔离；`--force` 只释放记录中的责任范围，不会停止 Agent。
 
 ## 使用示例
 
@@ -68,24 +61,8 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
 # 查看团队与成员实时状态
 python3 .agents/skills/teamcraft/scripts/teamctl.py status
 
-# 恢复指定成员，默认不重复发送任务
-python3 .agents/skills/teamcraft/scripts/teamctl.py resume api_dev
-
-# 核查任务未执行或确定需要重发后，显式提交
-python3 .agents/skills/teamcraft/scripts/teamctl.py resume api_dev --prompt-action send
-
 # 验收完成后释放责任范围，不关闭成员 pane
 python3 .agents/skills/teamcraft/scripts/teamctl.py complete api_dev
 ```
 
 `api_dev` 为示例名称，需替换为实际记录的成员。研发等编辑任务需提供 `--ownership 'src/api/**'` 之类的范围；纯审阅可使用 `--read-only`。
-
-## 尚未验证及边界
-
-- CEO、developer、tester 的 OpenCode 角色和模型显示，以及 CEO 派工、developer 产出、tester 验收通过的链路已实机验证；CEO 最终归档由当前控制 Agent 接管。CTO、designer、custom 角色尚未分别启动验证。
-- ownership 是协调约束，不是操作系统文件访问隔离；CEO 仍需审查实际改动和测试证据。
-- 状态绑定 Herdr socket 会话；跨会话迁移、历史任务归档及成员复用尚未实现，完成或释放后应为新任务使用新成员名。
-- `--force` 只释放记录中的责任范围，不会停止 Agent；使用前须自行确认不会继续产生冲突修改。
-- 将本 Skill 用到其他项目时，需要在目标项目部署相应 OpenCode 角色配置和模型/provider 配置。
-
-下一步：在真实项目需要这些职责时，再分别验证 CTO、designer 和 custom 配置。

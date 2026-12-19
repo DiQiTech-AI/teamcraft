@@ -1,9 +1,13 @@
 """Stable, side-effect-free boundaries for the TeamCraft core.
 
-The existing project-local ``teamctl.py`` remains the operational CLI during
-M1. This package contains no scheduler or service startup code; ``storage``
-provides only the M1-03 SQLite repository boundary (isolated databases, no
-production cutover).
+This package is TeamCraft's runtime core: the migrated SQLite storage
+boundary (``storage``), domain state machines and services, the scheduler,
+the guarded FastAPI HTTP surface (``teamcraft.api``), and the supervisor,
+watcher, and delivery adapters.  Application version identity has a single
+source of truth: :mod:`teamcraft._version` resolves it from ``pyproject.toml``
+in a source checkout (installed distribution metadata otherwise), and
+``storage.APP_VERSION`` — re-exported here — plus the API application version
+both derive from that one resolved value.
 """
 
 from .clock import Clock, SystemClock, require_utc

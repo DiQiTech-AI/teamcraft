@@ -101,7 +101,7 @@ Preview the changes without writing files:
 bash scripts/install.sh --target /path/to/project --dry-run
 ```
 
-The installer copies the `teamcraft` runtime skill, the shared `teamcraft-ceo` protocol skill, six OpenCode role profiles, a thin OpenCode CEO entry, and the example model configuration. It creates `opencode.json` only when that file is missing. An existing `opencode.json` is always preserved. It also adds runtime ignore rules to the target project's `.gitignore` while retaining existing content. It never creates or changes `AGENTS.md` or `CLAUDE.md`.
+The installer copies the `teamcraft` runtime skill, the shared `teamcraft-ceo` protocol skill, six OpenCode role profiles, a thin OpenCode CEO entry, and the example model configuration. It also installs byte-identical managed copies of both skill trees under `.claude/skills/` so Claude Code loads the same protocol, and creates a thin managed `CLAUDE.md` that points at those skills; the managed `CLAUDE.md` carries a TeamCraft marker and is upgraded only with `--force`. It creates `opencode.json` only when that file is missing. An existing `opencode.json` is always preserved. It also adds runtime ignore rules to the target project's `.gitignore` while retaining existing content. It never creates or edits `AGENTS.md`, and it never replaces a user-owned `CLAUDE.md` or `opencode.json`: an unmarked, non-identical `CLAUDE.md` fails the preflight even with `--force`.
 
 By default, an existing managed file with different content causes an error and is not overwritten. A conflicting user-owned `.opencode/agents/teamcraft-ceo.md` is always preserved and causes a preflight error, including with `--force`. Use `--force` only when you intend to replace TeamCraft-managed skill, role, or template files; the CEO entry is replaceable only when it carries the TeamCraft managed marker:
 
@@ -109,9 +109,9 @@ By default, an existing managed file with different content causes an error and 
 bash scripts/install.sh --target /path/to/project --force
 ```
 
-`--force` never overwrites an existing `opencode.json` or user-owned CEO entry. Reinstalling identical content is safe and idempotent. The installer does not install dependencies, access the network, or modify global configuration.
+`--force` never overwrites an existing `opencode.json`, a user-owned CEO entry, or a user-owned `CLAUDE.md`. Reinstalling identical content is safe and idempotent. The installer does not install dependencies, access the network, install or probe the Claude Code binary, or modify global configuration.
 
-The `teamcraft-ceo` Skill is shared by Codex and OpenCode. Its single protocol is versioned in `references/CEO_PROTOCOL.md`; `references/protocol.manifest.json` pins the exact UTF-8 bytes by SHA-256. If the protocol cannot be verified against an active Attempt's pin, stop and request human recovery. Claude Code is not supported by this entry yet.
+The `teamcraft-ceo` Skill is shared by Codex, OpenCode, and Claude Code. Codex and OpenCode discover it under `.agents/skills/`; Claude Code discovers the installer-managed byte-identical copy under `.claude/skills/teamcraft-ceo/`. Its single protocol is versioned in `references/CEO_PROTOCOL.md`; `references/protocol.manifest.json` pins the exact UTF-8 bytes by SHA-256, and the installer fail-closes on any protocol version or hash drift before writing. If the protocol cannot be verified against an active Attempt's pin, stop and request human recovery. Claude Code is registered at the install/protocol level (M6-07, `doc/M6_07_CLAUDE_ADAPTER.md`): the real local-only leg is recorded as passed in `doc/TEAMCRAFT_2_0_M0_REVIEW.md` §12.47/§12.48 with Claude Code 2.1.332 against a local, non-cloud model backend (`prompt_ack=unknown`, no host-trusted receipt), but the runtime compatibility gate stays closed — `CLAUDE_COMPATIBLE_VERSIONS` is still empty — and Claude cloud-side validation (real cloud calls, real-format attestation, billing reconciliation, formal comparison) remains PENDING.
 
 After installation:
 

@@ -1130,12 +1130,15 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
         strict, reports = harness_usage.split_strict_advisory(rows)
         bindings = {}
         marker = None
+        marker_event_id = None
+        reconciled = None
         requested = cloud = local = False
         for eid, kind, owner, raw in conn.execute(
                 "SELECT event_id,kind,task_id,payload_json FROM events "
                 "WHERE project_id=? AND attempt_id=? AND kind IN "
                 "('scheduler.cloud_reserved','route.decided','usage.session_binding',"
-                "'usage.collection_requested','usage.collection_finalized')",
+                "'usage.collection_requested','usage.collection_finalized',"
+                "'usage.collection_reconciled')",
                 (project_id, aid)):
             try:
                 data = json.loads(raw)
@@ -1150,15 +1153,37 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
                 if marker is not None or data.get("attempt_id") != aid or owner != task_id:
                     raise ConflictError("inconsistent terminal marker")
                 marker = data
+                marker_event_id = eid
+            elif kind == "usage.collection_reconciled":
+                # A validated supersession of a finalized-UNAVAILABLE marker:
+                # accepted only against the one marker it names, declaring an
+                # exact seal.  Malformed, duplicate, or conflicting markers
+                # fail closed below; the finalized marker itself is untouched.
+                if (reconciled is not None or data.get("attempt_id") != aid
+                        or owner != task_id):
+                    raise ConflictError("inconsistent reconciled marker")
+                reconciled = data
             elif kind == "usage.collection_requested":
                 requested = True
             elif kind == "scheduler.cloud_reserved" or data.get("locality") == "cloud":
                 cloud = True
             elif data.get("catalog_digest") and data.get("locality") == "local":
                 local = True
+        if reconciled is not None:
+            # The reconciled marker becomes the seal authority ONLY when it
+            # supersedes the one finalized-unavailable marker of this Attempt
+            # and declares exact; anything else is a conflict, never a guess.
+            if (marker is None or marker.get("status") != "unavailable"
+                    or reconciled.get("supersedes_event_id") != marker_event_id
+                    or reconciled.get("status") != "exact"):
+                raise ConflictError("conflicting reconciled marker")
+            marker = reconciled
         state = marker.get("status") if marker is not None else None
         sealed = (_sealed_record(conn, project_id, task_id, aid, marker, bindings, rows)
                   if state == "exact" else None)
+        if reconciled is not None and sealed is not None and \
+                sealed.record_digest != reconciled.get("record_digest"):
+            raise ConflictError("conflicting reconciled marker")
         ledgers = [r for r in strict if r.source == HARNESS_SESSION_LEDGER_SOURCE]
         required = (cloud or bindings or ledgers or
                     ((requested or marker is not None) and state != "not_applicable"))

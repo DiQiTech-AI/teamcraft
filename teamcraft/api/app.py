@@ -35,6 +35,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .._version import APP_VERSION
 from ..query import QueryService
 from .command import CommandService, build_command_router
 from .config import ApiConfig
@@ -139,7 +140,9 @@ def create_app(
 
     app = FastAPI(
         title="TeamCraft API",
-        version="0.1.0-m301",
+        # Single source of truth (P1.5): same resolved constant as
+        # storage.APP_VERSION / diagnostics / teamcraft.APP_VERSION.
+        version=APP_VERSION,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

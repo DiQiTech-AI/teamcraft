@@ -101,7 +101,7 @@ bash scripts/install.sh
 bash scripts/install.sh --target /path/to/project --dry-run
 ```
 
-安装脚本会复制 `teamcraft` 运行 Skill、共享的 `teamcraft-ceo` 协议 Skill、六个 OpenCode 角色配置、精简 CEO 入口和示例模型配置。只有缺少 `opencode.json` 时才会创建该文件，已有的 `opencode.json` 始终保留。脚本会保留目标项目 `.gitignore` 原有内容并补充运行目录规则，且不会创建或修改 `AGENTS.md`、`CLAUDE.md`。
+安装脚本会复制 `teamcraft` 运行 Skill、共享的 `teamcraft-ceo` 协议 Skill、六个 OpenCode 角色配置、精简 CEO 入口和示例模型配置，同时还会在 `.claude/skills/` 下安装这两棵 Skill 树的字节一致受管副本，使 Claude Code 加载同一协议，并生成一个指向这些 Skill 的精简受管 `CLAUDE.md`；受管 `CLAUDE.md` 带 TeamCraft 受管标记，仅在 `--force` 时升级。只有缺少 `opencode.json` 时才会创建该文件，已有的 `opencode.json` 始终保留。脚本会保留目标项目 `.gitignore` 原有内容并补充运行目录规则。脚本不会创建或编辑 `AGENTS.md`，也绝不会替换用户自有的 `CLAUDE.md` 或 `opencode.json`：没有受管标记且内容不同的 `CLAUDE.md` 即使带 `--force` 也会在预检阶段失败。
 
 默认情况下，如果已存在的托管文件内容不同，安装会报错且不会覆盖。若 `.opencode/agents/teamcraft-ceo.md` 是用户自有配置，即使使用 `--force` 也会保留并在预检时报错。只有确定要替换团匠管理的 Skill、角色或模板文件时才使用 `--force`；CEO 入口必须带有团匠管理标记才能替换：
 
@@ -109,9 +109,9 @@ bash scripts/install.sh --target /path/to/project --dry-run
 bash scripts/install.sh --target /path/to/project --force
 ```
 
-`--force` 也绝不会覆盖已有的 `opencode.json` 或用户自有 CEO 入口。相同内容可以安全重复安装，结果保持幂等。安装脚本不会安装依赖、访问网络或修改全局配置。
+`--force` 也绝不会覆盖已有的 `opencode.json`、用户自有 CEO 入口或用户自有 `CLAUDE.md`。相同内容可以安全重复安装，结果保持幂等。安装脚本不会安装依赖、访问网络、安装或探测 Claude Code 二进制，也不会修改全局配置。
 
-`teamcraft-ceo` Skill 供 Codex 和 OpenCode 共用。唯一协议位于 `references/CEO_PROTOCOL.md`，版本和正文精确 UTF-8 字节的 SHA-256 由 `references/protocol.manifest.json` 固定。若当前 Attempt 绑定的协议无法恢复或校验，必须停止并请求人工处理。该入口尚不支持 Claude Code。
+`teamcraft-ceo` Skill 供 Codex、OpenCode 和 Claude Code 共用。Codex 和 OpenCode 从 `.agents/skills/` 发现它；Claude Code 从安装器管理的字节一致副本 `.claude/skills/teamcraft-ceo/` 发现。唯一协议位于 `references/CEO_PROTOCOL.md`，版本和正文精确 UTF-8 字节的 SHA-256 由 `references/protocol.manifest.json` 固定，安装器在写入前对任何协议版本或 hash 漂移 fail-closed。若当前 Attempt 绑定的协议无法恢复或校验，必须停止并请求人工处理。Claude Code 已在 install/协议层面登记（M6-07，`doc/M6_07_CLAUDE_ADAPTER.md`）：真实 local-only 腿在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` §12.47/§12.48 中登记为通过，使用 Claude Code 2.1.332 和本地非云端模型后端（`prompt_ack=unknown`、无 host-trusted receipt），但运行时兼容门保持关闭——`CLAUDE_COMPATIBLE_VERSIONS` 仍为空——且 Claude 云端侧验证（真实云调用、真实格式 attestation、账单对账、正式对照）仍 PENDING。
 
 安装完成后：
 

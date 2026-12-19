@@ -36,6 +36,153 @@ from typing import Any, Iterator, Sequence
 import uuid
 
 
+CORE_MANIFEST_NAME = ".manifest.json"
+CORE_MANIFEST_SCHEMA = "teamcraft-core-manifest/v1"
+CORE_REFRESH_COMMAND = "bash scripts/install.sh --force"
+
+
+def _core_env_enabled(name: str) -> bool:
+    """True when *name* is set to a non-empty value other than ``"0"``."""
+
+    return os.environ.get(name, "").strip() not in ("", "0")
+
+
+def _core_tree_digests(package_dir: Path) -> dict[str, str] | None:
+    """SHA-256 of every pure-stdlib ``*.py`` below *package_dir*.
+
+    Mirrors the installer's P0.1 packaging rules: recursive walk, the
+    ``api/`` subpackage (FastAPI-dependent) excluded, ``__pycache__``,
+    ``.pyc``/``.pyo`` and ``.DS_Store`` skipped, and symbolic links
+    rejected (reported as ``None``) so the freshness check can never be
+    fooled by a link.  Keys are POSIX paths relative to *package_dir*.
+    """
+
+    digests: dict[str, str] = {}
+    for path in sorted(package_dir.rglob("*")):
+        relative = path.relative_to(package_dir)
+        if ("__pycache__" in relative.parts
+                or path.suffix in {".pyc", ".pyo"}
+                or path.name == ".DS_Store"):
+            continue
+        if "api" in relative.parts:
+            continue
+        if path.is_symlink():
+            return None
+        if path.is_file() and path.suffix == ".py":
+            digests[relative.as_posix()] = hashlib.sha256(
+                path.read_bytes()).hexdigest()
+    return digests
+
+
+def _core_freshness_report(core_dir: Path, source_root: Path) -> str | None:
+    """Describe why the bundled core cannot be trusted; ``None`` when fresh.
+
+    P0.3: compares the canonical ``./teamcraft`` pure-stdlib tree, the
+    vendored ``scripts/core/teamcraft`` bundle and the deterministic
+    ``scripts/core/.manifest.json`` written by ``install.sh``.  The report
+    is human-readable and is only ever emitted to stderr.
+    """
+
+    problems: list[str] = []
+    canonical = _core_tree_digests(source_root / "teamcraft")
+    vendored_dir = core_dir / "teamcraft"
+    vendored = _core_tree_digests(vendored_dir) if vendored_dir.is_dir() else None
+    expected: dict[str, str] | None = None
+    if canonical is None or vendored is None:
+        problems.append("core tree contains symbolic links")
+    else:
+        expected = {f"teamcraft/{rel}": digest
+                    for rel, digest in canonical.items()}
+        vendored_map = {f"teamcraft/{rel}": digest
+                        for rel, digest in vendored.items()}
+        if vendored_map != expected:
+            missing = sorted(set(expected) - set(vendored_map))
+            extra = sorted(set(vendored_map) - set(expected))
+            differing = sorted(rel for rel in set(expected) & set(vendored_map)
+                               if expected[rel] != vendored_map[rel])
+            details = []
+            if missing:
+                details.append(f"{len(missing)} missing")
+            if extra:
+                details.append(f"{len(extra)} unexpected")
+            if differing:
+                details.append(f"{len(differing)} differing")
+            problems.append("vendored scripts/core/teamcraft does not match"
+                            f" ./teamcraft ({', '.join(details)})")
+    manifest_path = core_dir / CORE_MANIFEST_NAME
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = None
+    if (not isinstance(manifest, dict)
+            or manifest.get("schema") != CORE_MANIFEST_SCHEMA
+            or manifest.get("algorithm") != "sha256"):
+        problems.append(f"{CORE_MANIFEST_NAME} is missing or malformed")
+    elif expected is not None:
+        files = manifest.get("files")
+        if not isinstance(files, dict):
+            problems.append(f"{CORE_MANIFEST_NAME} has no files mapping")
+        else:
+            recorded = {str(key): str(value)
+                        for key, value in files.items()}
+            if recorded != expected:
+                problems.append(f"{CORE_MANIFEST_NAME} does not match the"
+                                " canonical ./teamcraft tree")
+    if not problems:
+        return None
+    return "; ".join(problems)
+
+
+def _source_checkout_root() -> Path | None:
+    """The project root when this script runs from a source checkout.
+
+    Detection requires both markers a development checkout always carries
+    and an installed project never carries together: the canonical
+    ``teamcraft`` package directory and ``scripts/install.sh``.  Installed
+    projects have no source tree, so the freshness check skips them.
+    """
+
+    scripts_dir = Path(__file__).resolve().parent
+    if len(scripts_dir.parents) < 4:
+        return None
+    source_root = scripts_dir.parents[3]
+    if not (source_root / "teamcraft" / "__init__.py").is_file():
+        return None
+    if not (source_root / "scripts" / "install.sh").is_file():
+        return None
+    return source_root
+
+
+def _verify_bundled_core(core_dir: Path) -> None:
+    """Warn on stderr when a development checkout's bundled core is stale.
+
+    A source checkout can drift from the generated ``scripts/core`` snapshot
+    (for example after editing ``./teamcraft`` without rerunning the
+    installer).  The warning never touches stdout, so CLI JSON output stays
+    clean; ``TEAMCRAFT_STRICT_CORE=1`` fails closed instead and
+    ``TEAMCRAFT_DISABLE_CORE_CHECK=1`` silences the check entirely.  The
+    guard is self-protecting: an internal failure degrades to the same
+    warning (or strict-mode refusal), never an unexpected crash.
+    """
+
+    if _core_env_enabled("TEAMCRAFT_DISABLE_CORE_CHECK"):
+        return
+    try:
+        source_root = _source_checkout_root()
+        report = (_core_freshness_report(core_dir, source_root)
+                  if source_root is not None else None)
+    except Exception as error:
+        report = f"the freshness check could not be completed ({error})"
+    if report is None:
+        return
+    message = (f"the bundled TeamCraft core is stale or unverified: {report};"
+               f" rerun `{CORE_REFRESH_COMMAND}` from the source checkout to"
+               " refresh scripts/core/")
+    if _core_env_enabled("TEAMCRAFT_STRICT_CORE"):
+        raise SystemExit(f"teamctl: ERROR: refusing to start because {message}")
+    print(f"teamctl: WARNING: {message}", file=sys.stderr)
+
+
 def _bootstrap_core() -> None:
     """Make the ``teamcraft`` Core importable without network or repo paths.
 
@@ -44,11 +191,19 @@ def _bootstrap_core() -> None:
     Fall back to an installed ``teamcraft`` package only when the bundle is
     absent.  No implicit PYTHONPATH to a source checkout and no runtime
     downloads.
+
+    In a source checkout the bundled snapshot is additionally compared
+    against the canonical ``./teamcraft`` tree and ``core/.manifest.json``
+    (P0.3); drift warns on stderr only and never breaks JSON output.
     """
 
     core_dir = Path(__file__).resolve().parent / "core"
     if (core_dir / "teamcraft" / "__init__.py").is_file():
         sys.path.insert(0, str(core_dir))
+        # P0.3 stale-core trap: stderr-only warning in a development
+        # checkout; never raises for non-strict modes, so bootstrap (and
+        # JSON output) always continue.  Installed projects skip it.
+        _verify_bundled_core(core_dir)
         return
     try:
         import teamcraft  # noqa: F401
@@ -4962,6 +5117,72 @@ def task_usage_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def usage_recollect(args: argparse.Namespace) -> int:
+    """usage-recollect: safe re-collection of finalized-unavailable usage.
+
+    Append-only by construction: the original ``usage.collection_finalized``
+    marker is never mutated.  A terminal Attempt whose collection sealed
+    ``unavailable`` is re-observed; when its harness ledger is now readable,
+    the real ledger record and session binding are recorded durably and a
+    validated ``usage.collection_reconciled`` marker supersedes the old
+    seal.  Replays are idempotent; a ledger that is still unavailable
+    reports the honest reason and fabricates nothing.
+    """
+    harness_usage = getattr(_adapter, "harness_usage", None)
+    if harness_usage is None or not callable(
+            getattr(harness_usage, "reconcile_terminal_usage", None)) \
+            or not callable(getattr(harness_usage, "reconcile_unavailable_attempts", None)):
+        raise TeamctlError(
+            "the resolved TeamCraft core is too old for usage-recollect;"
+            " refresh the offline bundle with `bash scripts/install.sh` or"
+            " install the canonical core with `pip install -e .`"
+        )
+    if bool(args.attempt_id) == bool(args.all_unavailable):
+        raise TeamctlError(
+            "usage-recollect requires exactly one target: an attempt id OR"
+            " --all-unavailable")
+    root = resolve_project_root(args.cwd)
+    try:
+        store = StateStore(root)
+        if not store.db_path.is_file():
+            raise TeamctlError("project database is not initialized")
+        conn = store._connect()
+        try:
+            project_id = _adapter.project_id_for_root(conn, str(root))
+            if project_id is None:
+                raise TeamctlError("project is not registered")
+            sessions_root = harness_usage.default_sessions_root()
+            if args.all_unavailable:
+                results = harness_usage.reconcile_unavailable_attempts(
+                    conn, project_id, sessions_root=sessions_root,
+                    actor=args.actor, reason=args.reason)
+                output = {"schema_version": 1, "mode": "all_unavailable",
+                          "project_id": project_id, "results": list(results)}
+            else:
+                try:
+                    result = harness_usage.reconcile_terminal_usage(
+                        conn, project_id, args.attempt_id,
+                        sessions_root=sessions_root,
+                        actor=args.actor, reason=args.reason)
+                except harness_usage.CollectionPending as exc:
+                    raise TeamctlError(
+                        "cannot recollect usage yet: the worker native identity"
+                        " is still being observed; retry after the observation"
+                        " window settles"
+                    ) from exc
+                output = {"schema_version": 1, "mode": "attempt",
+                          "project_id": project_id, "result": result}
+        finally:
+            conn.close()
+    except (_adapter.RuntimeAdapterError, _CoreError, sqlite3.Error, OSError) as exc:
+        raise TeamctlError(
+            "cannot recollect usage; check the attempt id, project registration"
+            " and the actor/reason attestation"
+        ) from exc
+    print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 def task_pause(args: argparse.Namespace) -> int:
     _require_m304_core()
     return _task_lifecycle(args, "pause")
@@ -7036,6 +7257,21 @@ def build_parser() -> argparse.ArgumentParser:
     for option in ("--task-id", "--actor", "--reason"):
         baseline_parser.add_argument(option, required=True, action=_SingleAttestationAction)
     baseline_parser.set_defaults(handler=task_usage_baseline)
+
+    recollect_parser = commands.add_parser(
+        "usage-recollect",
+        help="safely re-collect usage for terminal Attempts finalized unavailable")
+    add_cwd(recollect_parser)
+    recollect_parser.add_argument(
+        "attempt_id", nargs="?", default=None,
+        help="terminal Attempt whose finalized-unavailable usage seal to reconcile")
+    recollect_parser.add_argument(
+        "--all-unavailable", action="store_true",
+        help="project-scoped: reconcile every finalized-unavailable Attempt")
+    for option in ("--actor", "--reason"):
+        recollect_parser.add_argument(option, required=True,
+                                      action=_SingleAttestationAction)
+    recollect_parser.set_defaults(handler=usage_recollect)
 
     # M3-04 CLI/API parity: task lifecycle + policy + dispatch gate, routed
     # through the same Core transitions the /api/v1 routes apply.

@@ -22,6 +22,14 @@ import tempfile
 IGNORE_RULES = ("/.teamcraft/", "/opencode.json",
                 "/.agents/skills/teamcraft/scripts/core/")
 
+# P0.1/P0.3 core bundling: the pure-stdlib package is copied recursively
+# (every *.py below teamcraft/) except the FastAPI-dependent api/ subpackage;
+# the generated scripts/core/.manifest.json pins the exact bundled bytes with
+# SHA-256 so teamctl can detect a stale or tampered bundle in a dev checkout.
+CORE_BUNDLE_EXCLUDED_DIRECTORY = "api"
+CORE_MANIFEST_NAME = ".manifest.json"
+CORE_MANIFEST_SCHEMA = "teamcraft-core-manifest/v1"
+
 CLAUDE_PROTOCOL_VERSION = "1.1.0"
 CLAUDE_MARKER = b"<!-- teamcraft-managed: claude-instructions v1 -->"
 CLAUDE_INSTRUCTIONS = (
@@ -66,10 +74,66 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def source_manifest(source_root: Path) -> list[tuple[Path, Path]]:
+# Source entries are (source_path, install_relative_path, generated_payload)
+# triples: file-based entries carry the source Path and a None payload;
+# generated entries (the core manifest) carry a None source and the exact
+# bytes to write, so preflight and the writer treat both shapes uniformly.
+# The shape is documented here rather than aliased at runtime because the
+# installer may run under an older python3 (PEP 604 unions are runtime
+# errors there); the annotations below stay lazy via the future import.
+
+
+def collect_core_python_files(core_package: Path) -> list[Path]:
+    """Every pure-stdlib ``*.py`` below *core_package*, deterministically sorted.
+
+    P0.1 packaging rules: a recursive walk of the package; the ``api/``
+    subpackage (FastAPI-dependent, not pure stdlib) is excluded;
+    ``__pycache__`` trees, ``.pyc``/``.pyo`` artifacts and ``.DS_Store`` are
+    skipped; symbolic links inside the bundled scope are rejected outright.
+    """
+
+    members: list[Path] = []
+    for path in sorted(core_package.rglob("*")):
+        relative = path.relative_to(core_package)
+        if ("__pycache__" in relative.parts or path.suffix in {".pyc", ".pyo"}
+                or path.name == ".DS_Store"):
+            continue
+        if CORE_BUNDLE_EXCLUDED_DIRECTORY in relative.parts:
+            continue
+        if path.is_symlink():
+            raise InstallError(f"core package must not contain symlinks: {path}")
+        if path.is_file() and path.suffix == ".py":
+            members.append(path)
+    return members
+
+
+def core_manifest_bytes(core_package: Path, core_members: list[Path]) -> bytes:
+    """Deterministic JSON manifest pinning the exact bundled core bytes.
+
+    Keys are core-directory-relative POSIX paths (``teamcraft/<rel>``) and
+    values are SHA-256 hex digests of the very bytes copied into the bundle,
+    so the manifest and the bundle can never disagree.  Sorted keys, fixed
+    indentation and a trailing newline keep repeated installs byte-identical.
+    """
+
+    files: dict[str, str] = {}
+    for path in core_members:
+        relative = path.relative_to(core_package).as_posix()
+        files[f"teamcraft/{relative}"] = hashlib.sha256(
+            path.read_bytes()).hexdigest()
+    document = {
+        "schema": CORE_MANIFEST_SCHEMA,
+        "algorithm": "sha256",
+        "files": files,
+    }
+    return (json.dumps(document, indent=2, sort_keys=True)
+            + "\n").encode("utf-8")
+
+
+def source_manifest(source_root: Path) -> "list[tuple[Path | None, Path, bytes | None]]":
     roots = [source_root / ".agents" / "skills" / "teamcraft",
              source_root / ".agents" / "skills" / "teamcraft-ceo"]
-    sources: list[tuple[Path, Path]] = []
+    sources: "list[tuple[Path | None, Path, bytes | None]]" = []
     for root in roots:
         if not root.is_dir() or root.is_symlink():
             raise InstallError(f"missing or unsafe source directory: {root}")
@@ -84,28 +148,37 @@ def source_manifest(source_root: Path) -> list[tuple[Path, Path]]:
             if path.is_symlink():
                 raise InstallError(f"source resources must not contain symlinks: {path}")
             if path.is_file():
-                sources.append((path, path.relative_to(source_root)))
+                sources.append((path, path.relative_to(source_root), None))
 
     # M1-07: bundle the importable Python Core next to the skill's teamctl so
     # the installed CLI resolves `teamcraft` WITHOUT a source-checkout
-    # PYTHONPATH and WITHOUT any network access at runtime (smallest
-    # reviewable offline design: a verbatim copy of the pure-stdlib package
-    # under scripts/core/teamcraft, exactly where teamctl._bootstrap_core
-    # looks for it).
+    # PYTHONPATH and WITHOUT any network access at runtime.  P0.1: the bundle
+    # is a recursive copy of the pure-stdlib package (every *.py below
+    # teamcraft/, api/ excluded) under scripts/core/teamcraft, exactly where
+    # teamctl._bootstrap_core looks for it.
     core_package = source_root / "teamcraft"
     if not core_package.is_dir() or core_package.is_symlink():
         raise InstallError(f"missing or unsafe core package directory: {core_package}")
-    core_members = sorted(p for p in core_package.glob("*.py") if p.is_file())
-    if "__init__.py" not in {p.name for p in core_members}:
+    if not (core_package / "__init__.py").is_file():
         raise InstallError(f"core package lacks __init__.py: {core_package}")
+    core_members = collect_core_python_files(core_package)
+    core_prefix = (Path(".agents") / "skills" / "teamcraft" / "scripts"
+                   / "core" / "teamcraft")
     for path in core_members:
-        if path.is_symlink():
-            raise InstallError(f"core package must not contain symlinks: {path}")
         sources.append(
-            (path,
-             Path(".agents") / "skills" / "teamcraft" / "scripts" / "core"
-             / "teamcraft" / path.name)
+            (path, core_prefix / path.relative_to(core_package), None)
         )
+
+    # P0.3: pin the bundled bytes with a deterministic manifest installed
+    # beside core/teamcraft (and copied byte-identically into the .claude
+    # skill tree below), so a development checkout can detect a stale or
+    # tampered bundle instead of silently importing the old core.
+    sources.append(
+        (None,
+         Path(".agents") / "skills" / "teamcraft" / "scripts" / "core"
+         / CORE_MANIFEST_NAME,
+         core_manifest_bytes(core_package, core_members))
+    )
 
     # M6-07: Claude Code reads skills from .claude/skills. Install managed
     # byte-identical copies of the canonical .agents skill trees so both
@@ -113,9 +186,9 @@ def source_manifest(source_root: Path) -> list[tuple[Path, Path]]:
     # symlinks so the installed project stays portable and cannot escape the
     # target through a link. No Claude binary is installed or probed.
     agents_skill_sources = list(sources)
-    for path, relative in agents_skill_sources:
+    for source, relative, payload in agents_skill_sources:
         claude_relative = Path(".claude") / "skills" / Path(*relative.parts[2:])
-        sources.append((path, claude_relative))
+        sources.append((source, claude_relative, payload))
 
     profiles_dir = source_root / ".opencode" / "agents"
     profiles = sorted(profiles_dir.glob("herdr-*.md"))
@@ -127,12 +200,12 @@ def source_manifest(source_root: Path) -> list[tuple[Path, Path]]:
     for path in profiles:
         if path.is_symlink() or not path.is_file():
             raise InstallError(f"invalid OpenCode role profile: {path}")
-        sources.append((path, path.relative_to(source_root)))
+        sources.append((path, path.relative_to(source_root), None))
 
     template = source_root / "opencode.example.json"
     if template.is_symlink() or not template.is_file():
         raise InstallError(f"missing or unsafe config template: {template}")
-    sources.append((template, template.relative_to(source_root)))
+    sources.append((template, template.relative_to(source_root), None))
 
     return sources
 
@@ -282,16 +355,24 @@ def install(args: argparse.Namespace) -> int:
     unchanged = 0
 
     # Preflight every managed file before making any change.
-    for source, relative in manifest:
+    for source, relative, payload in manifest:
         destination = validate_destination_path(target, relative)
         if destination.exists():
             if not destination.is_file():
                 raise InstallError(f"managed destination is not a regular file: {destination}")
-            try:
-                identical_path = source.samefile(destination)
-            except OSError:
-                identical_path = False
-            if identical_path or same_file_contents(source, destination):
+            if payload is not None:
+                # Generated entry (core manifest): compare the exact bytes.
+                try:
+                    identical = destination.read_bytes() == payload
+                except OSError:
+                    identical = False
+            else:
+                try:
+                    identical_path = source.samefile(destination)
+                except OSError:
+                    identical_path = False
+                identical = identical_path or same_file_contents(source, destination)
+            if identical:
                 unchanged += 1
                 continue
             if relative == Path(".opencode/agents/teamcraft-ceo.md"):
@@ -310,9 +391,13 @@ def install(args: argparse.Namespace) -> int:
                     f"managed file differs: {destination}\n"
                     "rerun with --force to replace TeamCraft-managed files"
                 )
-            operations.append(("update", destination, source, None))
+            operations.append(
+                ("update", destination,
+                 payload if payload is not None else source, None))
         else:
-            operations.append(("create", destination, source, None))
+            operations.append(
+                ("create", destination,
+                 payload if payload is not None else source, None))
 
     # M6-07: a minimal managed CLAUDE.md. Existing byte-identical content is
     # accepted; an unmarked user file is never replaced (even with --force);
@@ -370,7 +455,10 @@ def install(args: argparse.Namespace) -> int:
         if isinstance(payload, Path):
             atomic_copy(payload, destination)
         elif isinstance(payload, bytes):
-            atomic_write(destination, payload, mode)
+            # Generated payloads (the core manifest) default to the standard
+            # managed-file mode; CLAUDE.md carries an explicit mode.
+            atomic_write(destination, payload,
+                         mode if mode is not None else 0o644)
         else:
             raise AssertionError("missing operation payload")
 
