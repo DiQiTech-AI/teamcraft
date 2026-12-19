@@ -129,6 +129,12 @@ class HerdrDouble:
                 "value": "ses_abcdefghijklmnopqrstuvwxyz",
                 "source": "herdr:opencode",
             }
+        if self.kind == "agy":
+            return {
+                "agent": "agy", "kind": "id",
+                "value": "41367d5e-ca33-4ff8-9a3f-acb1110748db",
+                "source": "herdr:antigravity_cli",
+            }
         return AGENT_SESSION
 
 

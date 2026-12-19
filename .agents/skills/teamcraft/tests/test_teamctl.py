@@ -1360,6 +1360,57 @@ class TeamctlTests(unittest.TestCase):
         self.assertIn("Do not edit any file outside", prompt)
 
 
+class AgyReadinessTests(unittest.TestCase):
+    def test_ceo_readiness_waits_for_verified_interactive_signal(self):
+        member = make_member(
+            "ceo", [], role="ceo", kind="agy", pane_id="w1:p2",
+            terminal_id="term-2", session_id="tc-session",
+        )
+        challenge = {
+            "teamcraft_session_id": "tc-session", "herdr_session_id": None,
+            "terminal_id": "term-2",
+        }
+        observations = [
+            {"interactive_ready": False},
+            {"interactive_ready": True, "agent_status": "working"},
+        ]
+        with mock.patch.object(
+            teamctl, "_verify_bootstrap_herdr_target", side_effect=observations,
+        ) as verify, mock.patch.object(teamctl.time, "sleep"):
+            result = teamctl._wait_for_agy_bootstrap_readiness(
+                member, challenge,
+            )
+        self.assertIs(result, observations[-1])
+        self.assertEqual(verify.call_count, 2)
+
+    def test_ceo_readiness_timeout_fails_closed(self):
+        member = make_member(
+            "ceo", [], role="ceo", kind="agy", pane_id="w1:p2",
+            terminal_id="term-2", session_id="tc-session",
+        )
+        challenge = {
+            "teamcraft_session_id": "tc-session", "herdr_session_id": None,
+            "terminal_id": "term-2",
+        }
+        with mock.patch.object(
+            teamctl, "_verify_bootstrap_herdr_target",
+            return_value={"interactive_ready": False},
+        ), mock.patch.object(teamctl, "AGY_PROMPT_READINESS_WAIT_SECONDS", 0):
+            with self.assertRaisesRegex(
+                teamctl.TeamctlError, "interactive_ready=true",
+            ):
+                teamctl._wait_for_agy_bootstrap_readiness(member, challenge)
+
+    def test_stale_core_without_agy_policy_fails_closed(self):
+        usage_core = mock.Mock()
+        usage_core.valid_native.side_effect = lambda kind, _value: kind != "agy"
+        with mock.patch.object(teamctl._adapter, "harness_usage", usage_core):
+            with self.assertRaisesRegex(
+                teamctl.TeamctlError, "updated TeamCraft Core",
+            ):
+                teamctl._worker_core("developer", "agy")
+
+
 class PaneLabelAdapterTests(unittest.TestCase):
     """The CLI adapter must expose rename_pane for launch --label."""
 

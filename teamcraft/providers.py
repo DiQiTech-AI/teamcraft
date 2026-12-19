@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import urllib.error
@@ -39,6 +40,10 @@ CLAUDE_COMPATIBLE_VERSIONS: frozenset[str] = frozenset()
 #: A contract version alone is insufficient: skill discovery must also pass.
 #: (Kept as an explicit named requirement for the P3 contract review.)
 CLAUDE_CONTRACT_REQUIRES_SKILL = True
+#: Antigravity compatibility remains closed until a release is independently
+#: verified against the adapter contract.  Seeing a version never enables it.
+AGY_COMPATIBLE_VERSIONS: frozenset[str] = frozenset()
+AGY_CONTRACT_REQUIRES_SKILL = True
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
 _SAFE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+:/()-]{0,199}\Z")
 _VERSION_DIAGNOSTIC = re.compile(r"(?:warning|warn|error|platformerror)\b", re.I)
@@ -270,8 +275,8 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
     if ttl_seconds <= 0:
         raise ValidationError("ttl_seconds must be positive")
     observed = _now(clock)
-    if name == "claude":
-        if runner is None:
+    if name in {"claude", "agy"}:
+        if name == "claude" and runner is None:
             # Historical static policy preserved exactly: no probe, no facts.
             return CapabilitySnapshot("harness", name, None, None, (),
                 {"skill_rules": "unsupported", "project_rules": "unsupported"},
@@ -279,14 +284,28 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
                 "unsupported", "adapter_pending", "static_policy", _iso(observed),
                 _iso(observed + timedelta(seconds=ttl_seconds)))
         root = Path(project_root).resolve()
-        code, output = runner(("claude", "--version"), str(root), 5.0)
+        run = runner or _default_process_runner
+        # Default probes run with a minimal sanitized PATH.  Resolve the
+        # executable against the caller's PATH first so user-local installs
+        # (for example ~/.local/bin/agy) stay discoverable without leaking
+        # any environment into the child process.
+        executable = (shutil.which(name) or name) if runner is None else name
+        code, output = run((executable, "--version"), str(root), 5.0)
         version = _bounded_version(output) if code == 0 else None
-        skill = (root / ".claude/skills/teamcraft-ceo/SKILL.md").is_file()
-        rules = (root / "CLAUDE.md").is_file()
+        if name == "claude":
+            skill = (root / ".claude/skills/teamcraft-ceo/SKILL.md").is_file()
+            rules = (root / "CLAUDE.md").is_file()
+            compatible = CLAUDE_COMPATIBLE_VERSIONS
+            requires_skill = CLAUDE_CONTRACT_REQUIRES_SKILL
+        else:
+            skill = (root / ".agents/skills/teamcraft-ceo/SKILL.md").is_file()
+            rules = (root / "GEMINI.md").is_file() or (root / "AGENTS.md").is_file()
+            compatible = AGY_COMPATIBLE_VERSIONS
+            requires_skill = AGY_CONTRACT_REQUIRES_SKILL
         contract_ok = (
             code == 0 and version is not None
-            and version in CLAUDE_COMPATIBLE_VERSIONS
-            and (skill or not CLAUDE_CONTRACT_REQUIRES_SKILL)
+            and version in compatible
+            and (skill or not requires_skill)
         )
         if code != 0:
             reason = ("executable_missing" if code == 127
@@ -300,10 +319,36 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
         # Contract is required for health; observation alone never upgrades it,
         # and ack/event capabilities are deliberately left unmeasured.
         health = "healthy" if contract_ok else "unsupported"
+        discovery = {
+            "skill_rules": "supported" if skill else "unsupported",
+            "project_rules": "supported" if rules else "unsupported",
+        }
+        capabilities = {"event_stream": "unknown", "prompt_ack": "unknown"}
+        if name == "agy":
+            discovery.update({
+                "binary": (
+                    "supported" if code == 0 and version is not None
+                    else "unsupported"
+                ),
+                "skill": "supported" if skill else "unsupported",
+                "rules": "supported" if rules else "unsupported",
+                # The bounded version subprocess cannot attest Herdr state.
+                "herdr_kind": "unknown",
+                "integration": "unknown",
+            })
+            capabilities.update({
+                "cli_preflight": (
+                    "supported" if code == 0 and version is not None
+                    else "unsupported"
+                ),
+                "interactive_ready": "unknown",
+                "lifecycle": "unknown",
+                "native_session": "unknown",
+                "usage_projection": "unsupported",
+            })
         return CapabilitySnapshot("harness", name, version, None, (),
-            {"skill_rules": "supported" if skill else "unsupported",
-             "project_rules": "supported" if rules else "unsupported"},
-            {"event_stream": "unknown", "prompt_ack": "unknown"},
+            discovery,
+            capabilities,
             health, reason, "local_process", _iso(observed),
             _iso(observed + timedelta(seconds=ttl_seconds)))
     executable = {"codex": "codex", "opencode": "opencode"}.get(name)
@@ -606,7 +651,10 @@ def probe_omlx_inference(base_url: str = "http://127.0.0.1:8000/v1", *, model: s
         _iso(observed), _iso(observed + timedelta(seconds=ttl_seconds)))
 
 
-_RESERVED_PAIRS = {("codex", "openai"), ("claude", "anthropic"), ("opencode", "deepseek")}
+_RESERVED_PAIRS = {
+    ("codex", "openai"), ("claude", "anthropic"),
+    ("opencode", "deepseek"), ("agy", "google"),
+}
 _LEDGER_DISCOVERY = {"model_catalog": "unknown", "session_ledger": "supported"}
 _LEDGER_CAPABILITIES = {"inference_request": "supported", "event_stream": "unknown",
                         "prompt_ack": "unknown"}
@@ -625,7 +673,10 @@ def probe_attested_provider(harness: str, provider_name: str, *,
                             clock: Clock | None = None,
                             ttl_seconds: int = DEFAULT_TTL_SECONDS,
                             native_session_id: str | None = None,
-                            project_root: Path | None = None) -> CapabilitySnapshot:
+                            project_root: Path | None = None,
+                            selection: object = None,
+                            started_at: object = None,
+                            finished_at: object = None) -> CapabilitySnapshot:
     """Project a complete local response without refreshing its timestamp."""
     _safe_name(harness, "harness")
     _safe_name(provider_name, "provider")
@@ -636,6 +687,10 @@ def probe_attested_provider(harness: str, provider_name: str, *,
         raise ValidationError("ledger TTL must be an integer from 1 to 300")
     now = _now(clock)
     supported = has_attestation_reader(harness, provider_name)
+    if (harness != "agy"
+            and any(value is not None for value in
+                    (selection, started_at, finished_at))):
+        raise ValidationError("Attempt window is only supported for Antigravity")
     ledger = None
     expected_session = None
     if supported and harness == "opencode":
@@ -647,6 +702,30 @@ def probe_attested_provider(harness: str, provider_name: str, *,
         ledger = read_opencode_attestation(native_session_id, project_root=project_root, now=now)
         if ledger is not None and ledger.reason == "ledger_refused":
             raise ValidationError("ledger_refused")
+    elif supported and harness == "agy":
+        if (ledger_path is None or native_session_id is not None
+                or project_root is not None
+                or selection is None or started_at is None
+                or finished_at is None):
+            raise ValidationError(
+                "Antigravity attestation requires a transcript, selection,"
+                " started_at, and finished_at")
+        from .agy_usage import default_agy_brain_root, read_agy_attestation
+        brain_root = default_agy_brain_root() if sessions_root is None else Path(sessions_root)
+        transcript_path = Path(ledger_path)
+        ledger = read_agy_attestation(
+            transcript_path, brain_root=brain_root, selection=selection,
+            started_at=started_at, finished_at=finished_at,
+        )
+        if ledger is not None and ledger.reason == "ledger_refused":
+            raise ValidationError("ledger_refused")
+        try:
+            relative = transcript_path.relative_to(brain_root)
+        except ValueError as exc:
+            raise ValidationError("ledger_refused") from exc
+        if len(relative.parts) != 4:
+            raise ValidationError("ledger_refused")
+        expected_session = relative.parts[0]
     elif supported:
         if not sessions_root or native_session_id is not None or project_root is not None:
             raise ValidationError("file attestation requires only a sessions root and optional ledger")
@@ -693,6 +772,9 @@ def probe_attested_provider(harness: str, provider_name: str, *,
 
 
 def _attested_model_allowed(harness: str, model: str) -> bool:
+    if harness == "agy":
+        from .agy_usage import is_agy_model
+        return is_agy_model(model)
     if harness == "claude":
         from .harness_usage import _claude_model
         return _claude_model(model)
@@ -824,6 +906,7 @@ def get_attempt_capabilities(conn: storage.TeamCraftConnection, attempt_id: str)
 
 __all__ = ["ATTEMPT_CAPABILITY_EVENT", "CAPABILITY_PROBE_EVENT", "CapabilitySnapshot",
            "CLAUDE_COMPATIBLE_VERSIONS", "CLAUDE_CONTRACT_REQUIRES_SKILL",
+           "AGY_COMPATIBLE_VERSIONS", "AGY_CONTRACT_REQUIRES_SKILL",
            "INFERENCE_PROBE_MAX_TOKENS", "INFERENCE_PROBE_TIMEOUT_SECONDS",
            "bind_attempt_capabilities", "get_attempt_capabilities", "latest_capability_probes",
            "probe_attested_provider", "matches_cloud_attestation",

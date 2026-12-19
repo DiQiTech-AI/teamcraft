@@ -1,0 +1,313 @@
+# M6-08 — Google Antigravity (`agy`) Harness 适配契约
+
+| 字段 | 值 |
+|---|---|
+| 文档状态 | Phase 0 已取证，Phase 1/2 已离线实现，Phase 3 部分验证，Phase 4 未放行 |
+| 目标 Harness | Google Antigravity CLI `agy` |
+| 本机取证版本 | `1.6.0` |
+| Herdr `kind` | `agy` |
+| 记录日期 | 2026-12-19 |
+| 协议基线 | `1.1.0`，SHA-256 `256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451` |
+
+| 阶段 | 证据与验收状态 |
+|---|---|
+| Phase 0 | E1 已记录版本和 hash |
+| Phase 1/2 | 适配和隔离 reader 已离线实现，生产 usage 与 cost 仍为 NULL |
+| Phase 3 | worker direct `teamctl launch --kind agy` + 原生会话身份 + readiness 屏障已实机验证（无 wrapper，Gemini Neon High）；E2、E3、E5、E6 及独立验收仍开放；blocked 权限映射与恢复未验证 |
+| Phase 4 | token 语义与价格待核对。E7、E8 也尚未关闭 |
+
+第 1 节和第 7 节仅描述 Phase 0。第 5 节单列真实试验，未证实的能力保持 `unknown` 或 fail-closed。
+
+## 1. Phase 0 观测结果
+
+### 1.1 CLI 与 Herdr
+
+| 观测项 | 结果 | 契约含义 |
+|---|---|---|
+| `agy --version` | `1.6.0` | 兼容矩阵只能显式钉住该版本，不能按主版本宽松放行 |
+| 二进制 | `/Users/blade/.local/bin/agy` | SHA-256 为 `9889c696113f356c7e76061a569c38a992d375c55b611a27b4081a3f8ca74a4f` |
+| `agy --help` | 成功 | 见 2.2 的参数契约 |
+| Herdr | client/server `0.9.3`，协议 `22`，endpoint compatible | 本轮只做只读探针 |
+| `herdr agent` | `kinds` 包含 `agy` | Herdr 识别这个 kind，不等于启动和 prompt 已实机验证 |
+| `herdr integration status` | `antigravity-cli: current (v3)` | 集成已安装且与当前 Herdr 匹配 |
+| 当前 live agent | 没有 `agy` | 无法在不创建 pane/agent 的前提下取得真实 `herdr agent get` 样本 |
+
+本轮没有创建 workspace、tab、pane 或 agent，也没有发送 prompt。`agent start --kind agy`、启动后的 prompt readiness、阻塞识别、settled 状态和恢复行为仍未验证。
+
+### 1.2 Herdr Antigravity hook
+
+试验前已通过 `herdr integration install antigravity-cli` 安装集成，写入 `~/.gemini/config/hooks/herdr-agent-state.sh` 和同目录的 `hooks.json`。回滚命令为 `herdr integration uninstall antigravity-cli`。
+
+已安装 hook 位于 `~/.gemini/config/hooks/herdr-agent-state.sh`。`hooks.json` 将它注册在 `herdr.PreInvocation`，以 `session` 参数运行。v3 hook 的已验证行为如下。
+
+- 输入中的 `conversationId` 被作为 `agent_session_id` 上报。
+- `source` 固定为 `herdr:antigravity_cli`，`agent` 固定为 `agy`。
+- 输入中存在 `transcriptPath` 时，它被作为可选 `agent_session_path` 上报。
+- hook 没有校验 `conversationId` 的 UUID 格式。TeamCraft 必须把它作为非空 opaque ID，不能自行假定 UUID。
+- hook 只报告会话身份。生命周期状态来自 Herdr screen detection。
+- hook 始终向 Antigravity 输出空 JSON 对象，不向会话注入指令。
+
+因此，native-session 的候选 source 已确定为 `herdr:antigravity_cli`，ID 格式仍未知。只有真实 `herdr agent get` 证明服务端确实暴露这组字段后，`agy` 才能加入 TeamCraft 的 native-session 强身份门禁。
+
+### 1.3 Skill 与 rules 发现
+
+本机 `agy 1.6.0` 二进制包含以下静态发现证据。
+
+- Skill registry 包含 `.agents/skills`、`_agents/skills`、`.claude/skills`、`.gemini/skills`、`.cursor/skills`。
+- Skill 文件模式为 `skills/*/SKILL.md`。
+- Rules 文档描述目录式 `rules/`，并支持独立 `GEMINI.md` 和 `AGENTS.md`。
+
+仓库内存在以下 canonical Skill。
+
+- `.agents/skills/teamcraft/SKILL.md`
+- `.agents/skills/teamcraft-ceo/SKILL.md`
+
+架构决定为直接复用 `.agents/skills`，不增加 Antigravity 专用副本，也不把 CEO 协议正文复制进 `GEMINI.md` 或 `AGENTS.md`。本轮静态证据证明发现路径存在，尚未通过真实交互证明两个 Skill 能被列出、激活并读取相对引用。该验证保留为 E2。
+
+## 2. 已冻结的适配契约
+
+### 2.1 能力状态必须分层
+
+`agy` 的探测结果不能用一个布尔值概括。实现至少要区分以下状态。
+
+| 层次 | Phase 0 结论 | 放行规则 |
+|---|---|---|
+| binary available | 已验证 | 二进制存在且精确版本兼容时可为 true |
+| Herdr kind available | 已验证 | `herdr agent` 列出 `agy` 时可为 true |
+| integration current | 已验证 | `antigravity-cli` hook 为 current 时可为 true |
+| shell/CLI preflight | 已验证 | `--version` 和 `--help` 成功只证明 CLI 可执行 |
+| interactive start readiness | Phase 3 worker 已验证（direct launch 观察到 `interactive_ready=true`） | `teamctl` 增加有界 readiness 屏障后才提交 Prompt |
+| prompt submission/activity gate | worker direct launch 已验证（未使用 `--wait`） | 继续验证 `--wait`、超时与权限阻塞语义 |
+| lifecycle classification | `working → done` 已验证；`blocked` 未验证 | 仅记录真实观察到的状态，不推断 `blocked` |
+| native session exposure | source/value 已由真实 `agent get` 证实；`agent_session_path` 未上报 | worker native-session 绑定已启用；CEO/恢复路径仍需独立验证 |
+| usage projection | unavailable | `_PRODUCTION_VERIFIED` 为 false 时所有 strict 数值保持 NULL |
+
+`preflight_kind("agy")` 成功不能被写成 prompt ready。Herdr 通用文档说明成功的 `agent start` 应返回交互就绪，但本轮没有验证 `agy` 是否满足该通用契约。
+
+### 2.2 启动参数和权限策略
+
+`agy 1.6.0` 的 help 已确认这些参数。
+
+- 模型与推理参数包括 `--model` 和 `--effort`。
+- 执行模式包括 `--mode accept-edits|auto|plan`、`--sandbox` 和 `--dangerously-skip-permissions`。
+- 会话参数包括 `--conversation`、`--resume`、`-r`、`--continue` 和 `-c`。
+- 交互参数包括 `--prompt-interactive`、`-i`、`--print`、`-p` 和 `--prompt`。
+- 进程参数包括 `--server`、`--no-server`、`--project`、`--new-project`、`--settings`、`--remote-agent` 和 `--remote-control`。
+
+初版 routed launch 采用最小 argv。
+
+```text
+--model <selection.model>
+```
+
+以下决定为强制契约。
+
+1. TeamCraft 不默认追加 `--dangerously-skip-permissions`。
+2. TeamCraft 不默认追加 `--mode auto`、`--mode accept-edits` 或 `--sandbox`。这些参数的交互和管理员策略语义尚未实机验证。
+3. 默认权限策略交给 `agy` 自身。若出现权限请求，Herdr 应报告 `blocked`，由既有审批流程处理。
+4. routed launch 拒绝非空用户原生参数，防止覆盖模型、恢复旧会话、切换 remote/server/project 或改变权限策略。
+5. 初版不单独传 `--effort`。日志中的模型名可能已携带档位后缀。只有路由模型契约明确拆分 model 与 effort 后才能增加该参数。
+6. 不使用 `--print` 或 `--prompt-interactive` 注入任务。Herdr 负责启动 TUI，任务通过 `herdr agent prompt` 提交。
+7. 不传 `--continue`、`--conversation` 或 `--resume`。恢复必须先完成 native-session 身份核验，不能由用户参数隐式选择历史会话。
+
+**权限风险。** Phase 3 未传 `--mode auto` 或 `--dangerously-skip-permissions`，TUI 仍显示 “Auto mode: edits & safe commands auto-approved”。本机默认策略可能让编辑和安全命令直接执行，Herdr 无机会报告审批阻塞。要求逐项审批的环境应暂停派工，待验证显式模式和管理员策略后再决定默认值。
+
+**启动与投递。** 初版暂不追加 `--no-server`。需对照验证默认 server 与禁用 server 时的会话隔离、hook 上报和恢复。直接派工应在目标 terminal 上等待有界的 `interactive_ready=true`，再提交 Prompt。超时未就绪时不发送，发送结果不明时保留 `unknown` 并核对，禁止盲重发。2026-12-19 的 direct `teamctl launch --kind agy` 已在不使用外部固定延迟的情况下验证 readiness 屏障；`agent prompt --wait` 模式仍待验证。
+
+### 2.3 Native session 与恢复
+
+目标 identity tuple 如下。
+
+```text
+(terminal_id, source="herdr:antigravity_cli", agent_session_id=<opaque conversationId>)
+```
+
+可选 `agent_session_path` 只能作为账本定位提示，不能取代 terminal 和 native ID 绑定。实现必须满足以下条件。
+
+- hook 只要求非空。reader 将 opaque ID 限定为完整匹配 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`，不要求 UUID。
+- `read_agy_session` 按已校验 ID 和第 3.1 节固定路径定位，不扫描或猜测其他文件。`read_agy_attestation` 从显式 `transcript_path` 提取 ID。接入时须与绑定 ID 核对，若有 `agent_session_path` 也须指向同一规范路径，冲突则拒绝。
+- reader 必须把解析后的路径限制在当前用户的 `~/.gemini/antigravity-cli/brain` 根目录内，并要求结尾为 `.system_generated/logs/transcript.jsonl`。
+- 符号链接、硬链接、非普通文件、越界路径、文件变化和超限读取一律 fail-closed。
+- 2026-12-19 direct worker 实机验证后，`agy` 已加入 `NATIVE_SESSION_REPORTING_KINDS`，使用 source `herdr:antigravity_cli` 与安全 opaque ID 策略，并要求有界 readiness 屏障。CEO bootstrap、`agent_session_path` 绑定与恢复路径仍未独立验证，不宣称完整 recovery 已通过验收。
+
+## 3. Transcript 契约
+
+### 3.1 本机只读观测
+
+本机候选路径模式如下。
+
+```text
+~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl
+```
+
+本轮只读扫描了 5 个 transcript，共 542 行。所有行均为 JSON object，没有输出正文、thinking、tool call、错误文本、conversation ID 或完整路径。
+
+观测到的顶层字段如下。
+
+| 字段 | 观测类型 | 用途决定 |
+|---|---|---|
+| `type`、`source`、`status` | string | 选择候选模型响应并判断完整性 |
+| `step_index` | integer | 顺序交叉检查，不作为 token |
+| `created_at` | string | Attempt 时间窗口和最后响应时间 |
+| `model` | string | 模型 attestation |
+| `input_tokens` | integer | 原始输入字段，语义待生产核实 |
+| `cache_read_tokens` | integer | 原始 cache read 字段，语义待生产核实 |
+| `output_tokens` | integer | 原始输出字段，语义待生产核实 |
+| `content`、`thinking` | string | reader 禁止持久化或输出 |
+| `tool_calls`、`truncated_fields` | list | 只检查结构和截断字段名 |
+| `error` | string | 只检查空/非空，禁止持久化正文 |
+| `error_code`、`exit_code` | integer | 完整性判断 |
+
+观测到的枚举包括以下值。
+
+- `type` 包括 `PLANNER_RESPONSE`、`GENERIC`、`ERROR_MESSAGE`、`SYSTEM_MESSAGE` 和 `USER_INPUT`。
+- `source` 包括 `MODEL`、`SYSTEM` 和 `USER_EXPLICIT`。
+- `status` 包括 `DONE`、`ERROR` 和 `RUNNING`。
+
+145 条 `PLANNER_RESPONSE` / `MODEL` 记录均带三个 token 字段，其中 91 条为 `DONE`，54 条为 `ERROR`。137 条的 `cache_read_tokens` 大于零。一个 conversation 内观测到 4 个模型，其余四个各观测到 1 个模型。该事实要求 reader 按 Attempt 时间窗口投影，不能把整个 conversation 无条件合并成单模型账本。
+
+### 3.2 Token 语义和生产门禁
+
+现有样本支持一个候选解释，即 `input_tokens` 表示未命中缓存的输入，`cache_read_tokens` 是额外的缓存输入。样本不能证明它，也不能证明 `ERROR` 响应是否计费。
+
+开发实现可以在隔离解析层保留下面的候选投影，但生产入口必须关闭。
+
+```text
+projected.input_tokens          = raw.input_tokens + raw.cache_read_tokens
+projected.cached_input_tokens   = raw.cache_read_tokens
+projected.output_tokens         = raw.output_tokens
+projected.total_tokens          = raw.input_tokens + raw.cache_read_tokens + raw.output_tokens
+projected.cache_write_tokens    = NULL
+projected.reasoning_tokens      = NULL
+```
+
+`teamcraft/agy_usage.py` 必须定义 `_PRODUCTION_VERIFIED = False`。当它为 false 时，生产 `read_agy_session` 和 attestation 入口返回 `reader_unavailable`，strict usage 的所有 token 和 cost 字段保持 NULL。合成 fixture 可以测试解析器，但不能绕过生产门禁。
+
+开启 `_PRODUCTION_VERIFIED` 需要同时满足以下证据。
+
+1. 官方文档或可复核账单确认 `input_tokens` 与 `cache_read_tokens` 是包含关系还是相加关系。
+2. 可复核证据确认 `ERROR` 和 `RUNNING` 记录的计费及终态语义。
+3. 真实 Attempt 证明 `created_at` 可稳定绑定到启动和结束时间窗口。
+4. 真实 `agent get` 证明 native ID 和 transcript path 与同一 conversation 一致。
+5. 至少一次已知单模型 Attempt 的 reader 结果与 harness usage 或账单对账。
+
+### 3.3 Reader 选择与 fail-closed 规则
+
+reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录。初版规则如下。
+
+- 缺少 `created_at`、`model` 或任一 token 字段时 unavailable。
+- token 为 bool、float、负数或超出安全整数范围时 unavailable。
+- 窗口内存在 `RUNNING`、`ERROR`、非空 `error` 或非零 `error_code` 时 unavailable，直到其计费语义被验证。
+- 窗口内出现多个模型时 unavailable。窗口外的其他模型不影响本 Attempt。
+- `truncated_fields` 涉及 `model`、`created_at` 或 token 字段时 unavailable。
+- 仅 `content`、`thinking` 或 `tool_calls` 被截断时可以继续，reader 仍不得读取这些字段正文进入 TeamCraft DB。
+- 没有符合条件的模型响应时 unavailable，不能记为零用量。
+- 文件必须有界读取。任何部分读取、文件竞争变化或行解析错误都使整个结果 unavailable。
+- digest 覆盖实际消费的完整 ledger bytes。选中记录由 Attempt 时间窗口和 native identity 共同约束。
+- attested model 必须与路由 selection 精确相等。未知后缀不能被模糊剥离。
+
+## 4. Locality 与价格
+
+`agy` 是云端 Harness。实现决定为把 `agy` 加入 `model_prices.CLOUD_HARNESSES`，使 usage locality 为 cloud。
+
+本轮 transcript 观测到带 effort 后缀的模型名，也观测到单一 conversation 切换模型。价格匹配必须使用 transcript 的精确模型名和带来源日期的 catalog 或项目 override。
+
+- 不推测 `gemini-4-neon` 或 `gemini-4-neon-*` 的价格。
+- 不因为存在基础模型价格就自动剥离 `-low`、`-medium`、`-high`、`-xhigh` 或 `-max`。
+- 没有精确价格时 `cost_microunits` 保持 NULL。
+- `_PRODUCTION_VERIFIED` 为 false 时，即使 catalog 有价格，usage 和 cost 仍保持 NULL。
+
+## 5. 开发交付清单
+
+### Phase 1 — Fail-closed 适配
+
+- `probe_harness("agy")` 使用精确版本 allowlist，报告版本、health、reason 和 discovery 字段：`skill_rules`（CEO Skill）、`project_rules`（GEMINI.md 或 AGENTS.md）、`binary`、`skill`、`rules`、`herdr_kind`/`integration`（离线探测保持 `unknown`）；capabilities 报告 `cli_preflight`、`interactive_ready`、`lifecycle`、`native_session`（离线探测保持 `unknown`）、`usage_projection=unsupported`，以及 `event_stream`/`prompt_ack=unknown`。`healthy` 仍不证明交互可用（`AGY_COMPATIBLE_VERSIONS` 为空）。
+- CEO/调度/router allowlist 增加 `agy`，不改变既有 Harness 行为。
+- routed args 只生成 `--model <selection.model>`，拒绝非空用户原生参数。
+- `agy` 加入 `CLOUD_HARNESSES`，未知价格保持 NULL。
+- 初始 Phase 1 的 native-session 强门禁保持关闭；2026-12-19 Phase 3 direct worker 验证后，worker native-session 绑定已开启，CEO/recovery 与独立验收仍待完成。
+
+### Phase 2 — 隔离 reader
+
+- 新增独立 `agy_usage.py`，生产门禁固定为 false。
+- 以 synthetic fixtures 覆盖路径逃逸、symlink、hardlink、超限、文件变化、坏 JSON、错误状态、多模型、截断关键字段和未知 token。
+- parser 不持久化 transcript 正文、thinking、tool call 或错误文本。
+- reader 以 native identity、Attempt 窗口和 selection 三者共同约束结果。
+
+**接口修复。** attestation CLI/provider 已支持 `--attest-agy-selection`、`--attest-agy-started-at`、`--attest-agy-finished-at`，并透传 `selection`/`started_at`/`finished_at` 到 reader；生产门禁仍为 false，需在 Phase 4 证据齐备后再开启并复验。
+
+### Phase 3 — 真实 Herdr 取证
+
+**2026-12-19 真实试验（E4 部分验证）。** `herdr agent start --kind agy` 成功。临时外部 wrapper 将 `herdr agent prompt` 延迟 4 秒。开发者将 `AGY_TRIAL_OK` 写入 `.teamcraft/agy-trial/result.txt`，并执行 `teamctl complete`。这次试验没有验证无延迟、无就绪屏障的直接 teamctl 启动。
+
+`herdr agent get agy_trial` 显示 `interactive_ready=true`，`agent_status` 从 `working` 转为 `done`，并返回以下 `agent_session`。
+
+```json
+{"agent":"agy","kind":"id","source":"herdr:antigravity_cli","value":"41367d5e-ca33-4ff8-9a3f-acb1110748db"}
+```
+
+本机确认 `~/.gemini/antigravity-cli/brain/41367d5e-ca33-4ff8-9a3f-acb1110748db/.system_generated/logs/transcript.jsonl` 存在。共 8 行，其中 4 条 `PLANNER_RESPONSE` / `MODEL` 均为 `DONE`，含 token 字段，模型为 `gemini-helium-medium`。该名称与早期 `gemini-4-neon-*` 样本不同，不能共用模型身份或推算价格。文件存在不能证明 Herdr 上报了 path 或 token 已对账。
+
+**2026-12-19 direct `teamctl launch --kind agy` 实机验证（无外部 wrapper，E4 worker 路径）。** 使用 `teamctl launch --role developer --kind agy --name dev_agy_neon2 --agent-arg=--model --agent-arg=gemini-4-neon-high` 启动成功，Attempt `a28817f8-d290-4ab2-80b8-0e8454ff076e`（started `2026-12-19T09:37:35Z`，finished `2026-12-19T09:50:51Z`）。`herdr agent get` 返回 `agent_session.source=herdr:antigravity_cli`、opaque `value=266bdd9d-8097-42c8-af5a-6f38b988aefa`、`interactive_ready=true`，状态从 `working` 转为 `done`。新的 readiness 屏障在不使用外部延迟 wrapper 的情况下完成 Prompt 提交；`agy` developer 完成现有改动审计、编辑、定向测试与最终报告后，`teamctl complete` 成功。该验证未证明 `agent_session_path` 上报、`agent prompt --wait`、权限阻塞或会话恢复。
+
+直接启动复验状态：
+
+- `agent start` 与 interactive readiness：worker 路径已验证（`dev_agy_neon2`）。
+- `agent get` 的 `agent_session.source` / opaque value / `interactive_ready`：已验证；可选 `agent_session_path` 未上报/未验证。
+- Prompt 活动与 settled 状态：worker direct launch 已验证 `working → done`；`--wait` 模式未验证。
+- 权限请求 blocked 映射：未验证；本机默认 Auto mode 已观察到自动批准编辑与安全命令。
+- 恢复后保持同一 conversation identity：未验证。
+- E2 Skill 激活、E3 CEO 初始化、E5 Wake、E6 真实验证/交付：仍开放。
+
+### Phase 4 — Token 和价格验证
+
+- 完成 3.2 的五项生产证据后才能把 `_PRODUCTION_VERIFIED` 改为 true。
+- 价格必须附来源、抓取日期和精确模型名。
+- 真机、mock 和 synthetic 证据分栏记录。
+
+## 6. 未决风险
+
+| 风险 | 当前状态 | 默认处理 |
+|---|---|---|
+| `herdr agent get` 对 `agy` 的真实 source/value/path | source/value 已由两次实机验证；path 上报和恢复待验 | worker native-session 已启用；CEO/恢复门禁未放行 |
+| 启动后 prompt readiness 和活动 gate | direct teamctl launch 已有界等待 `interactive_ready` 并验证 `working → done`；`--wait` 未验 | 继续验证超时、`blocked` 与恢复 |
+| 权限 prompt 的 blocked 检测 | 本机默认 Auto，blocked 未验证 | 严格审批环境暂停派工 |
+| `input_tokens` 与 cache 的包含关系 | 未取证 | production reader unavailable |
+| ERROR/RUNNING token 是否计费 | 未取证 | 含此类记录的窗口 unavailable |
+| conversation 内多模型 | 已观测 | Attempt 窗口内多模型 fail-closed |
+| transcript schema 随版本变化 | 高风险 | 精确版本 allowlist，字段严格校验 |
+| `gemini-helium-medium` 和 `gemini-4-neon-*` 价格 | 未知 | cost NULL |
+| Skill/rules 的真实激活 | 只有静态证据 | E2 实机验证后放行 |
+
+## 7. Phase 0 证据索引
+
+本轮执行的只读命令包括以下项目。
+
+- `agy --version`
+- `agy --help`
+- `shasum -a 256 /Users/blade/.local/bin/agy`
+- `herdr --skill`
+- `herdr --help`
+- `herdr status`
+- `herdr agent`
+- `herdr agent list`
+- `herdr integration`
+- `herdr integration status`
+- 对 hook、脱敏后的 hooks 结构、二进制静态发现字符串和 transcript schema 的只读检查
+
+没有执行 `herdr agent start`、`agent prompt`、pane/tab/workspace 创建、integration 安装或卸载，也没有修改任何 Antigravity 或 Herdr 配置。
+
+## 8. 退出条件 E1–E8
+
+| ID | 退出条件 | 必需证据 |
+|---|---|---|
+| E1 | 固定 `agy` 版本 | `agy --version` 精确字符串、二进制路径和 SHA-256。验证期间不得升级或替换二进制 |
+| E2 | 真实 Skill/rules 发现 | 在 E1 二进制上证明 `.agents/skills/teamcraft/SKILL.md` 和 `teamcraft-ceo/SKILL.md` 可被列出或激活，且相对引用可读。记录实际使用的 rules 入口 |
+| E3 | 真实 CEO 初始化 | 完成 `discovered → initialized`，绑定真实 terminal 和 conversation identity，并如实记录 receipt source |
+| E4 | 真实派工 | 完成一次 `launch` 和 `prompt`，记录 `pending → sending → submitted\|unknown`、活动 gate、settled 状态及身份核验 |
+| E5 | 真实 Wake | 完成一次 `ceo.wake` 投递。有确认通道时保存确认，没有时保持 `unknown` |
+| E6 | 真实验证与交付 | 保存 verifier 输出和 commit/diff 证据。local-only 交付按既有协议留证 |
+| E7 | Real 与 Mock 分栏 | 同一场景的真实、mock 和 synthetic 结果分开登记，附 harness、版本、hash、时间和 origin |
+| E8 | 协议零漂移 | `1.1.0 / 256baa3f…6451` 在 canonical、运行时加载路径和受管副本中全部 `MATCH` |
+
+E1 的本机版本与 hash 已在 Phase 0 取得。其余退出条件仍未关闭。E2 目前只有二进制静态发现路径证据，不能记为通过。

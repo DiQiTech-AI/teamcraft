@@ -78,10 +78,11 @@ from .ids import require_entity_id
 HARNESS_CODEX = "codex"
 HARNESS_OPENCODE = "opencode"
 HARNESS_CLAUDE = "claude"
+HARNESS_AGY = "agy"
 
 #: The complete harness set allowed at the binding/reader boundaries.
 SUPPORTED_HARNESSES = frozenset(
-    {HARNESS_CODEX, HARNESS_OPENCODE, HARNESS_CLAUDE})
+    {HARNESS_CODEX, HARNESS_OPENCODE, HARNESS_CLAUDE, HARNESS_AGY})
 
 #: Event kind of the session-binding record: ties one Attempt to one native
 #: harness session and one consumed ledger digest.
@@ -919,7 +920,7 @@ def read_session_ledger(harness: str, path: str | os.PathLike[str], *,
                         sessions_root: Path) -> RolloutUsage | None:
     """Read an explicit rollout through one pinned descriptor, or skip unsupported readers."""
     kind = _require_harness(harness)
-    if kind == HARNESS_OPENCODE:
+    if kind in {HARNESS_OPENCODE, HARNESS_AGY}:
         return None
     if kind == HARNESS_CLAUDE:
         return _read_claude_rollout(Path(path), sessions_root=Path(sessions_root))
@@ -971,7 +972,7 @@ def emit_session_binding(conn, project_id: str, *, attempt_id: str,
 
     Payload: ``{attempt_id, harness, native_session_id, ledger_ref{path,
     digest}, collected_at}`` (``schema_version=1``).  ``payload.harness`` is
-    the caller's ``harness`` argument (one of codex/opencode/claude; anything
+    the caller's ``harness`` argument (one of codex/opencode/claude/agy; anything
     else is a :class:`ValidationError`); the event-id algorithm and the
     IDEMPOTENCY KEY are unchanged: ``(attempt_id, consumed ledger digest)``.
     Replaying the same collection returns the original event (``collected_at``
@@ -1151,6 +1152,14 @@ def _opencode_worker_ledger(identity, root):
         selection=identity.selection)
 
 
+def _agy_worker_ledger(identity, _root):
+    from .agy_usage import read_agy_session
+
+    return read_agy_session(
+        identity.native, started_at=identity.started_at,
+        finished_at=identity.finished_at, selection=identity.selection)
+
+
 @dataclass(frozen=True)
 class _WorkerPolicy:
     pattern: re.Pattern
@@ -1162,7 +1171,12 @@ _WORKER_POLICIES = {
     HARNESS_CODEX: _WorkerPolicy(re.compile(_UUID), (None, "herdr:codex"), _codex_worker_ledger),
     HARNESS_OPENCODE: _WorkerPolicy(re.compile(r"ses_[A-Za-z0-9]{26}"),
                                     ("herdr:opencode",), _opencode_worker_ledger),
+    HARNESS_AGY: _WorkerPolicy(
+        re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"),
+        ("herdr:antigravity_cli",), _agy_worker_ledger),
 }
+
+_POST_SUBMIT_NATIVE_HARNESSES = frozenset({HARNESS_OPENCODE, HARNESS_AGY})
 
 
 def valid_native(kind: str, value: object) -> bool:
@@ -1180,10 +1194,11 @@ def _worker_session_fields(obj, kind=HARNESS_CODEX):
     if (kind not in _WORKER_POLICIES
             or not isinstance(obj, dict)
             or obj.get("agent", kind) != kind
-            or (obj.get("kind") != "id" if kind == HARNESS_OPENCODE
+            or (obj.get("kind") != "id" if kind in _POST_SUBMIT_NATIVE_HARNESSES
                 else obj.get("kind", "id") not in ("id", "native"))
             or not worker_source_valid(kind, obj.get("source"))
-            or (kind == HARNESS_OPENCODE and not valid_native(kind, obj.get("value")))):
+            or (kind in _POST_SUBMIT_NATIVE_HARNESSES
+                and not valid_native(kind, obj.get("value")))):
         raise ValueError("invalid native origin")
     return {key: obj[key] for key in ("agent", "kind", "value", "source") if key in obj}
 
@@ -1211,7 +1226,7 @@ def _worker_binding(conn, project_id, attempt):
            FROM members m JOIN sessions s ON s.id=m.session_id
            JOIN runtime_meta r ON r.id=1 JOIN tasks t ON t.id=m.task_id
            WHERE m.attempt_id=? AND m.task_id=? AND t.project_id=?
-             AND m.role!='ceo' AND m.kind IN ('codex','opencode') AND s.backend=m.kind
+             AND m.role!='ceo' AND m.kind IN ('codex','opencode','agy') AND s.backend=m.kind
              AND s.attempt_id=m.attempt_id AND s.pane_id=m.pane_id""",
         (attempt.id, attempt.task_id, project_id)).fetchall()
     if len(rows) != 1:
@@ -1234,6 +1249,10 @@ def _worker_binding(conn, project_id, attempt):
             raise ValueError("worker route mismatch")
         if kind == HARNESS_OPENCODE and not all(
                 isinstance(target.get(k), str) and target[k] for k in ("provider", "model")):
+            raise ValueError("incomplete worker route")
+        if (kind == HARNESS_AGY and not all(
+                isinstance(target.get(k), str) and target[k]
+                for k in ("provider", "model"))):
             raise ValueError("incomplete worker route")
         if event_kind == "route.decided" and (
                 route["decision"]["selection"] != target
@@ -1313,16 +1332,20 @@ def _worker_binding(conn, project_id, attempt):
     args_value = json.loads(args)
     if not isinstance(args_value, list) or not all(isinstance(arg, str) for arg in args_value):
         raise ValueError("invalid worker arguments")
-    if kind == HARNESS_OPENCODE and "argv" in start_payload:
+    if kind in {HARNESS_OPENCODE, HARNESS_AGY} and "argv" in start_payload:
         argv = start_payload["argv"]
         if (not isinstance(argv, list) or argv[:7] != [
                 "agent", "start", name, "--kind", kind, "--pane", pane]
                 or (argv[argv.index("--")+1:] if "--" in argv else []) != args_value):
             raise ValueError("worker launch arguments changed")
+    if kind == HARNESS_AGY and selection is not None:
+        if args_value != ["--model", selection.get("model")]:
+            raise ValueError("worker launch arguments changed")
     if kind == HARNESS_CODEX and any(arg in ("resume", "fork") for arg in args_value):
         raise ValueError("shared worker ledger")
     transport = max(15, prompt["timeout_ms"] / 1000 + 5) if prompt.get("wait") else 15
-    expires = datetime.fromisoformat(requested) + timedelta(seconds=transport + 25)
+    readiness = 10 if kind == HARNESS_AGY else 0
+    expires = datetime.fromisoformat(requested) + timedelta(seconds=transport + 25 + readiness)
     payload = dict(schema_version=1, attempt_id=attempt.id, session_id=session, command_id=cid,
                    start_command_id=start, member=name, harness=kind, pane_id=pane, terminal_id=terminal)
     return _WorkerBinding(payload, expires, submitted, reconciled, raw, tuple(known), selection)
@@ -1366,7 +1389,7 @@ def _worker_evidence_at(conn, project_id, attempt, *, clock, binding=None):
                     return conflict
                 window = True
             else:
-                if native or (base["harness"] == HARNESS_OPENCODE and not window):
+                if native or (base["harness"] in _POST_SUBMIT_NATIVE_HARNESSES and not window):
                     return conflict
                 native = payload["native_session_id"]
                 source = payload["source"]
@@ -1376,7 +1399,7 @@ def _worker_evidence_at(conn, project_id, attempt, *, clock, binding=None):
                         or _native(member) != native or member.get("source") != source
                         or not _worker_value_matches(conn, binding, native)):
                     return conflict
-        if (binding.reconciled or base["harness"] == HARNESS_OPENCODE) and not window:
+        if (binding.reconciled or base["harness"] in _POST_SUBMIT_NATIVE_HARNESSES) and not window:
             return conflict
         if native:
             return "verified", native
@@ -1462,18 +1485,20 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
     if route_identity is None or evidence_state == "conflict":
         return ambiguous
     cloud, locality = route_identity
-    if kind not in _WORKER_POLICIES or (kind == HARNESS_OPENCODE and role == "ceo"):
+    if (kind not in _WORKER_POLICIES
+            or (kind in _POST_SUBMIT_NATIVE_HARNESSES and role == "ceo")):
         return _Identity(harness, reason="reader_unavailable", applicable=cloud)
     if not all((terminal, pane, session, owner, session_pane)):
         return missing
     if (task, owner, backend, session_pane) != (attempt.task_id, attempt.id, kind, pane):
         return ambiguous
     project_root = None
-    if kind == HARNESS_OPENCODE:
+    if kind in _POST_SUBMIT_NATIVE_HARNESSES:
         project_root = domain.get_project(conn, project_id).repo_path
         if not project_root or not attempt.started_at or not attempt.finished_at:
             return missing
-        if not Path(project_root).is_absolute() or attempt.worktree_path not in (None, project_root):
+        if (not Path(project_root).is_absolute()
+                or attempt.worktree_path not in (None, project_root)):
             return ambiguous
     confirmed = conn.execute(
         "SELECT c.kind,json_extract(c.payload_json,'$.member'),"
@@ -1497,10 +1522,10 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
             return ambiguous
         evidence = result.get("evidence") if isinstance(result, dict) else None
         if not isinstance(evidence, dict):
-            if kind == HARNESS_OPENCODE:
+            if kind in _POST_SUBMIT_NATIVE_HARNESSES:
                 return ambiguous
             continue
-        if kind == HARNESS_OPENCODE:
+        if kind in _POST_SUBMIT_NATIVE_HARNESSES:
             if (member, command_task) != (name, task):
                 return ambiguous
             if stage == "agent.prompt" and (delivery_attempt, delivery_session) != (owner, session):
@@ -1511,7 +1536,7 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
         candidate = evidence.get("agent_session")
         if candidate is None:
             continue
-        if kind == HARNESS_OPENCODE:
+        if kind in _POST_SUBMIT_NATIVE_HARNESSES:
             try:
                 native = _native(_worker_session_fields(candidate, kind))
             except ValueError:
@@ -1530,9 +1555,9 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
         if not valid_native(kind, evidence_native):
             return ambiguous
         ids.add(evidence_native)
-    # OpenCode has no historical confirmed-only route.  A post-submit Herdr
-    # observation is its sole native-session proof.
-    if kind == HARNESS_OPENCODE and evidence_state != "verified":
+    # Managed post-submit Harnesses have no historical confirmed-only route.
+    # A verified Herdr observation is their sole native-session proof.
+    if kind in _POST_SUBMIT_NATIVE_HARNESSES and evidence_state != "verified":
         return missing
     if not ids:
         return missing
@@ -1545,7 +1570,7 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
     if shared:
         return ambiguous
     selection = None
-    if kind == HARNESS_OPENCODE:
+    if kind in _POST_SUBMIT_NATIVE_HARNESSES:
         try:
             selection = _worker_binding(conn, project_id, attempt).selection
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError, NotFoundError):
@@ -1558,10 +1583,18 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
             native_args = json.loads(agent_args)
         except (TypeError, json.JSONDecodeError):
             return ambiguous
-        # Current launches record --auto; --standalone is accepted only as a
-        # legacy form in historical records (OpenCode 1.18.29 dropped it).
-        if (not isinstance(native_args, list) or not all(isinstance(x, str) for x in native_args)
-                or any(x not in ("--auto", "--standalone") for x in native_args)):
+        if kind == HARNESS_OPENCODE:
+            # Current launches record --auto; --standalone is accepted only
+            # as a legacy form in historical records.
+            if (not isinstance(native_args, list)
+                    or not all(isinstance(x, str) for x in native_args)
+                    or any(x not in ("--auto", "--standalone") for x in native_args)):
+                return ambiguous
+        elif selection is not None:
+            if native_args != ["--model", selection.get("model")]:
+                return ambiguous
+        elif (not isinstance(native_args, list)
+              or not all(isinstance(x, str) for x in native_args)):
             return ambiguous
     return _Identity(kind, native, role if role in ("ceo", "verifier") else "worker",
                      locality, session=session, terminal=terminal, pane=pane,
@@ -1629,7 +1662,7 @@ def _binding_conflict(conn, project, attempt, identity, ledger):
     for key, scope, task, owner, raw in rows:
         if owner != attempt.id:
             return True
-        if identity.harness == HARNESS_OPENCODE:
+        if identity.harness in _POST_SUBMIT_NATIVE_HARNESSES:
             digest = _digest({"attempt_id": attempt.id, "ledger_digest": ledger.ledger_digest})
             if key != "evt-session-binding-" + digest[:40] or task != attempt.task_id:
                 return True
@@ -1642,7 +1675,7 @@ def _binding_conflict(conn, project, attempt, identity, ledger):
                 or payload.get("native_session_id") != identity.native
                 or payload.get("harness") != identity.harness
                 or not isinstance(ref, dict) or ref.get("path") != ledger.path
-                or (identity.harness == HARNESS_OPENCODE
+                or (identity.harness in _POST_SUBMIT_NATIVE_HARNESSES
                     and ref.get("digest") != ledger.ledger_digest)):
             return True
     return False
@@ -2162,6 +2195,7 @@ __all__ = [
     "DEFAULT_MAX_ROLLOUT_BYTES",
     "DEFAULT_MAX_ROLLOUT_LINES",
     "HARNESS_CLAUDE",
+    "HARNESS_AGY",
     "HARNESS_CODEX",
     "HARNESS_OPENCODE",
     "REFUSED_CREDENTIAL_BASENAMES",

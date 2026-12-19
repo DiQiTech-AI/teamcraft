@@ -269,12 +269,13 @@ MIN_SPLIT_HEIGHT = 16
 PREFER_RIGHT_WIDTH = 120
 BOOTSTRAP_NATIVE_SESSION_WAIT_SECONDS = 15.0
 BOOTSTRAP_NATIVE_SESSION_POLL_SECONDS = 0.1
+AGY_PROMPT_READINESS_WAIT_SECONDS = 10.0
 # These Harnesses have a documented Herdr integration that reports a native
 # Session reference.  A missing reference therefore means "not reported yet"
 # or a failed/missed integration callback; it never authorizes a pane/PID
 # identity fallback.  Other kinds remain unverified and use the same
 # fail-closed requirement until their integration contract is established.
-NATIVE_SESSION_REPORTING_KINDS = frozenset({"codex", "opencode"})
+NATIVE_SESSION_REPORTING_KINDS = frozenset({"codex", "opencode", "agy"})
 SKILL_PATH = Path(__file__).resolve().parent.parent / "SKILL.md"
 CEO_SKILL_PATH = SKILL_PATH.parent.parent / "teamcraft-ceo" / "SKILL.md"
 
@@ -2047,17 +2048,34 @@ def prompt_member(
             # name. Re-resolve that name against its recorded pane immediately
             # before the external call; never let a recycled name redirect the
             # CEO bootstrap prompt.
-            pre_submit_agent = _verify_bootstrap_herdr_target(
-                prepared_member, ceo_bootstrap, require_native_session=False,
-            )
+            if prepared_member.get("kind") == "agy":
+                try:
+                    pre_submit_agent = _wait_for_agy_bootstrap_readiness(
+                        prepared_member, ceo_bootstrap,
+                    )
+                except TeamctlError as exc:
+                    note = f"CEO target is not prompt ready: {exc}; prompt not sent"
+                    store.stage_unknown(command.id, note=note)
+                    store.record_prompt_delivery(command.id, "unknown", note=note)
+                    raise TeamctlError(note) from exc
+            else:
+                pre_submit_agent = _verify_bootstrap_herdr_target(
+                    prepared_member, ceo_bootstrap,
+                    require_native_session=False,
+                )
             pre_submit_native = _native_session(pre_submit_agent)
         elif _managed_native_worker(prepared_member):
             window = _worker_window(store, prepared_member["attempt_id"], command.id)
             if window is None or window <= 0:
                 raise TeamctlError("worker observation window unavailable; prompt not sent")
             window_deadline = time.monotonic() + window
+            readiness_window = (
+                AGY_PROMPT_READINESS_WAIT_SECONDS
+                if prepared_member.get("kind") == "agy" else 5.0
+            )
             outcome, pre_submit_agent = _poll_worker(
-                store, prepared_member, time.monotonic() + min(5.0, window), before=True)
+                store, prepared_member,
+                time.monotonic() + min(readiness_window, window), before=True)
             if pre_submit_agent is None:
                 note = f"worker target {outcome}; prompt not sent"
                 store.stage_unknown(command.id, note=note)
@@ -2270,7 +2288,7 @@ class HarnessLaunchArgs:
 
 
 # Routed launch kinds with a documented Herdr mapping (laneB_spec.md §B2).
-_ROUTED_LAUNCH_KINDS = ("opencode", "codex", "claude")
+_ROUTED_LAUNCH_KINDS = ("opencode", "codex", "claude", "agy")
 # Mirrors teamcraft.router._SAFE_ID: the frozen selection's model must be a
 # router-legal identifier, and a leading '-' could never be a model name.
 _ROUTED_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
@@ -2354,7 +2372,7 @@ def build_routed_launch_args(
         )
     if kind == "codex":
         args = [*launch_agent_args(role, kind, user_args), "-m", selection.model]
-    else:  # claude
+    else:  # claude or agy
         args = [
             *launch_agent_args(role, kind, user_args),
             "--model", selection.model,
@@ -2694,12 +2712,29 @@ def providers_probe(args: argparse.Namespace) -> int:
     codex_rollout = getattr(args, "attest_codex_rollout", None)
     claude_rollout = getattr(args, "attest_claude_rollout", None)
     native = getattr(args, "attest_opencode_session", None)
+    agy_transcript = getattr(args, "attest_agy_transcript", None)
+    agy_selection = getattr(args, "attest_agy_selection", None)
+    agy_started_at = getattr(args, "attest_agy_started_at", None)
+    agy_finished_at = getattr(args, "attest_agy_finished_at", None)
     inputs = [("--attest-codex-rollout", codex_rollout),
               ("--attest-claude-rollout", claude_rollout),
-              ("--attest-opencode-session", native)]
+              ("--attest-opencode-session", native),
+              ("--attest-agy-transcript", agy_transcript)]
     options = [option for option, value in inputs if value is not None]
     if len(options) > 1:
         raise TeamctlError("only one attestation may be supplied")
+    agy_context = (agy_selection, agy_started_at, agy_finished_at)
+    if agy_transcript is None and any(value is not None for value in agy_context):
+        raise TeamctlError(
+            "Antigravity attestation context requires --attest-agy-transcript"
+        )
+    if agy_transcript is not None and any(
+        not isinstance(value, str) or not value.strip() for value in agy_context
+    ):
+        raise TeamctlError(
+            "--attest-agy-transcript requires --attest-agy-selection,"
+            " --attest-agy-started-at, and --attest-agy-finished-at"
+        )
     if options and (
         getattr(args, "harness", None) or hasattr(args, "omlx_url")
         or getattr(args, "inference", False) or getattr(args, "inference_model", None) is not None
@@ -2716,6 +2751,12 @@ def providers_probe(args: argparse.Namespace) -> int:
         raise TeamctlError(
             "providers-probe requires a current TeamCraft core with M5-01"
             " providers; refresh the bundled core"
+        )
+    if ((agy_transcript is not None or "agy" in (getattr(args, "harness", None) or ()))
+            and not hasattr(_providers, "AGY_COMPATIBLE_VERSIONS")):
+        raise TeamctlError(
+            "Antigravity probing requires a current TeamCraft core;"
+            " refresh the bundled core"
         )
     if inference and not hasattr(_providers, "probe_omlx_inference"):
         raise TeamctlError(
@@ -2742,6 +2783,13 @@ def providers_probe(args: argparse.Namespace) -> int:
                     snapshot = _providers.probe_attested_provider(
                         harness, "deepseek", ledger_path=None, sessions_root=None,
                         native_session_id=native, project_root=root)
+                elif agy_transcript is not None:
+                    harness, provider = "agy", "google"
+                    transcript = Path(agy_transcript)
+                    snapshot = _providers.probe_attested_provider(
+                        harness, provider, ledger_path=transcript,
+                        sessions_root=None, selection=agy_selection,
+                        started_at=agy_started_at, finished_at=agy_finished_at)
                 else:
                     if codex_rollout is not None:
                         from teamcraft.harness_usage import default_sessions_root as sessions_root
@@ -2755,7 +2803,8 @@ def providers_probe(args: argparse.Namespace) -> int:
             except (_CoreError, OSError, sqlite3.Error, ValueError, RuntimeError, OverflowError):
                 # A CLI attestation error must never expose a supplied path,
                 # session root, or persistence implementation detail.
-                source = "session" if native is not None else "rollout"
+                source = ("session" if native is not None else
+                          "transcript" if agy_transcript is not None else "rollout")
                 raise TeamctlError(f"cannot attest {harness} {source}") from None
             print(json.dumps({"project_id": project_id, "snapshots": [{
                 "kind": snapshot.entity_type, "name": snapshot.name,
@@ -3378,6 +3427,28 @@ def _native_session_capability(kind: Any) -> str:
     )
 
 
+def _wait_for_agy_bootstrap_readiness(
+    member: dict[str, Any], challenge: dict[str, Any],
+) -> dict[str, Any]:
+    """Observe Antigravity's exact CEO target becoming interactive."""
+    deadline = time.monotonic() + AGY_PROMPT_READINESS_WAIT_SECONDS
+    while True:
+        agent = _verify_bootstrap_herdr_target(
+            member, challenge, require_native_session=False,
+        )
+        if agent.get("interactive_ready") is True:
+            return agent
+        if time.monotonic() >= deadline:
+            raise TeamctlError(
+                "Antigravity did not report interactive_ready=true within the "
+                "bounded readiness window"
+            )
+        time.sleep(min(
+            BOOTSTRAP_NATIVE_SESSION_POLL_SECONDS,
+            max(0.0, deadline - time.monotonic()),
+        ))
+
+
 def _wait_for_bootstrap_native_session(
     member: dict[str, Any], challenge: dict[str, Any],
 ) -> dict[str, Any]:
@@ -3726,7 +3797,7 @@ def _worker_watch_binding(conn: Any, name: str, member: dict[str, Any],
         return None
     if member.get("role") == "ceo" or name in ceo_names or name == "ceo":
         return None
-    if not _managed_codex(member):
+    if not _managed_settled_worker(member):
         return None
     if member.get("phase") != "prompt_submitted":
         return None
@@ -3765,12 +3836,11 @@ def _worker_watch_binding(conn: Any, name: str, member: dict[str, Any],
     # changed identity skips the member instead of guessing.
     try:
         clean = _adapter.harness_usage._worker_session_fields(
-            member.get("agent_session"))
+            member.get("agent_session"), kind=member.get("kind"))
     except ValueError:
         return None
     native = clean.get("value")
-    if (not isinstance(native, str)
-            or not re.fullmatch(_adapter.harness_usage._UUID, native)
+    if (not _adapter.harness_usage.valid_native(member.get("kind"), native)
             or native in (session_id, terminal_id, pane_id)):
         return None
     if session.native_session_id is not None and session.native_session_id != native:
@@ -4417,14 +4487,29 @@ def _worker_core(role, kind):
     and OpenCode workers need the Core method which creates the native
     observation window and records the verified Herdr identity.
     """
-    if (kind in NATIVE_SESSION_REPORTING_KINDS and role != "ceo"
-            and (not callable(getattr(_adapter, "record_worker_native", None))
-                 or not callable(getattr(getattr(_adapter, "harness_usage", None), "valid_native", None)))):
-        raise TeamctlError("native worker observation requires updated TeamCraft Core; reinstall before launch")
+    if kind not in NATIVE_SESSION_REPORTING_KINDS or role == "ceo":
+        return
+    usage_core = getattr(_adapter, "harness_usage", None)
+    valid = getattr(usage_core, "valid_native", None)
+    if (not callable(getattr(_adapter, "record_worker_native", None))
+            or not callable(valid)):
+        raise TeamctlError(
+            "native worker observation requires updated TeamCraft Core; "
+            "reinstall before launch"
+        )
+    if kind == "agy" and (
+            not callable(getattr(usage_core, "worker_source_valid", None))
+            or not valid("agy", "safe.opaque_id-1")
+            or not usage_core.worker_source_valid(
+                "agy", "herdr:antigravity_cli")):
+        raise TeamctlError(
+            "native worker observation requires updated TeamCraft Core; "
+            "reinstall before launch"
+        )
 
 
-def _managed_codex(member):
-    return (member.get("kind") == "codex" and member.get("role") != "ceo"
+def _managed_settled_worker(member):
+    return (member.get("kind") in {"codex", "agy"} and member.get("role") != "ceo"
             and bool(member.get("attempt_id") and member.get("session_id")))
 
 
@@ -4524,6 +4609,15 @@ def _poll_worker(store, member, deadline, *, before=False):
             if current_session_identity() != session:
                 return "conflict", None
             if _worker_target(member, agent, pane):
+                # Antigravity's successful start may precede its TUI input
+                # handler.  Its verified Herdr contract exposes readiness on
+                # the exact named target, so a direct launch must observe the
+                # positive signal before prompt transport.  Other Harnesses
+                # retain their existing target-observation behavior.
+                if (before and member.get("kind") == "agy"
+                        and agent.get("interactive_ready") is not True):
+                    time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+                    continue
                 native = _worker_session(store, member, agent)
                 other = _worker_session(store, member, pane)
                 if native and other and native["value"] != other["value"]:
@@ -4531,6 +4625,9 @@ def _poll_worker(store, member, deadline, *, before=False):
                 if native or (before and not _native_session(member)):
                     clean = {k: agent[k] for k in ("pane_id", "terminal_id", "name", "agent")}
                     clean.update(agent_session=native, agent_status=live_state(agent))
+                    if (member.get("kind") == "agy"
+                            and isinstance(agent.get("interactive_ready"), bool)):
+                        clean["interactive_ready"] = agent["interactive_ready"]
                     return ("verified" if native else "missing"), clean
         except ValueError:
             return "conflict", None
@@ -4580,6 +4677,11 @@ def _reconcile_worker_native(
             attempt_id=attempt_id, command_id=command_id, agent=agent,
             outcome=outcome, lease=lease,
         )
+        if result == "verified" and agent is not None:
+            update_member(
+                store, current_session_identity(), member["name"], lease=lease,
+                live_state=live_state(agent), error=None,
+            )
     except (TeamctlError, _CoreError, sqlite3.Error, OSError, ValueError, TypeError):
         raise TeamctlError("worker prompt submitted; inspection failed, inspect without resending") from None
     if result in ("missing", "conflict"):
@@ -7072,7 +7174,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     providers_probe_parser.add_argument(
         "--harness", action="append", default=[],
-        choices=("opencode", "codex", "claude"),
+        choices=("opencode", "codex", "claude", "agy"),
         help="harness to probe (repeatable; default opencode)",
     )
     attest_group = providers_probe_parser.add_mutually_exclusive_group()
@@ -7087,6 +7189,22 @@ def build_parser() -> argparse.ArgumentParser:
     attest_group.add_argument(
         "--attest-opencode-session", metavar="ID", action=_SingleAttestationAction,
         help="only attest an existing OpenCode DeepSeek session for this project",
+    )
+    attest_group.add_argument(
+        "--attest-agy-transcript", metavar="PATH", action=_SingleAttestationAction,
+        help="only attest an existing Antigravity transcript under its brain directory",
+    )
+    providers_probe_parser.add_argument(
+        "--attest-agy-selection", metavar="MODEL",
+        help="exact routed model for --attest-agy-transcript",
+    )
+    providers_probe_parser.add_argument(
+        "--attest-agy-started-at", metavar="TIMESTAMP",
+        help="inclusive Attempt start for --attest-agy-transcript",
+    )
+    providers_probe_parser.add_argument(
+        "--attest-agy-finished-at", metavar="TIMESTAMP",
+        help="inclusive Attempt finish for --attest-agy-transcript",
     )
     providers_probe_parser.add_argument(
         "--omlx-url", default=argparse.SUPPRESS,

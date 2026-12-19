@@ -716,10 +716,10 @@ class SessionBindingTests(BindingFixture):
         # All three registered harnesses bind; payload.harness is the
         # caller's argument (schema_version and the key stay unchanged).
         self.assertEqual(harness_usage.SUPPORTED_HARNESSES,
-                         frozenset({"codex", "opencode", "claude"}))
+                         frozenset({"codex", "opencode", "claude", "agy"}))
         digests = {name: hashlib.sha256(name.encode("utf-8")).hexdigest()
-                   for name in ("codex", "opencode", "claude")}
-        for harness in ("codex", "opencode", "claude"):
+                   for name in ("codex", "opencode", "claude", "agy")}
+        for harness in ("codex", "opencode", "claude", "agy"):
             with self.subTest(harness=harness):
                 event = self._bind(harness=harness,
                                    ledger_digest=digests[harness])
@@ -727,7 +727,7 @@ class SessionBindingTests(BindingFixture):
                 self.assertEqual(payload["harness"], harness)
                 self.assertEqual(payload["schema_version"], 1)
                 self.assertEqual(payload["attempt_id"], self.attempt.id)
-        self.assertEqual(len(self._binding_rows()), 3,
+        self.assertEqual(len(self._binding_rows()), 4,
                          "distinct digests are distinct bindings")
 
     def test_unknown_harness_is_rejected_before_anything_is_written(
@@ -1050,11 +1050,12 @@ class ModuleHygieneTests(unittest.TestCase):
         self.assertEqual(harness_usage.SESSION_BINDING_EVENT,
                          "usage.session_binding")
         self.assertEqual(harness_usage.HARNESS_CODEX, "codex")
+        self.assertEqual(harness_usage.HARNESS_AGY, "agy")
         # Lane B P2: the registered harness set and the reader seam.
         self.assertEqual(harness_usage.HARNESS_OPENCODE, "opencode")
         self.assertEqual(harness_usage.HARNESS_CLAUDE, "claude")
         self.assertEqual(harness_usage.SUPPORTED_HARNESSES,
-                         frozenset({"codex", "opencode", "claude"}))
+                         frozenset({"codex", "opencode", "claude", "agy"}))
         self.assertIn("read_session_ledger", harness_usage.__all__)
         self.assertIn("auth.json", harness_usage.REFUSED_CREDENTIAL_BASENAMES)
 

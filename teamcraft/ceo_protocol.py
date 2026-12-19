@@ -17,13 +17,14 @@ VERSION_RE = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)$")
 HEADER_RE = re.compile(rb"\A---\r?\nprotocol_version: ([0-9]+\.[0-9]+\.[0-9]+)\r?\n---\r?\n")
 
 #: The only harnesses whose installed CEO Skill may pin the protocol.
-#: Codex/OpenCode load the canonical ``.agents`` tree; Claude Code loads the
+#: Codex/OpenCode/Antigravity load the canonical ``.agents`` tree; Claude loads the
 #: installer-managed byte-identical copy under ``.claude``.  Mapping a harness
 #: to a root never changes the artifact contract: both trees are verified by
 #: the same frontmatter/manifest/SHA-256 rules below.
 SKILL_ROOTS: dict[str, tuple[str, ...]] = {
     "codex": (".agents", "skills", "teamcraft-ceo"),
     "opencode": (".agents", "skills", "teamcraft-ceo"),
+    "agy": (".agents", "skills", "teamcraft-ceo"),
     "claude": (".claude", "skills", "teamcraft-ceo"),
 }
 

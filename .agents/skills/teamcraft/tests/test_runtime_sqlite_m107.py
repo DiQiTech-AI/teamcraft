@@ -138,6 +138,262 @@ class SqliteRuntimeTests(unittest.TestCase):
         rows = self.db("SELECT scope, state FROM leader_lease")
         self.assertEqual(rows, [(teamctl._leader.project_scope(project_id), "released")])
 
+    def test_agy_launch_waits_for_interactive_readiness_and_reconciles_native(self):
+        class DelayedReadyAgy(HerdrDouble):
+            def __init__(self):
+                super().__init__(kind="agy", status="working")
+                self.get_count = 0
+                self.prompted = False
+                self.observations = []
+
+            def __call__(self, arguments, **kwargs):
+                args = [str(item) for item in arguments]
+                if args[:2] == ["agent", "prompt"]:
+                    self.prompted = True
+                result = super().__call__(arguments, **kwargs)
+                if args[:2] == ["agent", "get"]:
+                    self.get_count += 1
+                    agent = result["result"]["agent"]
+                    agent["interactive_ready"] = self.get_count >= 3
+                    agent["agent_status"] = "done" if self.prompted else "working"
+                    self.observations.append({
+                        "ready": agent["interactive_ready"],
+                        "prompted": self.prompted,
+                        "status": agent["agent_status"],
+                    })
+                return result
+
+        double = DelayedReadyAgy()
+        argv = [
+            "launch", "--role", "developer", "--kind", "agy",
+            "--name", "dev", "--task", "Implement the assigned scope.",
+            "--ownership", "src/api/**", "--cwd", str(self.root_resolved),
+        ]
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, out, err = self.run_main(argv)
+
+        self.assertEqual(code, 0, err)
+        prompt_index = next(
+            index for index, call in enumerate(double.calls)
+            if call[:2] == ["agent", "prompt"]
+        )
+        get_before_prompt = sum(
+            call[:2] == ["agent", "get"] for call in double.calls[:prompt_index]
+        )
+        self.assertGreaterEqual(get_before_prompt, 3)
+        self.assertTrue(any(
+            item["ready"] and not item["prompted"]
+            for item in double.observations
+        ))
+        payload = json.loads(out)
+        self.assertEqual(payload["phase"], "prompt_submitted")
+        self.assertEqual(payload["agent_state"], "done")
+        member = self.store.read_unlocked()["members"]["dev"]
+        self.assertEqual(member["live_state"], "done")
+        self.assertEqual(member["agent_session"], double.agent_session())
+        event_kinds = self.db(
+            "SELECT kind FROM events WHERE attempt_id=? ORDER BY seq",
+            (member["attempt_id"],),
+        )
+        self.assertIn(("member.native_verified",), event_kinds)
+
+    def test_agy_readiness_timeout_never_sends_prompt(self):
+        class NeverReadyAgy(HerdrDouble):
+            def __init__(self):
+                super().__init__(kind="agy", status="working")
+
+            def __call__(self, arguments, **kwargs):
+                result = super().__call__(arguments, **kwargs)
+                args = [str(item) for item in arguments]
+                if args[:2] == ["agent", "get"]:
+                    result["result"]["agent"]["interactive_ready"] = False
+                return result
+
+        double = NeverReadyAgy()
+        argv = [
+            "launch", "--role", "developer", "--kind", "agy",
+            "--name", "dev", "--task", "Implement the assigned scope.",
+            "--ownership", "src/api/**", "--cwd", str(self.root_resolved),
+        ]
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl, "AGY_PROMPT_READINESS_WAIT_SECONDS", 0):
+            code, _out, err = self.run_main(argv)
+
+        self.assertEqual(code, 1)
+        self.assertIn("prompt not sent", err)
+        self.assertFalse(any(
+            call[:2] == ["agent", "prompt"] for call in double.calls
+        ))
+        self.assertEqual(self.stage_states("agent.prompt"), ["unknown"])
+
+    def test_agy_opaque_session_working_to_done_watch_and_unavailable_usage(self):
+        class OpaqueAgy(HerdrDouble):
+            def __init__(self):
+                super().__init__(kind="agy", status="working")
+
+            def agent_session(self):
+                return {
+                    "agent": "agy", "kind": "id",
+                    "value": "conv_opaque.phase3-01",
+                    "source": "herdr:antigravity_cli",
+                }
+
+            def __call__(self, arguments, **kwargs):
+                result = super().__call__(arguments, **kwargs)
+                args = [str(item) for item in arguments]
+                if args[:2] == ["agent", "get"]:
+                    result["result"]["agent"]["interactive_ready"] = True
+                return result
+
+        double = OpaqueAgy()
+        argv = [
+            "launch", "--role", "developer", "--kind", "agy",
+            "--name", "dev", "--task", "Implement the assigned scope.",
+            "--ownership", "src/api/**", "--cwd", str(self.root_resolved),
+        ]
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, _out, err = self.run_main(argv)
+        self.assertEqual(code, 0, err)
+        member = self.store.read_unlocked()["members"]["dev"]
+        self.assertEqual(member["agent_session"]["value"], "conv_opaque.phase3-01")
+        self.assertEqual(member["agent_session"]["source"], "herdr:antigravity_cli")
+
+        # Observe working -> done through opt-in worker watch.
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double):
+            code1, _out1, err1 = self.run_main([
+                "status", "--record-worker-activity", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code1, 0, err1)
+        double.status = "done"
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double):
+            code2, _out2, err2 = self.run_main([
+                "status", "--record-worker-activity", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code2, 0, err2)
+        kinds = [row[0] for row in self.db(
+            "SELECT kind FROM events WHERE attempt_id=? ORDER BY seq",
+            (member["attempt_id"],),
+        )]
+        self.assertIn("member.native_verified", kinds)
+        self.assertIn("wake.worker_active", kinds)
+        self.assertIn("watch.worker_settled", kinds)
+        self.assertLess(
+            kinds.index("wake.worker_active"),
+            kinds.index("watch.worker_settled"),
+        )
+
+        # Complete attempt and verify strict usage collection stays unavailable
+        # (never fabricates tokens while agy_usage._PRODUCTION_VERIFIED is False).
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double):
+            code3, _out3, err3 = self.run_main([
+                "complete", "dev", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code3, 0, err3)
+        conn = self.store._connect()
+        try:
+            project_id = self.store.ensure_project()
+            final = teamctl._adapter.harness_usage.collect_terminal_usage(
+                conn, project_id, member["attempt_id"],
+                sessions_root=self.root_resolved,
+            )
+            payload = json.loads(final.payload_json)
+            usage_rows = conn.execute(
+                "SELECT COUNT(*) FROM events WHERE kind='usage.recorded' AND attempt_id=?",
+                (member["attempt_id"],),
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(payload["status"], "unavailable")
+        self.assertEqual(payload["reason_code"], "reader_unavailable")
+        self.assertIsNone(payload["usage_id"])
+        self.assertIsNone(payload["ledger_digest"])
+        self.assertEqual(usage_rows, 0)
+
+    def test_agy_wrong_native_source_is_refused_as_conflict(self):
+        class SpoofedSourceAgy(HerdrDouble):
+            def __init__(self):
+                super().__init__(kind="agy", status="working")
+                self.agent_gets = 0
+
+            def __call__(self, arguments, **kwargs):
+                result = super().__call__(arguments, **kwargs)
+                args = [str(item) for item in arguments]
+                if args[:2] == ["pane", "current"] and "--pane" in args:
+                    result["result"]["pane"]["agent_session"] = None
+                if args[:2] == ["agent", "get"]:
+                    self.agent_gets += 1
+                    result["result"]["agent"]["interactive_ready"] = True
+                    if self.agent_gets == 1:
+                        result["result"]["agent"]["agent_session"] = None
+                    else:
+                        result["result"]["agent"]["agent_session"] = {
+                            "agent": "agy", "kind": "id",
+                            "value": "conv_opaque.phase3-02",
+                            "source": "herdr:codex",
+                        }
+                return result
+
+        double = SpoofedSourceAgy()
+        argv = [
+            "launch", "--role", "developer", "--kind", "agy",
+            "--name", "dev", "--task", "Implement the assigned scope.",
+            "--ownership", "src/api/**", "--cwd", str(self.root_resolved),
+        ]
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, _out, err = self.run_main(argv)
+        self.assertEqual(code, 1)
+        self.assertIn("worker target conflict; prompt not sent", err)
+        self.assertFalse(any(
+            call[:2] == ["agent", "prompt"] for call in double.calls
+        ))
+        self.assertEqual(self.db(
+            "SELECT COUNT(*) FROM events WHERE kind='member.native_verified'",
+        )[0][0], 0)
+
+    def test_agy_near_boundary_readiness_wait_preserves_observation_window(self):
+        class SlowReadyAgy(HerdrDouble):
+            def __init__(self):
+                super().__init__(kind="agy", status="working")
+                self.polls = 0
+
+            def __call__(self, arguments, **kwargs):
+                result = super().__call__(arguments, **kwargs)
+                args = [str(item) for item in arguments]
+                if args[:2] == ["agent", "get"]:
+                    self.polls += 1
+                    result["result"]["agent"]["interactive_ready"] = self.polls >= 2
+                return result
+
+        double = SlowReadyAgy()
+        # Simulate 9.5 seconds elapsing during readiness polling before ready=True.
+        orig_window = teamctl._worker_window
+        window_calls = 0
+
+        def simulated_window(store, attempt_id, command_id):
+            nonlocal window_calls
+            window_calls += 1
+            remaining = orig_window(store, attempt_id, command_id)
+            if remaining is None:
+                return None
+            return remaining - (9.5 if window_calls >= 2 else 0.0)
+
+        argv = [
+            "launch", "--role", "developer", "--kind", "agy",
+            "--name", "dev", "--task", "Implement the assigned scope.",
+            "--ownership", "src/api/**", "--cwd", str(self.root_resolved),
+        ]
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl, "_worker_window", side_effect=simulated_window), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, _out, err = self.run_main(argv)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(any(
+            call[:2] == ["agent", "prompt"] for call in double.calls
+        ))
+
     def test_effect_confirmation_rolls_back_with_member_state_write(self):
         double = HerdrDouble()
         sync_state = teamctl._adapter.sync_state

@@ -134,7 +134,7 @@ class DefaultCatalogTests(unittest.TestCase):
         for name in ("Qwen4-35B-A3B", "qwen4/Qwen4-35B-A3B",
                      "qwen/qwen4-35b-a3b"):
             self.assertNotIn(name, cloud)
-        for harness in ("codex", "claude"):
+        for harness in ("codex", "claude", "agy"):
             self.assertIn(harness, model_prices.CLOUD_HARNESSES)
         for model in ("gpt-6.3-astra", "gemini-3.8-flash", "grok-4.7"):
             self.assertTrue(model_prices.is_cloud_model(model))
@@ -142,6 +142,9 @@ class DefaultCatalogTests(unittest.TestCase):
             "unknown-cloud-model", harness="codex"))
         self.assertTrue(model_prices.is_cloud_model(
             "unknown-cloud-model", harness="claude"))
+        self.assertTrue(model_prices.is_cloud_model(
+            "gemini-4-neon-high", harness="agy"))
+        self.assertNotIn("gemini-4-neon", model_prices.default_price_snapshots())
         self.assertFalse(model_prices.is_cloud_model(
             "Qwen4-35B-A3B", harness="opencode"))
         self.assertFalse(model_prices.is_cloud_model("unknown-model"))

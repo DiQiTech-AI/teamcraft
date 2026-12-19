@@ -120,7 +120,7 @@ _OVERRIDE_TOP_KEYS = frozenset(
 
 #: Harnesses that are cloud by definition: every token from these harnesses
 #: is a cloud token regardless of the provider spelling.
-CLOUD_HARNESSES = frozenset({"codex", "claude"})
+CLOUD_HARNESSES = frozenset({"codex", "claude", "agy"})
 
 #: Local model canonical names deliberately NOT in the default cloud list
 #: (their aliases are excluded too).  They stay local only through an

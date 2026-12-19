@@ -28,20 +28,21 @@ CEO_STATES = frozenset({
 MAX_AGENT_CLAIM_BYTES = 16 * 1024
 DEFAULT_NONCE_TTL_SECONDS = 300
 #: Harnesses whose CEO protocol/Skill discovery contract is understood.
-#: Codex/OpenCode read the canonical ``.agents/skills/teamcraft-ceo`` tree and
+#: Codex/OpenCode/Antigravity read the canonical ``.agents/skills/teamcraft-ceo`` tree and
 #: Claude reads the installer-managed byte-identical
 #: ``.claude/skills/teamcraft-ceo`` copy, all under the same immutable
 #: version/hash pin.  Admission here means only that the protocol and identity
 #: contract can be resolved; Claude's real adapter leg is still pending (PG-1)
 #: and an initialization record never implies that a live Claude run occurred.
-SUPPORTED_CEO_HARNESSES = frozenset({"codex", "opencode", "claude"})
-#: Installed runtime Skill directory per allowlisted Harness.  Codex/OpenCode
+SUPPORTED_CEO_HARNESSES = frozenset({"codex", "opencode", "claude", "agy"})
+#: Installed runtime Skill directory per allowlisted Harness. Codex/OpenCode/Antigravity
 #: read the canonical ``.agents`` tree and Claude reads the installer-managed
 #: byte-identical ``.claude`` copy.  Both resolve the same canonical
 #: ``SKILL.md`` bytes, so ``runtime_skill_hash`` validation is unchanged.
 _RUNTIME_SKILL_DIRS: dict[str, tuple[str, ...]] = {
     "codex": (".agents", "skills", "teamcraft"),
     "opencode": (".agents", "skills", "teamcraft"),
+    "agy": (".agents", "skills", "teamcraft"),
     "claude": (".claude", "skills", "teamcraft"),
 }
 
