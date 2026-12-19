@@ -2179,5 +2179,104 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
                 prompt.assert_not_called()
 
 
+class LaunchDeliveryPolicyTests(WorkerLaunchMixin, unittest.TestCase):
+    """launch --delivery sets Task delivery policy before Attempt/Brief creation."""
+
+    def _parse(self, *extra: str) -> argparse.Namespace:
+        return TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "developer", "--kind", "codex",
+            "--name", "dev1", "--task", "deliver", "--ownership", "src/**",
+            *extra,
+        ])
+
+    def test_launch_delivery_parser_defaults_choices_and_refusal(self) -> None:
+        self.assertIsNone(self._parse().delivery)
+        for mode in TEAMCTL._delivery_choices():
+            with self.subTest(mode=mode):
+                self.assertEqual(self._parse("--delivery", mode).delivery, mode)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                self._parse("--delivery", "invalid_mode")
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_launch_with_delivery_local_only_binds_brief_and_accepts_worker_report(self) -> None:
+        from teamcraft import briefs, worker_reports
+
+        member = self._launch(kind="codex", extra=("--delivery", "local_only"))
+        task = domain.get_task(self.conn, member["task_id"])
+        brief = briefs.get_attempt_brief(self.conn, member["attempt_id"])
+        self.assertEqual(
+            json.loads(task.execution_policy_json or "{}"),
+            {"delivery": "local_only"},
+        )
+        self.assertEqual(task.version, 3)
+        self.assertEqual(brief.task_version, task.version)
+        self.assertEqual(json.loads(brief.content)["task"]["version"], task.version)
+        progress = worker_reports.record_worker_report(self.conn, {
+            "schema_version": 1,
+            "task_id": task.id,
+            "attempt_id": member["attempt_id"],
+            "task_version": brief.task_version,
+            "brief_digest": brief.brief_digest,
+            "report_kind": "final",
+            "outcome": "completed",
+            "milestone_id": "final",
+            "summary": "Completed under launch --delivery local_only.",
+            "artifact_digest": None,
+            "usage": {"total_tokens": None},
+        })
+        self.assertEqual(progress.task_version, task.version)
+        self.assertEqual(progress.brief_digest, brief.brief_digest)
+
+    def test_launch_without_delivery_preserves_existing_policy_and_version(self) -> None:
+        from teamcraft import briefs
+
+        member = self._launch(kind="codex")
+        task = domain.get_task(self.conn, member["task_id"])
+        brief = briefs.get_attempt_brief(self.conn, member["attempt_id"])
+        self.assertEqual(json.loads(task.execution_policy_json or "{}"), {})
+        self.assertEqual(task.version, 2)
+        self.assertEqual(brief.task_version, 2)
+
+    def test_scheduled_launch_refuses_delivery_override(self) -> None:
+        args = TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "developer", "--name", "dev1",
+            "--scheduled-task-id", "task-1", "--route",
+            "--delivery", "local_only",
+        ])
+        with self.assertRaisesRegex(
+            TEAMCTL.TeamctlError, "scheduled cloud launch refuses Task or route overrides"
+        ):
+            TEAMCTL._launch_operation(args)
+
+    def test_launch_delivery_refuses_stale_core_before_reserve_or_herdr(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        args = TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "developer", "--kind", "codex",
+            "--name", "dev1", "--task", "deliver", "--ownership", "src/**",
+            "--delivery", "local_only", "--cwd", str(root),
+        ])
+        stale_domain = types.SimpleNamespace()
+        with (
+            mock.patch.object(TEAMCTL, "_domain", stale_domain),
+            mock.patch.object(TEAMCTL, "require_herdr") as req_herdr,
+            mock.patch.object(TEAMCTL, "reserve_member") as reserve,
+            mock.patch.object(TEAMCTL, "split_for_member") as split,
+            mock.patch.object(TEAMCTL, "start_member") as start,
+            mock.patch.object(TEAMCTL, "prompt_member") as prompt,
+        ):
+            with self.assertRaisesRegex(
+                TEAMCTL.TeamctlError, "missing set_execution_policy"
+            ):
+                TEAMCTL._launch_operation(args)
+        req_herdr.assert_not_called()
+        reserve.assert_not_called()
+        split.assert_not_called()
+        start.assert_not_called()
+        prompt.assert_not_called()
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

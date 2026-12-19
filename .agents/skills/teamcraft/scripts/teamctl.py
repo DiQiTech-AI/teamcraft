@@ -2917,9 +2917,91 @@ def providers_probe(args: argparse.Namespace) -> int:
     return 0
 
 
+def _validate_launch_delivery(delivery: str | None) -> str | None:
+    """Validate optional ``launch --delivery`` before any state or Herdr effect."""
+    if delivery is None:
+        return None
+    if not callable(getattr(_domain, "set_execution_policy", None)):
+        raise TeamctlError(
+            "the resolved TeamCraft core does not support launch --delivery"
+            " (missing set_execution_policy); refresh the offline bundle with"
+            " `bash scripts/install.sh` or install the canonical core with"
+            " `pip install -e .`"
+        )
+    allowed = _delivery_choices()
+    if not isinstance(delivery, str) or delivery not in allowed:
+        raise TeamctlError("delivery must be one of " + ", ".join(allowed))
+    return delivery
+
+
+def _apply_launch_delivery_policy(
+    store: StateStore,
+    member_name: str,
+    delivery: str,
+    *,
+    lease: _leader.Lease,
+) -> Any:
+    """Apply an explicit launch ``--delivery`` policy before Attempt/Brief creation.
+
+    Runs inside one SQLite write transaction fenced by the active launch
+    project Leader lease. Any lease loss, missing Task, existing Attempt, or
+    Core validation error rolls back and fails closed before any Herdr effect.
+    """
+    project_id = store.ensure_project()
+    expected_scope = _leader.project_scope(project_id)
+    if lease.scope != expected_scope:
+        raise TeamctlError(
+            f"setting delivery policy for member {member_name!r} requires"
+            f" project lease scope {expected_scope!r}; refusing lease scope"
+            f" {lease.scope!r}"
+        )
+    conn = store._connect()
+    try:
+        with _storage.transaction(conn):
+            _leader.require_project_lease(conn, lease, project_id)
+            row = conn.execute(
+                "SELECT task_id, attempt_id FROM members WHERE name = ?",
+                (member_name,),
+            ).fetchone()
+            if row is None or not row[0]:
+                raise TeamctlError(
+                    f"member {member_name!r} has no reserved Task for delivery policy"
+                )
+            if row[1] is not None:
+                raise TeamctlError(
+                    f"member {member_name!r} already has an Attempt; delivery"
+                    " policy must be set before Attempt/Brief creation"
+                )
+            task_id = str(row[0])
+            task = _domain.get_task(conn, task_id)
+            if task.project_id != project_id:
+                raise TeamctlError(
+                    f"member {member_name!r} Task belongs to another project"
+                )
+            return _domain.set_execution_policy(
+                conn,
+                task_id,
+                expected_version=task.version,
+                policy={"delivery": delivery},
+                actor="ceo",
+                reason=f"launch --delivery {delivery}",
+            )
+    except _leader.StaleLeaderError as exc:
+        raise TeamctlError(
+            "the runtime leader lease was lost before the launch delivery"
+            " policy could be committed; a current leader must retry —"
+            " no Herdr effect was executed"
+        ) from exc
+    except (_CoreError, _adapter.RuntimeAdapterError, sqlite3.Error) as exc:
+        raise TeamctlError(str(exc)) from exc
+    finally:
+        conn.close()
+
+
 def _launch_operation(args: argparse.Namespace) -> int:
     if getattr(args, "scheduled_task_id", None):
         return _scheduled_launch_operation(args)
+    launch_delivery = _validate_launch_delivery(getattr(args, "delivery", None))
     # Routing is opt-in.  A modifier without the switch is refused rather than
     # silently ignored; the no-route* path below is the historical path.
     routed = _route_requested(args)
@@ -2992,6 +3074,10 @@ def _launch_operation(args: argparse.Namespace) -> int:
             "updated_at": now_epoch(), "error": None,
         }
         reserve_member(store, session, member, lease=lease)
+        if launch_delivery is not None:
+            _apply_launch_delivery_policy(
+                store, member["name"], launch_delivery, lease=lease,
+            )
         member = split_for_member(member, store, session, lease=lease)
         member = start_member(member, store, session, lease=lease)
         if route_outcome is not None:
@@ -3043,7 +3129,8 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
         raise TeamctlError("invalid scheduled launch timeout or --concurrency-limit")
     if (args.ownership or args.read_only or args.task is not None or args.task_file is not None
             or args.brief_template or args.brief_value or args.route_actor is not None
-            or args.route_override_reason is not None or args.opencode_model is not None):
+            or args.route_override_reason is not None or args.opencode_model is not None
+            or getattr(args, "delivery", None) is not None):
         raise TeamctlError("scheduled cloud launch refuses Task or route overrides")
     responsibility = role_responsibility(args.role, args.responsibility)
     root = resolve_project_root(args.cwd)
@@ -7186,6 +7273,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--brief-value", dest="brief_value", action="append", default=[],
         metavar="KEY=VALUE",
         help="placeholder value for --brief-template (repeatable)",
+    )
+    launch_parser.add_argument(
+        "--delivery",
+        choices=_delivery_choices(),
+        default=None,
+        help="set initial Task execution delivery policy before Attempt/Brief creation",
     )
     launch_parser.add_argument(
         "--label",

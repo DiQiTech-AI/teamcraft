@@ -1203,6 +1203,218 @@ class SqliteRuntimeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("terminal worker has no submitted prompt to inspect", err)
 
+    # ---------------------------------------- launch --delivery policy (E6)
+
+    def test_launch_delivery_local_only_sets_policy_before_attempt_and_brief(self):
+        from teamcraft import briefs, domain, runtime_adapter, storage, worker_reports
+
+        double = HerdrDouble()
+        argv = [
+            "launch", "--role", "developer", "--kind", "codex",
+            "--name", "dev", "--task", "Implement local delivery scope.",
+            "--ownership", "src/api/**", "--delivery", "local_only",
+            "--cwd", str(self.root_resolved),
+        ]
+        with mock.patch.object(teamctl, "preflight_kind"), \
+                mock.patch.object(teamctl, "run_herdr", side_effect=double):
+            code, out, err = self.run_main(argv)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.stage_states("pane.split"), ["confirmed"])
+        self.assertEqual(self.stage_states("agent.start"), ["confirmed"])
+        self.assertEqual(self.stage_states("agent.prompt"), ["confirmed"])
+
+        view = self.store.read_unlocked()
+        member = view["members"]["dev"]
+        task_id = member["task_id"]
+        attempt_id = member["attempt_id"]
+        self.assertIsNotNone(task_id)
+        self.assertIsNotNone(attempt_id)
+
+        conn = storage.connect(self.store.db_path)
+        try:
+            task = domain.get_task(conn, task_id)
+            brief = briefs.get_attempt_brief(conn, attempt_id)
+            self.assertEqual(
+                json.loads(task.execution_policy_json or "{}"),
+                {"delivery": "local_only"},
+            )
+            # 0 created -> 1 ready -> 2 policy_updated -> 3 attempt/running
+            self.assertEqual(task.version, 3)
+            self.assertEqual(brief.task_version, task.version)
+            brief_content = json.loads(brief.content)
+            self.assertEqual(brief_content["task"]["version"], task.version)
+            # Re-reading the brief must not fail as stale.
+            refetched = runtime_adapter.prepare_attempt_brief(conn, "dev")
+            self.assertEqual(refetched.brief_digest, brief.brief_digest)
+            self.assertEqual(refetched.task_version, task.version)
+
+            # Policy update event was recorded with actor="ceo" before Attempt/Brief.
+            events = conn.execute(
+                "SELECT seq, kind, payload_json, attempt_id FROM events"
+                " WHERE task_id = ? ORDER BY seq",
+                (task_id,),
+            ).fetchall()
+            event_kinds = [str(row[1]) for row in events]
+            self.assertIn("task.policy_updated", event_kinds)
+            policy_row = next(
+                row for row in events if str(row[1]) == "task.policy_updated"
+            )
+            policy_payload = json.loads(str(policy_row[2]))
+            self.assertEqual(policy_payload["actor"], "ceo")
+            self.assertEqual(policy_payload["policy"], {"delivery": "local_only"})
+            self.assertEqual(policy_payload["version"], 2)
+            self.assertIsNone(policy_row[3])
+            attempt_events = [
+                row for row in events if row[3] == attempt_id
+            ]
+            self.assertTrue(attempt_events)
+            self.assertLess(int(policy_row[0]), int(attempt_events[0][0]))
+
+            # Prompt sent to Herdr carries the bound task_version and brief_digest.
+            prompt_call = next(
+                call for call in double.calls if call[:2] == ["agent", "prompt"]
+            )
+            self.assertIn(f"- Task version: {task.version}", prompt_call[3])
+            self.assertIn(f"- Brief digest: {brief.brief_digest}", prompt_call[3])
+
+            # Real WorkerReport bound to the brief is accepted without stale error.
+            progress = worker_reports.record_worker_report(conn, {
+                "schema_version": 1,
+                "task_id": task_id,
+                "attempt_id": attempt_id,
+                "task_version": brief.task_version,
+                "brief_digest": brief.brief_digest,
+                "report_kind": "final",
+                "outcome": "completed",
+                "milestone_id": "final",
+                "summary": "Implemented scope under local_only delivery policy.",
+                "artifact_digest": None,
+                "usage": {"total_tokens": None},
+            })
+            self.assertEqual(progress.task_version, task.version)
+            self.assertEqual(progress.brief_digest, brief.brief_digest)
+        finally:
+            conn.close()
+
+    def test_launch_without_delivery_preserves_default_policy_and_version(self):
+        from teamcraft import briefs, domain, storage
+
+        double = HerdrDouble()
+        code, _out, err = self.launch(double)
+        self.assertEqual(code, 0, err)
+        view = self.store.read_unlocked()
+        member = view["members"]["dev"]
+        conn = storage.connect(self.store.db_path)
+        try:
+            task = domain.get_task(conn, member["task_id"])
+            brief = briefs.get_attempt_brief(conn, member["attempt_id"])
+            self.assertEqual(json.loads(task.execution_policy_json or "{}"), {})
+            self.assertEqual(task.version, 2)
+            self.assertEqual(brief.task_version, 2)
+            policy_events = conn.execute(
+                "SELECT COUNT(*) FROM events WHERE task_id = ? AND kind = 'task.policy_updated'",
+                (task.id,),
+            ).fetchone()[0]
+            self.assertEqual(int(policy_events), 0)
+        finally:
+            conn.close()
+
+    def test_launch_delivery_policy_lease_loss_fails_before_herdr_effect(self):
+        from teamcraft import domain, leader, storage
+
+        double = HerdrDouble()
+        real_reserve = teamctl.reserve_member
+
+        def steal_lease_after_reserve(store, session, member, *, lease=None):
+            result = real_reserve(store, session, member, lease=lease)
+            conn = store._connect()
+            try:
+                project_id = teamctl._adapter.project_id_for_root(
+                    conn, str(self.root_resolved)
+                )
+                leader.acquire_or_renew(
+                    conn,
+                    leader.project_scope(project_id),
+                    "rival-leader",
+                    ttl_seconds=60,
+                    clock=_FarClock(),
+                )
+            finally:
+                conn.close()
+            return result
+
+        argv = [
+            "launch", "--role", "developer", "--kind", "codex",
+            "--name", "dev", "--task", "Implement local delivery scope.",
+            "--ownership", "src/api/**", "--delivery", "local_only",
+            "--cwd", str(self.root_resolved),
+        ]
+        with mock.patch.object(teamctl, "preflight_kind"), \
+                mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl, "reserve_member",
+                                  side_effect=steal_lease_after_reserve):
+            code, _out, err = self.run_main(argv)
+
+        self.assertEqual(code, 1)
+        self.assertIn("leader lease was lost", err)
+        # No Herdr side effects (split / start / prompt) were executed.
+        self.assertFalse(any(
+            call[:2] in (["pane", "split"], ["agent", "start"], ["agent", "prompt"])
+            for call in double.calls
+        ))
+        self.assertEqual(self.db("SELECT COUNT(*) FROM commands")[0][0], 0)
+        self.assertEqual(self.db("SELECT COUNT(*) FROM attempts")[0][0], 0)
+        self.assertEqual(self.db("SELECT COUNT(*) FROM attempt_briefs")[0][0], 0)
+        view = self.store.read_unlocked()
+        task_id = view["members"]["dev"]["task_id"]
+        conn = storage.connect(self.store.db_path)
+        try:
+            task = domain.get_task(conn, task_id)
+            self.assertEqual(json.loads(task.execution_policy_json or "{}"), {})
+            self.assertEqual(task.version, 1)
+            policy_events = conn.execute(
+                "SELECT COUNT(*) FROM events WHERE task_id = ? AND kind = 'task.policy_updated'",
+                (task_id,),
+            ).fetchone()[0]
+            self.assertEqual(int(policy_events), 0)
+        finally:
+            conn.close()
+
+    def test_launch_delivery_policy_core_error_fails_before_herdr_effect(self):
+        from teamcraft import domain, errors, storage
+
+        double = HerdrDouble()
+        argv = [
+            "launch", "--role", "developer", "--kind", "codex",
+            "--name", "dev", "--task", "Implement local delivery scope.",
+            "--ownership", "src/api/**", "--delivery", "local_only",
+            "--cwd", str(self.root_resolved),
+        ]
+        with mock.patch.object(teamctl, "preflight_kind"), \
+                mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl._domain, "set_execution_policy",
+                                  side_effect=errors.ValidationError("policy rejected")):
+            code, _out, err = self.run_main(argv)
+
+        self.assertEqual(code, 1)
+        self.assertIn("policy rejected", err)
+        self.assertFalse(any(
+            call[:2] in (["pane", "split"], ["agent", "start"], ["agent", "prompt"])
+            for call in double.calls
+        ))
+        self.assertEqual(self.db("SELECT COUNT(*) FROM commands")[0][0], 0)
+        self.assertEqual(self.db("SELECT COUNT(*) FROM attempts")[0][0], 0)
+        self.assertEqual(self.db("SELECT COUNT(*) FROM attempt_briefs")[0][0], 0)
+        view = self.store.read_unlocked()
+        task_id = view["members"]["dev"]["task_id"]
+        conn = storage.connect(self.store.db_path)
+        try:
+            task = domain.get_task(conn, task_id)
+            self.assertEqual(json.loads(task.execution_policy_json or "{}"), {})
+            self.assertEqual(task.version, 1)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
