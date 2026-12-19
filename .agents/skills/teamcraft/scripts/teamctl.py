@@ -2009,12 +2009,20 @@ def prompt_member(
             store, session, name, lease=lease,
             phase="prompt_submitting", prompt_may_have_been_delivered=True,
         )
+        # On Antigravity (agy), Herdr's ``--wait`` mode returns
+        # ``agent_prompt_stalled`` if no ``working``/``blocked`` transition is
+        # observed within ~5s even after prompt delivery, falsely marking the
+        # delivery ``prompt_ambiguous``.  For ``agy``, rely on the pre-submit
+        # ``interactive_ready`` barrier and send with ``wait=False`` while
+        # preserving post-submit native session reconciliation.  Other
+        # harnesses (codex/opencode/etc.) keep ``wait`` unchanged.
+        herdr_wait = False if prepared_member.get("kind") == "agy" else wait
         base_prompt = build_prompt(prepared_member, bound_brief,
                                    ceo_bootstrap=ceo_bootstrap)
         command = store.stage_claim(
             name, _adapter.STAGE_PROMPT, lease=lease,
             payload={
-                "argv_head": ["agent", "prompt", name], "wait": wait, "timeout_ms": timeout_ms,
+                "argv_head": ["agent", "prompt", name], "wait": herdr_wait, "timeout_ms": timeout_ms,
                 "brief_content": base_prompt,
                 "prompt_sha256": hashlib.sha256(
                     base_prompt.encode("utf-8")
@@ -2036,7 +2044,7 @@ def prompt_member(
         if hashlib.sha256(prompt_text.encode("utf-8")).hexdigest() != hashlib.sha256(base_prompt.encode("utf-8")).hexdigest():
             raise TeamctlError("refusing prompt whose rendered binding changed before Herdr effect")
         args = ["agent", "prompt", name, prompt_text]
-        if wait:
+        if herdr_wait:
             args.extend(["--wait", "--timeout", str(timeout_ms)])
         _admit_effect(store, command.id, lease)
         pre_submit_agent = None
@@ -2082,14 +2090,14 @@ def prompt_member(
                 store.record_prompt_delivery(command.id, "unknown", note=note)
                 raise TeamctlError(note)
             _admit_effect(store, command.id, lease)
-            transport = max(15, timeout_ms / 1000 + 5) if wait else 15
+            transport = max(15, timeout_ms / 1000 + 5) if herdr_wait else 15
             if (_worker_window(store, prepared_member["attempt_id"], command.id) or 0) < transport + 15:
                 raise TeamctlError("worker observation window too short; prompt not sent")
         try:
             # Herdr prompt delivery is external and cannot be cancelled once
             # in flight; ambiguous results always remain UNKNOWN to reconcile.
             _herdr_adapter().prompt_agent(
-                name, prompt_text, wait=wait, timeout_ms=timeout_ms,
+                name, prompt_text, wait=herdr_wait, timeout_ms=timeout_ms,
             )
         except TeamctlError as exc:
             recorder = getattr(store, "record_prompt_delivery", None)
@@ -6098,14 +6106,25 @@ def wake_dispatch(args: argparse.Namespace) -> int:
     root = resolve_project_root(args.cwd)
     store = StateStore(root)
     project_id = store.ensure_project()
+    target_ceo_name = getattr(args, "target_ceo_name", None)
+    if target_ceo_name is None:
+        target_ceo_name = "ceo"
     lease = store.acquire_lease("wake-dispatch", args.lease_ttl_seconds)
     try:
         conn = store._connect()
         try:
             recovered = _wake.recover_interrupted_submissions(conn, project_id, lease)
-            _wake.ingest_events(conn, project_id, lease, limit=args.limit)
-            pending = _wake.list_wakes(conn, project_id, states=("pending",), limit=1)
-            cursor = _wake.get_cursor(conn, project_id)
+            _wake.ingest_events(
+                conn, project_id, lease,
+                target_ceo_name=target_ceo_name, limit=args.limit,
+            )
+            pending = _wake.list_wakes(
+                conn, project_id,
+                target_ceo_name=target_ceo_name, states=("pending",), limit=1,
+            )
+            cursor = _wake.get_cursor(
+                conn, project_id, target_ceo_name=target_ceo_name,
+            )
         except _CoreError as exc:
             raise TeamctlError(str(exc)) from exc
         finally:
@@ -6294,12 +6313,18 @@ def wake_status(args: argparse.Namespace) -> int:
     require_herdr()
     store = StateStore(resolve_project_root(args.cwd))
     project_id = store.ensure_project()
+    target_ceo_name = getattr(args, "target_ceo_name", None)
+    if target_ceo_name is None:
+        target_ceo_name = "ceo"
     conn = store._connect()
     try:
         wakes = _wake.list_wakes(
-            conn, project_id, states=None if args.state == "all" else (args.state,), limit=args.limit,
+            conn, project_id, target_ceo_name=target_ceo_name,
+            states=None if args.state == "all" else (args.state,), limit=args.limit,
         )
-        cursor = _wake.get_cursor(conn, project_id)
+        cursor = _wake.get_cursor(
+            conn, project_id, target_ceo_name=target_ceo_name,
+        )
     except _CoreError as exc:
         raise TeamctlError(str(exc)) from exc
     finally:
@@ -7502,6 +7527,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     wake_dispatch_parser = commands.add_parser("wake-dispatch")
     add_cwd(wake_dispatch_parser)
+    wake_dispatch_parser.add_argument("--target-ceo-name", default="ceo")
     wake_dispatch_parser.add_argument("--limit", type=int, default=200)
     wake_dispatch_parser.add_argument("--timeout-ms", type=int, default=120_000)
     wake_dispatch_parser.add_argument("--lease-ttl-seconds", type=int, default=60)
@@ -7533,6 +7559,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     wake_status_parser = commands.add_parser("wake-status")
     add_cwd(wake_status_parser)
+    wake_status_parser.add_argument("--target-ceo-name", default="ceo")
     wake_status_parser.add_argument("--state", default="all",
         choices=("all", "pending", "sending", "submitted", "acknowledged",
                  "processed", "unknown", "blocked"))

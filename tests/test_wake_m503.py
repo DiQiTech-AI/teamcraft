@@ -1031,5 +1031,200 @@ class WakeBudgetCliM503Tests(unittest.TestCase):
         TEAMCTL._require_m503_core()
 
 
+class NonDefaultCeoWakeCliTests(unittest.TestCase):
+    """E5: wake-dispatch and wake-status support non-default canonical CEO names."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve() / "repo"
+        self.root.mkdir()
+        source = Path(__file__).resolve().parents[1] / ".agents" / "skills"
+        shutil.copytree(source / "teamcraft-ceo",
+                        self.root / ".agents/skills/teamcraft-ceo")
+        skill = self.root / ".agents/skills/teamcraft"
+        skill.mkdir(parents=True)
+        shutil.copy2(source / "teamcraft/SKILL.md", skill / "SKILL.md")
+        env = {"HERDR_ENV": "1",
+               "HERDR_SOCKET_PATH": str(self.root / "herdr.sock")}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.conn, _ = runtime_adapter.open_runtime(self.root)
+        self.addCleanup(self.conn.close)
+
+        self.ceo_name = "agy_ceo_e5"
+        self.native_id = "conv_agy_e5_001"
+        state = {
+            "version": runtime_adapter.STATE_VERSION,
+            "team_id": "team-agy-e5",
+            "project_root": str(self.root),
+            "herdr_session": {"server_id": "srv-e5",
+                              "socket_path": str(self.root / "herdr.sock")},
+            "created_at": 1,
+            "members": {self.ceo_name: {
+                "name": self.ceo_name, "role": "ceo", "responsibility": "lead",
+                "kind": "agy", "task": "lead the project",
+                "ownership": [], "read_only": True, "cwd": str(self.root),
+                "from_pane_id": "w1:p1", "pane_id": "w1:p1",
+                "terminal_id": "terminal-e5",
+                "agent_session": {
+                    "agent": "agy", "kind": "id",
+                    "value": self.native_id, "source": "herdr:antigravity_cli",
+                },
+                "agent_args": [], "opencode_config_content": None,
+                "direction": None, "start_timeout_ms": 30_000,
+                "phase": "prompt_submitted",
+                "prompt_may_have_been_delivered": True,
+                "live_state": "idle", "error": None, "task_id": None,
+                "attempt_id": None, "session_id": None,
+                "created_at": 1, "updated_at": 1,
+            }},
+        }
+        runtime_adapter.sync_state(self.conn, state)
+        self.project_id = runtime_adapter.project_id_for_root(
+            self.conn, str(self.root))
+        lease = leader.acquire_or_renew(
+            self.conn, leader.project_scope(self.project_id), "e5-setup",
+            ttl_seconds=1_000_000_000)
+        _, nonce = init.discover_and_issue(
+            self.conn, self.project_id, self.ceo_name, nonce_ttl_seconds=300)
+        init.mark_bootstrap_unknown(
+            self.conn, self.project_id, nonce, lease=lease)
+        initialized = init.record_bootstrap_submitted_assumed(
+            self.conn, self.project_id, nonce,
+            native_session_id=self.native_id, session_state="idle",
+            lease=lease)
+        self.tsid = initialized.teamcraft_session_id
+        with storage.transaction(self.conn):
+            self.conn.execute(
+                "UPDATE members SET session_id=? WHERE name=?",
+                (self.tsid, self.ceo_name))
+        self.assertTrue(leader.release(
+            self.conn, leader.project_scope(self.project_id), "e5-setup"))
+
+        outer = self
+
+        class AgyCeoHerdr:
+            def __init__(self) -> None:
+                self.state = "idle"
+                self.prompts: list[dict] = []
+
+            def _occupant(self) -> dict:
+                return {
+                    "pane_id": "w1:p1", "terminal_id": "terminal-e5",
+                    "name": outer.ceo_name, "agent": "agy",
+                    "agent_status": self.state,
+                    "agent_session": {
+                        "agent": "agy", "kind": "id",
+                        "value": outer.native_id,
+                        "source": "herdr:antigravity_cli",
+                    },
+                }
+
+            def current_pane(self, pane_id: str) -> dict:
+                return self._occupant()
+
+            def get_agent(self, name: str) -> dict:
+                if name != outer.ceo_name:
+                    raise TEAMCTL.TeamctlError(f"unknown agent {name}")
+                return self._occupant()
+
+            def prompt_agent(self, name, prompt, *, wait=False, timeout_ms=None) -> dict:
+                self.prompts.append({"name": name, "wait": wait,
+                                     "timeout_ms": timeout_ms,
+                                     "prompt": prompt})
+                self.state = "working"
+                return {"accepted": True}
+
+        self.herdr = AgyCeoHerdr()
+        adapter_patcher = mock.patch.object(
+            TEAMCTL, "_herdr_adapter", return_value=self.herdr)
+        adapter_patcher.start()
+        self.addCleanup(adapter_patcher.stop)
+        self.parser = TEAMCTL.build_parser()
+
+    def invoke(self, argv: list[str]) -> dict:
+        args = self.parser.parse_args(argv)
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = args.handler(args)
+        self.assertEqual(code, 0)
+        return json.loads(buffer.getvalue())
+
+    def test_parser_defaults_target_ceo_name_to_ceo(self) -> None:
+        dispatch_args = self.parser.parse_args(["wake-dispatch", "--cwd", str(self.root)])
+        status_args = self.parser.parse_args(["wake-status", "--cwd", str(self.root)])
+        self.assertEqual(dispatch_args.target_ceo_name, "ceo")
+        self.assertEqual(status_args.target_ceo_name, "ceo")
+
+    def test_wake_dispatch_and_status_deliver_to_non_default_agy_ceo(self) -> None:
+        self.invoke([
+            "wake-request", "--cwd", str(self.root),
+            "--actor", "tester", "--reason", "real wake for agy_ceo_e5",
+            "--target-ceo-name", self.ceo_name,
+            "--idempotency-key", "e5-wake-req-1",
+        ])
+
+        dispatched = self.invoke([
+            "wake-dispatch", "--cwd", str(self.root),
+            "--target-ceo-name", self.ceo_name,
+        ])
+        self.assertEqual(dispatched["status"], "submitted")
+        self.assertEqual(dispatched["target_session_id"], self.native_id)
+        self.assertEqual(len(self.herdr.prompts), 1)
+        self.assertEqual(self.herdr.prompts[0]["name"], self.ceo_name)
+        self.assertFalse(self.herdr.prompts[0]["wait"])
+
+        status = self.invoke([
+            "wake-status", "--cwd", str(self.root),
+            "--target-ceo-name", self.ceo_name,
+        ])
+        self.assertEqual(len(status["wakes"]), 1)
+        wake_row = status["wakes"][0]
+        self.assertEqual(wake_row["id"], dispatched["wake_id"])
+        self.assertEqual(wake_row["target_ceo_name"], self.ceo_name)
+        self.assertEqual(wake_row["state"], "submitted")
+        self.assertIsNotNone(status["cursor"])
+        self.assertEqual(status["cursor"]["target_ceo_name"], self.ceo_name)
+
+        # Default target_ceo_name ("ceo") stays isolated from agy_ceo_e5.
+        default_status = self.invoke(["wake-status", "--cwd", str(self.root)])
+        self.assertEqual(default_status["wakes"], [])
+        self.assertIsNone(default_status["cursor"])
+
+        # Complete the wake lifecycle (ack -> process) and verify cursor updates.
+        acked = self.invoke([
+            "wake-ack", "--cwd", str(self.root),
+            "--wake-id", wake_row["id"],
+            "--through-seq", str(wake_row["last_seq"]),
+            "--session-id", self.native_id,
+        ])
+        self.assertEqual(acked["status"], "acknowledged")
+        processed = self.invoke([
+            "wake-process", "--cwd", str(self.root),
+            "--wake-id", wake_row["id"],
+        ])
+        self.assertEqual(processed["status"], "processed")
+
+        after = self.invoke([
+            "wake-status", "--cwd", str(self.root),
+            "--target-ceo-name", self.ceo_name,
+        ])
+        self.assertEqual(after["wakes"][0]["state"], "processed")
+        self.assertGreaterEqual(after["cursor"]["acknowledged_seq"], wake_row["last_seq"])
+        self.assertGreaterEqual(after["cursor"]["processed_seq"], wake_row["last_seq"])
+
+    def test_wake_commands_reject_invalid_target_ceo_name(self) -> None:
+        for cmd in ("wake-dispatch", "wake-status"):
+            for bad in ("", "BAD_CEO", "ceo name"):
+                with self.subTest(cmd=cmd, bad=bad):
+                    args = self.parser.parse_args([
+                        cmd, "--cwd", str(self.root), "--target-ceo-name", bad,
+                    ])
+                    with self.assertRaises(TEAMCTL.TeamctlError):
+                        args.handler(args)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

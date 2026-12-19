@@ -1155,25 +1155,42 @@ def _opencode_worker_ledger(identity, root):
 def _agy_model_from_args(args_value: list[str]) -> str | None:
     """Derive a safe non-routed Antigravity model from explicit launch args.
 
-    Accepted forms (exact, with no extra or conflicting flags):
-    - ``["--model", "<safe-agy-model>"]``
-    - ``["--model=<safe-agy-model>"]``
+    Accepted forms (no duplicate, conflicting, or unknown flags):
+    - ``[]`` or ``["--no-server"]`` (returns ``None``)
+    - ``["--model", "<safe-agy-model>"]`` with optional ``--no-server``
+    - ``["--model=<safe-agy-model>"]`` with optional ``--no-server``
 
-    Empty args return ``None``.  Any other argument shape — duplicate/conflicting
-    flags, session resume/continue flags, permission flags, or non-``gemini-*``
+    Any other argument shape — duplicate/conflicting flags, unknown flags,
+    session resume/continue flags, permission flags, or non-``gemini-*``
     model names — raises ``ValueError``.
     """
     if not args_value:
         return None
     from .agy_usage import is_agy_model
 
-    if len(args_value) == 2 and args_value[0] == "--model":
-        model = args_value[1]
-    elif len(args_value) == 1 and args_value[0].startswith("--model="):
-        model = args_value[0][len("--model="):]
-    else:
-        raise ValueError("ambiguous agy launch arguments")
-    if not is_agy_model(model):
+    model: str | None = None
+    saw_no_server = False
+    index = 0
+    while index < len(args_value):
+        arg = args_value[index]
+        if arg == "--no-server":
+            if saw_no_server:
+                raise ValueError("duplicate agy --no-server argument")
+            saw_no_server = True
+            index += 1
+        elif arg == "--model":
+            if model is not None or index + 1 >= len(args_value):
+                raise ValueError("ambiguous agy launch arguments")
+            model = args_value[index + 1]
+            index += 2
+        elif arg.startswith("--model="):
+            if model is not None:
+                raise ValueError("ambiguous agy launch arguments")
+            model = arg[len("--model="):]
+            index += 1
+        else:
+            raise ValueError("ambiguous agy launch arguments")
+    if model is not None and not is_agy_model(model):
         raise ValueError("unsafe agy model argument")
     return model
 
@@ -1629,11 +1646,14 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
             if (not isinstance(native_args, list)
                     or not all(isinstance(x, str) for x in native_args)):
                 return ambiguous
+            try:
+                derived_model = _agy_model_from_args(native_args)
+            except ValueError:
+                return ambiguous
             if selection is not None:
-                model = selection.get("model")
-                if native_args not in (["--model", model], [f"--model={model}"]):
+                if derived_model != selection.get("model"):
                     return ambiguous
-            elif native_args:
+            elif derived_model is not None:
                 return ambiguous
     return _Identity(kind, native, role if role in ("ceo", "verifier") else "worker",
                      locality, session=session, terminal=terminal, pane=pane,

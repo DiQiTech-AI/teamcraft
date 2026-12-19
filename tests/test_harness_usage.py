@@ -1493,6 +1493,58 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
         self.assertIsNone(identity.reason)
         self.assertEqual(identity.selection, expected)
 
+    def test_non_routed_agy_accepts_model_with_optional_no_server(self):
+        expected = {
+            "harness": "agy", "provider": "google",
+            "model": "gemini-4-neon-high",
+        }
+        attempt = self._managed_terminal(
+            agent_args=["--model", "gemini-4-neon-high", "--no-server"],
+            include_argv=False)
+        for args in (
+            ["--model", "gemini-4-neon-high"],
+            ["--model", "gemini-4-neon-high", "--no-server"],
+            ["--no-server", "--model", "gemini-4-neon-high"],
+            ["--model=gemini-4-neon-high", "--no-server"],
+            ["--no-server", "--model=gemini-4-neon-high"],
+        ):
+            with self.subTest(args=args):
+                with storage.transaction(self.conn):
+                    self.conn.execute(
+                        "UPDATE members SET agent_args_json=? WHERE name='dev'",
+                        (json.dumps(args),))
+                binding = harness_usage._worker_binding(
+                    self.conn, self.project.id, attempt)
+                self.assertEqual(binding.selection, expected)
+                identity = harness_usage._identity(
+                    self.conn, self.project.id, attempt, clock=self.clock)
+                self.assertIsNone(identity.reason)
+                self.assertEqual(identity.selection, expected)
+
+    def test_non_routed_agy_no_server_only_keeps_selection_none_and_fails_closed(self):
+        from teamcraft import agy_usage
+
+        attempt = self._managed_terminal(agent_args=["--no-server"])
+        binding = harness_usage._worker_binding(
+            self.conn, self.project.id, attempt)
+        self.assertIsNone(binding.selection)
+        identity = harness_usage._identity(
+            self.conn, self.project.id, attempt, clock=self.clock)
+        self.assertIsNone(identity.reason)
+        self.assertIsNone(identity.selection)
+        self._write_transcript([{
+            "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+            "created_at": "2026-12-19T03:02:00Z",
+            "model": "gemini-4-neon-high",
+            "input_tokens": 10, "cache_read_tokens": 2, "output_tokens": 3,
+        }])
+        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", True), \
+                mock.patch.object(agy_usage, "default_agy_brain_root",
+                                  return_value=self.brain_root):
+            result = harness_usage._agy_worker_ledger(identity, self.root)
+        self.assertFalse(result.available)
+        self.assertEqual(result.reason, "ledger_refused")
+
     def test_non_routed_agy_empty_args_keeps_selection_none_and_fails_closed(self):
         from teamcraft import agy_usage
 
@@ -1538,6 +1590,7 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
         for mutated in (
             ["--model", "gemini-helium-medium"],
             ["--model=gemini-4-neon-high"],
+            ["--model", "gemini-4-neon-high", "--no-server"],
             ["--model", "gemini-4-neon-high", "--resume", "conv-old"],
             [],
         ):
@@ -1563,6 +1616,13 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
         bad_args = [
             ["--model", "gemini-4-neon-high", "--model", "gemini-helium-medium"],
             ["--model=gemini-4-neon-high", "--model=gemini-helium-medium"],
+            ["--model", "gemini-4-neon-high", "--model=gemini-4-neon-high", "--no-server"],
+            ["--no-server", "--no-server"],
+            ["--model", "gemini-4-neon-high", "--no-server", "--no-server"],
+            ["--model=gemini-4-neon-high", "--no-server", "--no-server"],
+            ["--model", "gemini-4-neon-high", "--no-server=true"],
+            ["--model", "--no-server"],
+            ["--model", "gemini-4-neon-high", "--no-server", "--unknown"],
             ["--model", "gemini-4-neon-high", "--resume", "other"],
             ["--model", "gemini-4-neon-high", "--continue"],
             ["--model", "gemini-4-neon-high", "--effort", "high"],
