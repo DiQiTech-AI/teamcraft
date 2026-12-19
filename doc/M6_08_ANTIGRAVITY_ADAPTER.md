@@ -2,7 +2,7 @@
 
 | 字段 | 值 |
 |---|---|
-| 文档状态 | Phase 0 已取证，Phase 1/2 已离线实现，Phase 3 部分验证，Phase 4 未放行 |
+| 文档状态 | Phase 0 已取证，Phase 1/2 已离线实现，Phase 3 E1–E5 实机验证、E6 混合证据（需补真实 WorkerReport），Phase 4 未放行 |
 | 目标 Harness | Google Antigravity CLI `agy` |
 | 本机取证版本 | `1.6.0` |
 | Herdr `kind` | `agy` |
@@ -13,7 +13,7 @@
 |---|---|
 | Phase 0 | E1 已记录版本和 hash |
 | Phase 1/2 | 适配和隔离 reader 已离线实现，生产 usage 与 cost 仍为 NULL |
-| Phase 3 | worker direct `teamctl launch --kind agy` + 原生会话身份 + readiness 屏障、E2 Skill 激活、E3 agy CEO 初始化、E4 resume inspect、folder-trust `blocked` 映射、修复后的 `--wait`、`teamctl --no-server` 双 worker 验证、E5 真实 Wake（submitted → acknowledged → processed）均已实机验证（Gemini Neon High）；E6、工具权限 blocked、完整会话恢复与独立验收仍开放 |
+| Phase 3 | worker direct `teamctl launch --kind agy` + 原生会话身份 + readiness 屏障、E2 Skill 激活、E3 agy CEO 初始化、E4 resume inspect、folder-trust/工具权限 `blocked` 映射、修复后的 `--wait`、`--no-server` 双 worker、`--conversation` 同会话恢复、E5 真实 Wake（submitted → acknowledged → processed）、E6 混合证据（真实 agy worktree 编辑 + 脚本合成 WorkerReport/Verifier/Commit/Ship/local_only done）均已实机验证（Gemini Neon High）；E6 真实 WorkerReport、E2 rules 入口与 E7/E8 独立复核仍开放 |
 | Phase 4 | token 语义与价格待核对。E7、E8 也尚未关闭 |
 
 第 1 节和第 7 节仅描述 Phase 0。第 5 节单列真实试验，未证实的能力保持 `unknown` 或 fail-closed。
@@ -77,9 +77,9 @@
 | integration current | 已验证 | `antigravity-cli` hook 为 current 时可为 true |
 | shell/CLI preflight | 已验证 | `--version` 和 `--help` 成功只证明 CLI 可执行 |
 | interactive start readiness | Phase 3 worker 已验证（direct launch 观察到 `interactive_ready=true`） | `teamctl` 增加有界 readiness 屏障后才提交 Prompt |
-| prompt submission/activity gate | worker direct launch 已验证（未使用 `--wait`） | 继续验证 `--wait`、超时与权限阻塞语义 |
-| lifecycle classification | `working → done` 已验证；`blocked` 未验证 | 仅记录真实观察到的状态，不推断 `blocked` |
-| native session exposure | source/value 已由真实 `agent get` 证实；`agent_session_path` 未上报 | worker native-session 绑定已启用；CEO/恢复路径仍需独立验证 |
+| prompt submission/activity gate | direct launch、修复后的 `--wait`、`--no-server` 双 worker、工具权限 blocked 与 `--conversation` 恢复均已实测 | 保持有界 readiness 与 fail-closed 语义 |
+| lifecycle classification | `working → done` 与 `blocked`（folder-trust/工具权限）均已验证 | 仅记录真实观察到的状态，不推断 `blocked` |
+| native session exposure | source/value 已由真实 `agent get` 证实；`agent_session_path` 未上报；新 pane `--conversation` 恢复同一 ID | worker native-session 绑定已启用；`agent_session_path` 仍需评估 |
 | usage projection | unavailable | `_PRODUCTION_VERIFIED` 为 false 时所有 strict 数值保持 NULL |
 
 `preflight_kind("agy")` 成功不能被写成 prompt ready。Herdr 通用文档说明成功的 `agent start` 应返回交互就绪，但本轮没有验证 `agy` 是否满足该通用契约。
@@ -128,7 +128,7 @@
 - `read_agy_session` 按已校验 ID 和第 3.1 节固定路径定位，不扫描或猜测其他文件。`read_agy_attestation` 从显式 `transcript_path` 提取 ID。接入时须与绑定 ID 核对，若有 `agent_session_path` 也须指向同一规范路径，冲突则拒绝。
 - reader 必须把解析后的路径限制在当前用户的 `~/.gemini/antigravity-cli/brain` 根目录内，并要求结尾为 `.system_generated/logs/transcript.jsonl`。
 - 符号链接、硬链接、非普通文件、越界路径、文件变化和超限读取一律 fail-closed。
-- 2026-12-19 direct worker 实机验证后，`agy` 已加入 `NATIVE_SESSION_REPORTING_KINDS`，使用 source `herdr:antigravity_cli` 与安全 opaque ID 策略，并要求有界 readiness 屏障。CEO bootstrap、`agent_session_path` 绑定与恢复路径仍未独立验证，不宣称完整 recovery 已通过验收。
+- 2026-12-19 direct worker 实机验证后，`agy` 已加入 `NATIVE_SESSION_REPORTING_KINDS`，使用 source `herdr:antigravity_cli` 与安全 opaque ID 策略，并要求有界 readiness 屏障。CEO bootstrap 已由 E3 验证；`agent_session_path` 绑定仍未验证；恢复路径已通过原始 Herdr `--conversation` 同 ID 验证，但尚未作为 teamctl 自动重连路径验收。
 
 ## 3. Transcript 契约
 
@@ -252,16 +252,16 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 
 **2026-12-19 E2 Skill 激活验证。** 只读 tester `agy_e2_tester` 确认 `agy` 会话 skills registry 自动发现 `.agents/skills/teamcraft` 与 `.agents/skills/teamcraft-ceo`；`CEO_PROTOCOL.md` 版本 `1.1.0`、SHA-256 `256baa3f…6451` 与 manifest 一致且 loader 退出 0；Skill 内相对引用全部解析成功；`agy` 暴露 `.agents/skills/*/SKILL.md` registry、`.agents/skills.json` 配置与 slash-command skill expansion（`--disable-slash-commands`），但没有独立 `agy skills` CLI 子命令。
 
-**2026-12-19 E3 agy CEO 初始化验证。** 在隔离临时项目 `.teamcraft/agy-ceo-e3` 中启动 agy CEO。首次启动被 folder-trust 提示阻塞，Herdr 返回 `agent_status=blocked`（Antigravity CLI requires permission to read, edit, and execute files here / Yes, I trust this folder）；确认信任后执行 `teamctl resume agy_ceo_e3 --prompt-action send` 成功。初始化记录为 `state=initialized`、协议 `1.1.0`、native session `f1802ffd-7c7b-4115-aa68-7fc41fa75240`、`receipt_source=assumed_default`、`identity_mode=native`。该验证同时证明了 folder-trust 类 `blocked` 的 Herdr 映射；工具权限请求的 blocked 映射仍待验证。
+**2026-12-19 E3 agy CEO 初始化验证。** 在隔离临时项目 `.teamcraft/agy-ceo-e3` 中启动 agy CEO。首次启动被 folder-trust 提示阻塞，Herdr 返回 `agent_status=blocked`（Antigravity CLI requires permission to read, edit, and execute files here / Yes, I trust this folder）；确认信任后执行 `teamctl resume agy_ceo_e3 --prompt-action send` 成功。初始化记录为 `state=initialized`、协议 `1.1.0`、native session `f1802ffd-7c7b-4115-aa68-7fc41fa75240`、`receipt_source=assumed_default`、`identity_mode=native`。该验证同时证明了 folder-trust 类 `blocked` 的 Herdr 映射；工具权限请求的 blocked 映射已在后续 E4 `--mode accept-edits` 验证。
 
 直接启动复验状态：
 
 - `agent start` 与 interactive readiness：worker 与 CEO 路径均已验证（`dev_agy_neon2`、`agy_ceo_e3`）。
 - `agent get` 的 `agent_session.source` / opaque value / `interactive_ready`：已验证；可选 `agent_session_path` 未上报/未验证。
 - Prompt 活动与 settled 状态：worker direct launch 已验证 `working → done`；修复后 `--wait` 不再产生 `agent_prompt_stalled`/`prompt_ambiguous`。
-- 权限请求 blocked 映射：folder-trust 提示已验证为 `blocked`；本机默认 Auto mode 仍会自动批准编辑与安全命令，工具权限 blocked 未验证。
-- 恢复后保持同一 conversation identity：已用 `teamctl resume agy_e2_tester` 默认 inspect 验证“submitted prompt inspected without resending”；完整“进程/会话恢复同一 conversation identity”仍待验证。
-- E6 真实验证/交付仍开放。
+- 权限请求 blocked 映射：folder-trust 与工具权限请求均已实测为 `blocked`；本机默认 Auto mode 仍会自动批准编辑与安全命令。
+- 恢复后保持同一 conversation identity：`teamctl resume` inspect 与 `agy --conversation` 新 pane 恢复均已实测。
+- E6 混合链路（真实 agy worktree 编辑 + 脚本合成 WorkerReport/Verifier/Commit/Ship/local_only accept）已完成；真实 agy 自出 digest-bound WorkerReport 仍待补证。
 
 **2026-12-19 E4 `--wait` 修复验证。** 修复前 `teamctl launch --wait` 因 Herdr `agent_prompt_stalled` 将成员记为 `prompt_ambiguous`（Prompt 实际已送达并完成）。修复后 `teamctl` 对 agy 只通过 readiness 屏障后以 `wait=False` 提交 Prompt 并使用既有 post-submit native reconcile；重新执行 `teamctl launch --role tester --kind agy --wait --timeout-ms 30000` 返回 `prompt_submitted`（非 ambiguous），agent 完成并返回 OK，`teamctl complete` 成功。
 
@@ -275,7 +275,19 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 - agy CEO pane 实际收到 Wake Prompt；`wake-status --target-ceo-name agy_ceo_wake` 状态转为 `acknowledged`（11:39:16Z），随后 `processed`（11:39:25Z），cursor `scanned_seq=24`；
 - 随后释放成员并关闭临时 pane。真实 Wake 投递、ack 与 process 均完成。
 
-**2026-12-19 E6 真实验证与交付（未关闭）。** 已在当前项目演示真实 agy developer 在分配 worktree 中创建 `src/feature.py`（内容 `E6_LIVE_AGY_OK`），但在后续 `teamctl task-policy --delivery local_only` 更新 Task version 后，启动时创建的不可变 Brief 已过期，无法记录 final WorkerReport / Verifier / Commit / Delivery evidence；因此 E6 仍未完成。需要以 pre-policy 的 Task/Attempt 流程重新运行（或由 scheduler/runner 先设 policy 再创建 Attempt/Brief）后才能登记 E6 证据。
+**2026-12-19 E4 工具权限 blocked 验证。** 以原始 Herdr 启动 agy `--mode accept-edits` 并请求执行 shell 重定向命令；agy 显示 `Requesting permission for: echo hi > .teamcraft/perm_trial.txt` 且 Herdr `agent_status=blocked`，命令在拒绝/关闭 pane 前未执行。证明工具权限审批可映射为 `blocked`；默认 `auto` 模式仍会自动批准安全命令与编辑。
+
+**2026-12-19 E4 conversation 恢复验证。** 在 worktree 新 pane 启动 `herdr agent start agy_recover_trial --kind agy -- --model gemini-4-neon-high --conversation 852d8037-e0cf-4ea0-9504-4f1a978a86da`；Prompt 后 Herdr `agent_session.value` 仍为 `852d8037-e0cf-4ea0-9504-4f1a978a86da`（source `herdr:antigravity_cli`），并成功响应 `RECOVERED`。`agent_session_path` 仍未上报/未作为稳定 API 验证。
+
+**2026-12-19 E4 原始证据摘要（持久记录）。** 工具权限测试使用 `herdr agent start agy_perm_trial --kind agy --pane w5:p17 -- --model gemini-4-neon-high --mode accept-edits`，Prompt 后 `agent get` 返回 `agent_status=blocked`；pane 显示 `Requesting permission for: echo hi > .teamcraft/perm_trial.txt`，关闭 pane 后目标文件不存在。恢复测试使用 `herdr agent start agy_recover_trial --kind agy --pane w5:p18 -- --model gemini-4-neon-high --conversation 852d8037-e0cf-4ea0-9504-4f1a978a86da`，Prompt 后 `agent_session.source=herdr:antigravity_cli`、`value=852d8037-e0cf-4ea0-9504-4f1a978a86da`，pane 输出 `RECOVERED`。这些均为原始 Herdr 实时观察，未写入单独 API 事件。
+
+**2026-12-19 E6 混合证据（非“真实 WorkerReport”）。** 隔离项目 `.teamcraft/agy-e6-live2` 中按“先 policy → 再 Attempt/Brief”的顺序运行，但需明确边界：
+- Task `662cf63d-5523-4935-bfb8-2b66367512da`，policy `delivery=local_only`；
+- Attempt `3bd08832-830a-4b9b-9fc6-0c44c9d97ab0`，worktree allocation `wta-6f6f27038f9a92dfc09cb6e8473f2b7d`，branch `tc/662cf63d-5523-4935-bfb8-2b66367512da/3bd08832-830a-4b9b-9fc6-0c44c9d97ab0`；
+- **真实部分**：原始 Herdr 启动的 agy developer 在 worktree 创建 `src/feature.py`（`E6_LIVE_AGY_OK`），native conversation `852d8037-e0cf-4ea0-9504-4f1a978a86da`；
+- **脚本/合成部分**：`.teamcraft/e6_live.py` 轮询文件并合成 final WorkerReport（digest `7e40143fc776d0ff72ec3af10a51072d27970865692e637d7b4822c9d291f81d`），未由 agy 输出 digest-bound WorkerReport；verifier 使用 inline fixture 脚本，审批 actor 为脚本 `e6-human`；
+- verifier lint/test suite：`pass`；commit `9552295f7d6251325121475c80a9b6ec17b64d8b`，ship evidence `evt-dse-883ac74dedffd28fe8a0730bf2c239b31d04b159`，approval `evt-dap-6afa4e22376fc330893ccef0ebaad324e23151bc`；Task 最终 `done`，未 push origin；
+- 结论：E6 为 **Hybrid**，不是真实 agy WorkerReport 交付；真实 WorkerReport 路径仍需通过 teamctl/runner 重跑。
 
 ### Phase 4 — Token 和价格验证
 
@@ -289,10 +301,10 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 | 风险 | 当前状态 | 默认处理 |
 |---|---|---|
 | `herdr agent get` 对 `agy` 的真实 source/value/path | source/value 已由两次实机验证；path 上报和恢复待验 | worker native-session 已启用；CEO/恢复门禁未放行 |
-| 启动后 prompt readiness 和活动 gate | direct teamctl launch + `--wait` 修复 + `--no-server` 双 worker 均已实测（独立 conversation）；工具权限 blocked 与恢复仍待验证 | 继续验证工具权限 blocked、完整恢复与超时语义 |
-| 权限 prompt 的 blocked 检测 | folder-trust 入口已验证为 blocked；工具权限与默认 Auto 策略仍未验证 | 严格审批环境暂停派工 |
+| 启动后 prompt readiness 和活动 gate | direct teamctl launch + `--wait` 修复 + `--no-server` 双 worker + 工具权限 blocked + `--conversation` 恢复均已实测 | 保持有界等待/不清除 `agent_session_path` 未上报风险 |
+| 权限 prompt 的 blocked 检测 | folder-trust 与 `--mode accept-edits` 工具权限请求均已验证为 blocked；默认 `auto` 仍会自动批准编辑与安全命令 | 严格审批环境使用显式非 auto 模式并暂停自动派工 |
 | E5 真实 Wake 投递 | 已在隔离项目用 `--target-ceo-name agy_ceo_wake` 完成 submitted → acknowledged → processed | 保留默认 target `ceo` 兼容并提供非默认 CEO 名称支持 |
-| 完整会话恢复 | inspect-level resume 已验证；进程/pane 重启后同一 conversation identity 未验证 | 恢复路径保持 fail-closed，不重发 Prompt |
+| 完整会话恢复 | 新 pane `agy --conversation <id>` 已恢复同一 conversation id 并响应 `RECOVERED`；`agent_session_path` 未上报 | 恢复路径使用显式 conversation id/fail-closed，不盲重发 |
 | `input_tokens` 与 cache 的包含关系 | 未取证 | production reader unavailable |
 | ERROR/RUNNING token 是否计费 | 未取证 | 含此类记录的窗口 unavailable |
 | conversation 内多模型 | 已观测 | Attempt 窗口内多模型 fail-closed |
@@ -327,8 +339,20 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 | E3 | 真实 CEO 初始化 | 完成 `discovered → initialized`，绑定真实 terminal 和 conversation identity，并如实记录 receipt source |
 | E4 | 真实派工 | 完成一次 `launch` 和 `prompt`，记录 `pending → sending → submitted\|unknown`、活动 gate、settled 状态及身份核验 |
 | E5 | 真实 Wake | 完成一次 `ceo.wake` 投递。有确认通道时保存确认，没有时保持 `unknown` |
-| E6 | 真实验证与交付 | 保存 verifier 输出和 commit/diff 证据。local-only 交付按既有协议留证 |
-| E7 | Real 与 Mock 分栏 | 同一场景的真实、mock 和 synthetic 结果分开登记，附 harness、版本、hash、时间和 origin |
+| E6 | 真实验证与交付 | 保存 verifier 输出和 commit/diff 证据；当前为 Hybrid，真实 agy 自出 WorkerReport 仍 OPEN |
+| E7 | Real 与 Mock 分栏 | 同一场景的真实、mock 和 synthetic 结果分开登记，附 harness、版本、hash、时间和 origin；已补分栏表，待独立复核 |
 | E8 | 协议零漂移 | `1.1.0 / 256baa3f…6451` 在 canonical、运行时加载路径和受管副本中全部 `MATCH` |
 
-E1 的本机版本与 hash 已在 Phase 0 取得。其余退出条件仍未关闭。E2 目前只有二进制静态发现路径证据，不能记为通过。
+E1 的本机版本与 hash 已在 Phase 0 取得。E3/E4/E5 的实机证据已登记；E6 仅为 Hybrid（真实 worktree 编辑 + 脚本合成 WorkerReport/验证/审批），不符合“真实 WorkerReport”的严格验收；E2 的 rules 入口激活未独立验证；E7 需要按下方分栏表登记且独立 tester 复核；E8 协议核对已 `MATCH`，但仍需将上述开放项关闭后才算全部退出。
+
+### E7 Real / Mock / Synthetic 分栏登记
+
+| 场景 | Real | Mock / Synthetic | 证据位置 |
+|---|---|---|---|
+| E1 版本/hash | `agy 1.6.0`, `9889c696…a74a4f` | — | 本文 Phase 0 |
+| E2 Skill/rules | `.agents/skills` registry、协议引用实测；rules 入口未独立验证 | 单元/离线测试 | 本文 E2；rules 标 OPEN |
+| E3 CEO 初始化 | agy CEO `agy_ceo_e3` 初始化 native session | — | 本文 E3 |
+| E4 teamctl launch/`--wait`/`--no-server`/blocked/recovery | DB/agent 记录、双 worker、原始 Herdr blocked 与 `--conversation` | 单元测试 mock | 本文 E4 + `.teamcraft` 临时 DB |
+| E5 Wake | `agy_ceo_wake` submitted → acknowledged → processed | mock wake tests | `.teamcraft/agy-wake-e5c` + 本文 E5 |
+| E6 verify/deliver | 真实 agy worktree 编辑 | WorkerReport、verifier、审批由脚本合成 | `.teamcraft/agy-e6-live2` + 本文 E6 Hybrid |
+| E7/E8 | E8 canonical/vendored/受管副本协议 hash 实查 MATCH | 独立 tester 报告 `ISSUES`（文档/E6 分类/原始证据/过期章节） | 本文 + tester report |
