@@ -42,7 +42,7 @@ class Clock:
 
 
 class AgyAdapterTests(unittest.TestCase):
-    def test_provider_probe_observes_version_but_keeps_gate_closed(self):
+    def test_provider_probe_reports_healthy_for_pinned_version_with_skill(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             skill = root / ".agents/skills/teamcraft-ceo/SKILL.md"
@@ -53,15 +53,19 @@ class AgyAdapterTests(unittest.TestCase):
 
             def runner(argv, cwd, timeout):
                 calls.append((tuple(argv), cwd, timeout))
-                return 0, "agy 1.6.0\n"
+                return 0, "1.6.0\n"
 
             result = providers.probe_harness(
                 "agy", root, runner=runner, clock=Clock())
         self.assertEqual(calls[0][0], ("agy", "--version"))
-        self.assertEqual(result.version, "agy 1.6.0")
-        self.assertEqual(result.health, "unsupported")
-        self.assertEqual(result.reason_code, "adapter_pending_version_seen")
+        self.assertEqual(result.version, "1.6.0")
+        self.assertEqual(result.health, "healthy")
+        self.assertEqual(result.reason_code, "ok")
+        self.assertEqual(
+            result.effective_health(now=Clock().now()),
+            {"status": "healthy", "healthy": True, "reason_code": "ok"})
         self.assertEqual(result.discovery["skill_rules"], "supported")
+        self.assertEqual(result.discovery["project_rules"], "supported")
         self.assertEqual(result.discovery["binary"], "supported")
         self.assertEqual(result.discovery["skill"], "supported")
         self.assertEqual(result.discovery["rules"], "supported")
@@ -72,32 +76,79 @@ class AgyAdapterTests(unittest.TestCase):
         self.assertEqual(result.capabilities["lifecycle"], "unknown")
         self.assertEqual(result.capabilities["native_session"], "unknown")
         self.assertEqual(result.capabilities["usage_projection"], "unsupported")
+        self.assertEqual(result.capabilities["event_stream"], "unknown")
         self.assertEqual(result.capabilities["prompt_ack"], "unknown")
-        self.assertEqual(providers.AGY_COMPATIBLE_VERSIONS, frozenset())
+        self.assertEqual(providers.AGY_COMPATIBLE_VERSIONS, frozenset({"1.6.0"}))
         self.assertTrue(providers.AGY_CONTRACT_REQUIRES_SKILL)
+        self.assertFalse(agy_usage._PRODUCTION_VERIFIED)
+
+    def test_provider_probe_keeps_unknown_version_unsupported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / ".agents/skills/teamcraft-ceo/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("skill", encoding="utf-8")
+            (root / "AGENTS.md").write_text("rules", encoding="utf-8")
+            for raw in ("1.6.1\n", "2.0.0\n", "agy 1.6.0\n"):
+                with self.subTest(version=raw.strip()):
+                    result = providers.probe_harness(
+                        "agy", root,
+                        runner=lambda *args, out=raw: (0, out),
+                        clock=Clock())
+                    self.assertEqual(result.version, raw.strip())
+                    self.assertEqual(result.health, "unsupported")
+                    self.assertEqual(
+                        result.reason_code, "adapter_pending_version_seen")
+                    self.assertFalse(
+                        result.effective_health(now=Clock().now())["healthy"])
+                    self.assertEqual(result.discovery["binary"], "supported")
+                    self.assertEqual(result.discovery["skill"], "supported")
+                    self.assertEqual(
+                        result.capabilities["cli_preflight"], "supported")
+                    self.assertEqual(
+                        result.capabilities["interactive_ready"], "unknown")
+                    self.assertEqual(
+                        result.capabilities["lifecycle"], "unknown")
+                    self.assertEqual(
+                        result.capabilities["native_session"], "unknown")
+                    self.assertEqual(
+                        result.capabilities["usage_projection"], "unsupported")
+                    self.assertEqual(
+                        result.capabilities["event_stream"], "unknown")
+                    self.assertEqual(
+                        result.capabilities["prompt_ack"], "unknown")
 
     def test_default_probe_resolves_agy_with_which_before_sanitized_run(self):
         calls = []
 
         def runner(argv, cwd, timeout):
             calls.append((tuple(argv), cwd, timeout))
-            return 0, "agy 1.6.0\n"
+            return 0, "1.6.0\n"
 
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(providers.shutil, "which", return_value="/safe/bin/agy"), \
                 mock.patch.object(providers, "_default_process_runner", side_effect=runner):
             result = providers.probe_harness("agy", tmp, clock=Clock())
         self.assertEqual(calls[0][0], ("/safe/bin/agy", "--version"))
+        self.assertEqual(result.version, "1.6.0")
         self.assertEqual(result.discovery["binary"], "supported")
+        self.assertEqual(result.health, "unsupported")
+        self.assertEqual(result.reason_code, "adapter_pending_version_seen")
 
-    def test_future_version_pin_still_requires_skill(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
-                providers, "AGY_COMPATIBLE_VERSIONS", frozenset({"agy 1.6.0"})):
+    def test_pinned_version_still_requires_skill(self):
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = providers.probe_harness(
-                "agy", root, runner=lambda *args: (0, "agy 1.6.0"),
+                "agy", root, runner=lambda *args: (0, "1.6.0\n"),
                 clock=Clock())
+        self.assertEqual(result.version, "1.6.0")
         self.assertEqual(result.health, "unsupported")
+        self.assertEqual(result.reason_code, "adapter_pending_version_seen")
+        self.assertFalse(result.effective_health(now=Clock().now())["healthy"])
+        self.assertEqual(result.discovery["binary"], "supported")
+        self.assertEqual(result.discovery["skill"], "unsupported")
+        self.assertEqual(result.discovery["skill_rules"], "unsupported")
+        self.assertEqual(result.capabilities["usage_projection"], "unsupported")
 
     def test_protocol_and_runtime_skill_use_canonical_agents_tree(self):
         self.assertEqual(

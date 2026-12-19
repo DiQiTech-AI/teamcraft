@@ -40,9 +40,12 @@ CLAUDE_COMPATIBLE_VERSIONS: frozenset[str] = frozenset()
 #: A contract version alone is insufficient: skill discovery must also pass.
 #: (Kept as an explicit named requirement for the P3 contract review.)
 CLAUDE_CONTRACT_REQUIRES_SKILL = True
-#: Antigravity compatibility remains closed until a release is independently
-#: verified against the adapter contract.  Seeing a version never enables it.
-AGY_COMPATIBLE_VERSIONS: frozenset[str] = frozenset()
+#: Exact Antigravity releases independently verified against the adapter
+#: contract (E1-E8).  Unlisted versions stay ``unsupported`` even when
+#: observed; skill discovery remains required and ``usage_projection`` stays
+#: ``unsupported`` while :data:`teamcraft.agy_usage._PRODUCTION_VERIFIED` is
+#: false.
+AGY_COMPATIBLE_VERSIONS: frozenset[str] = frozenset({"1.6.0"})
 AGY_CONTRACT_REQUIRES_SKILL = True
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
 _SAFE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+:/()-]{0,199}\Z")

@@ -13,8 +13,8 @@
 |---|---|
 | Phase 0 | E1 已记录版本和 hash |
 | Phase 1/2 | 适配和隔离 reader 已离线实现，生产 usage 与 cost 仍为 NULL |
-| Phase 3 | worker direct `teamctl launch --kind agy` + 原生会话身份 + readiness 屏障、E2 Skill 激活、E3 agy CEO 初始化、E4 resume inspect、folder-trust/工具权限 `blocked` 映射、修复后的 `--wait`、`--no-server` 双 worker、`--conversation` 同会话恢复、E5 真实 Wake（submitted → acknowledged → processed）、E6 `teamctl launch --delivery local_only` + agy 输出 digest-bound final WorkerReport + Verifier pass + Commit/Ship/local_only done 均已实机验证（Gemini Neon High）；E2 rules 入口与 E7/E8 独立复核仍开放 |
-| Phase 4 | token 语义与价格待核对。E7、E8 也尚未关闭 |
+| Phase 3 | worker direct `teamctl launch --kind agy` + 原生会话身份 + readiness 屏障、E2 Skill 激活与 rules（AGENTS.md/GEMINI.md）实测、E3 agy CEO 初始化、E4 resume inspect、folder-trust/工具权限 `blocked` 映射、修复后的 `--wait`、`--no-server` 双 worker、`--conversation` 同会话恢复、E5 真实 Wake（submitted → acknowledged → processed）、E6 `teamctl launch --delivery local_only` + agy 输出 digest-bound final WorkerReport + Verifier pass + Commit/Ship/local_only done 均已实机验证（Gemini Neon High）；E7/E8 独立复核 PASS（见本文末） |
+| Phase 4 | token 相加语义已有真实 transcript 实测；`agy 1.6.0` 已加入兼容版本（probe healthy/ok，usage_projection 仍 unsupported）；官方/账单计费语义、价格与生产门禁仍未满足，`_PRODUCTION_VERIFIED=False` |
 
 第 1 节和第 7 节仅描述 Phase 0。第 5 节单列真实试验，未证实的能力保持 `unknown` 或 fail-closed。
 
@@ -221,7 +221,7 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 
 ### Phase 1 — Fail-closed 适配
 
-- `probe_harness("agy")` 使用精确版本 allowlist，报告版本、health、reason 和 discovery 字段：`skill_rules`（CEO Skill）、`project_rules`（GEMINI.md 或 AGENTS.md）、`binary`、`skill`、`rules`、`herdr_kind`/`integration`（离线探测保持 `unknown`）；capabilities 报告 `cli_preflight`、`interactive_ready`、`lifecycle`、`native_session`（离线探测保持 `unknown`）、`usage_projection=unsupported`，以及 `event_stream`/`prompt_ack=unknown`。`healthy` 仍不证明交互可用（`AGY_COMPATIBLE_VERSIONS` 为空）。
+- `probe_harness("agy")` 使用精确版本 allowlist，报告版本、health、reason 和 discovery 字段：`skill_rules`（CEO Skill）、`project_rules`（GEMINI.md 或 AGENTS.md）、`binary`、`skill`、`rules`、`herdr_kind`/`integration`（离线探测保持 `unknown`）；capabilities 报告 `cli_preflight`、`interactive_ready`、`lifecycle`、`native_session`（离线探测保持 `unknown`）、`usage_projection=unsupported`，以及 `event_stream`/`prompt_ack=unknown`。E7/E8 独立复核 PASS 后 `AGY_COMPATIBLE_VERSIONS` 固定为 `{"1.6.0"}`：本机 `probe_harness("agy",".")` 返回 `version=1.6.0, health=healthy, reason_code=ok`，但 `usage_projection` 仍为 `unsupported`（`_PRODUCTION_VERIFIED=False`），`healthy` 不代表生产 usage 已放行。
 - CEO/调度/router allowlist 增加 `agy`，不改变既有 Harness 行为。
 - routed args 只生成 `--model <selection.model>`，拒绝非空用户原生参数。
 - `agy` 加入 `CLOUD_HARNESSES`，未知价格保持 NULL。
@@ -234,7 +234,7 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 - parser 不持久化 transcript 正文、thinking、tool call 或错误文本。
 - reader 以 native identity、Attempt 窗口和 selection 三者共同约束结果。
 
-**接口修复。** attestation CLI/provider 已支持 `--attest-agy-selection`、`--attest-agy-started-at`、`--attest-agy-finished-at`，并透传 `selection`/`started_at`/`finished_at` 到 reader；生产门禁仍为 false，需在 Phase 4 证据齐备后再开启并复验。
+**接口修复。** attestation CLI/provider 已支持 `--attest-agy-selection`、`--attest-agy-started-at`、`--attest-agy-finished-at`，并透传 `selection`/`started_at`/`finished_at` 到 reader；生产门禁仍为 false，需在 Phase 4 证据齐备后再开启并复验。已验证：默认生产门禁下 `read_agy_attestation(real_transcript)` 返回 `available=False, reason=reader_unavailable, tokens=None`；仅在测试内存中临时打开 gate 时，真实 E6 transcript 的 attestation 与 session reader 结果一致。
 
 ### Phase 3 — 真实 Herdr 取证
 
@@ -251,6 +251,8 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 **2026-12-19 direct `teamctl launch --kind agy` 实机验证（无外部 wrapper，E4 worker 路径）。** 使用 `teamctl launch --role developer --kind agy --name dev_agy_neon2 --agent-arg=--model --agent-arg=gemini-4-neon-high` 启动成功，Attempt `a28817f8-d290-4ab2-80b8-0e8454ff076e`（started `2026-12-19T09:37:35Z`，finished `2026-12-19T09:50:51Z`）。`herdr agent get` 返回 `agent_session.source=herdr:antigravity_cli`、opaque `value=266bdd9d-8097-42c8-af5a-6f38b988aefa`、`interactive_ready=true`，状态从 `working` 转为 `done`。新的 readiness 屏障在不使用外部延迟 wrapper 的情况下完成 Prompt 提交；`agy` developer 完成现有改动审计、编辑、定向测试与最终报告后，`teamctl complete` 成功。该验证未证明 `agent_session_path` 上报、`agent prompt --wait`、权限阻塞或会话恢复。
 
 **2026-12-19 E2 Skill 激活验证。** 只读 tester `agy_e2_tester` 确认 `agy` 会话 skills registry 自动发现 `.agents/skills/teamcraft` 与 `.agents/skills/teamcraft-ceo`；`CEO_PROTOCOL.md` 版本 `1.1.0`、SHA-256 `256baa3f…6451` 与 manifest 一致且 loader 退出 0；Skill 内相对引用全部解析成功；`agy` 暴露 `.agents/skills/*/SKILL.md` registry、`.agents/skills.json` 配置与 slash-command skill expansion（`--disable-slash-commands`），但没有独立 `agy skills` CLI 子命令。
+
+**2026-12-19 E2 rules 入口验证。** 在 `.teamcraft/e2-rules` 创建 `.agents/rules/e2-rules.md`、`AGENTS.md`、`GEMINI.md` 各带唯一 marker 后，以 agy 1.6.0 启动并询问已加载的 workspace rules：agy 自动列出 `AGENTS.md`（`E2_AGENTS_MD_OK`）与 `GEMINI.md`（`E2_GEMINI_MD_OK`）；`.agents/rules/e2-rules.md` **未自动加载**（需显式读取时才能看到 `E2_RULES_DIR_OK`）。因此实际 rules 入口记录为 workspace 根 `AGENTS.md` / `GEMINI.md`；`.agents/rules/*.md` 仅作为显式文件路径，不作为本项目自动加载入口。
 
 **2026-12-19 E3 agy CEO 初始化验证。** 在隔离临时项目 `.teamcraft/agy-ceo-e3` 中启动 agy CEO。首次启动被 folder-trust 提示阻塞，Herdr 返回 `agent_status=blocked`（Antigravity CLI requires permission to read, edit, and execute files here / Yes, I trust this folder）；确认信任后执行 `teamctl resume agy_ceo_e3 --prompt-action send` 成功。初始化记录为 `state=initialized`、协议 `1.1.0`、native session `f1802ffd-7c7b-4115-aa68-7fc41fa75240`、`receipt_source=assumed_default`、`identity_mode=native`。该验证同时证明了 folder-trust 类 `blocked` 的 Herdr 映射；工具权限请求的 blocked 映射已在后续 E4 `--mode accept-edits` 验证。
 
@@ -296,22 +298,25 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 - 价格必须附来源、抓取日期和精确模型名。
 - 真机、mock 和 synthetic 证据分栏记录。
 - 2026-12-19 现状：`agy_usage._PRODUCTION_VERIFIED` 保持 `False`；本机 Antigravity builtin `plans-and-billing.md` 只说明按 API pricing/配额计费，未给出 Gemini Neon/Helium 的数值费率；`agy usage --json` 只返回账户剩余配额，不提供单 Attempt token 对账。`gemini-4-neon-*` / `gemini-helium-*` 继续无价格（cost NULL），不得臆造或从其他模型价格推导。
+- 2026-12-19 真实 transcript token 语义取证（E6 Attempt `cf1210ed-caf5-47aa-b79e-c36c0efbd381`，conversation `102fa111-8afd-44af-92d4-314deef3ba20`，窗口 `14:17:06.581Z–14:19:44.716Z`，模型 `gemini-4-neon-high`）：4 条 `PLANNER_RESPONSE/MODEL/DONE` 的 raw 汇总为 `input_tokens=18501`、`cache_read_tokens=30175`、`output_tokens=1873`；按相加投影得到 `input_tokens=48676`、`total_tokens=50549`，与内存开启 gate 后 `read_agy_session` 完全一致，`read_agy_attestation` 与 `read_agy_session` 结果相同（ledger digest `023fcc8583abc072663dc8c3fe68ae7b865e2ba4ce3328e92b59305e0a52070a`）。该实测支持“uncached input + cache read = effective input”的相加解释，但仍缺少官方文档或可复核账单，不能单独满足门禁第 1 条。
+- ERROR/RUNNING 实测：扫描本机 transcript 发现 54 条 `PLANNER_RESPONSE/MODEL/ERROR` 行携带非零 token（示例 `input_tokens=2070, cache_read_tokens=91008, output_tokens=204, error_code=2`），24 条 `GENERIC/MODEL/RUNNING` 无 token 字段；未取得计费凭证，reader 继续对窗口内 ERROR/RUNNING 记录 fail-closed（`ledger_invalid`）。
+- 门禁结论：第 1 条（官方/账单语义）、第 2 条（ERROR/RUNNING 计费）、第 5 条（与 harness usage 或账单对账；`agy usage --json` 只有配额）仍不满足，所以 `_PRODUCTION_VERIFIED=False`、价格保持 NULL；Attestation 的真实 transcript 投影已在内存 gate 下验证一致，但不能绕过生产门禁。`AGY_COMPATIBLE_VERSIONS={"1.6.0"}` 仅表示 E1–E8 适配契约通过，不代表 usage 生产门禁放行。
 
 ## 6. 未决风险
 
 | 风险 | 当前状态 | 默认处理 |
 |---|---|---|
-| `herdr agent get` 对 `agy` 的真实 source/value/path | source/value 已由两次实机验证；path 上报和恢复待验 | worker native-session 已启用；CEO/恢复门禁未放行 |
+| `herdr agent get` 对 `agy` 的真实 source/value/path | source/value 已实机验证；`--conversation` 同 ID 恢复已验证；`agent_session_path` 仍未上报 | worker/CEO native-session 已启用；`agent_session_path` 继续 fail-closed，不猜测路径 |
 | 启动后 prompt readiness 和活动 gate | direct teamctl launch + `--wait` 修复 + `--no-server` 双 worker + 工具权限 blocked + `--conversation` 恢复均已实测 | 保持有界等待/不清除 `agent_session_path` 未上报风险 |
 | 权限 prompt 的 blocked 检测 | folder-trust 与 `--mode accept-edits` 工具权限请求均已验证为 blocked；默认 `auto` 仍会自动批准编辑与安全命令 | 严格审批环境使用显式非 auto 模式并暂停自动派工 |
 | E5 真实 Wake 投递 | 已在隔离项目用 `--target-ceo-name agy_ceo_wake` 完成 submitted → acknowledged → processed | 保留默认 target `ceo` 兼容并提供非默认 CEO 名称支持 |
 | 完整会话恢复 | 新 pane `agy --conversation <id>` 已恢复同一 conversation id 并响应 `RECOVERED`；`agent_session_path` 未上报 | 恢复路径使用显式 conversation id/fail-closed，不盲重发 |
-| `input_tokens` 与 cache 的包含关系 | 未取证 | production reader unavailable |
-| ERROR/RUNNING token 是否计费 | 未取证 | 含此类记录的窗口 unavailable |
+| `input_tokens` 与 cache 的包含关系 | 真实 E6 transcript 的 4 条 DONE 记录与 reader 相加投影完全一致；仍缺官方文档/账单确认 | production reader 保持 closed |
+| ERROR/RUNNING token 是否计费 | 实测 ERROR 行携带 token（54 条）、RUNNING GENERIC 无 token；无计费凭证 | 含 ERROR/RUNNING PLANNER_RESPONSE 的窗口保持 unavailable |
 | conversation 内多模型 | 已观测 | Attempt 窗口内多模型 fail-closed |
 | transcript schema 随版本变化 | 高风险 | 精确版本 allowlist，字段严格校验 |
-| `gemini-helium-medium` 和 `gemini-4-neon-*` 价格 | 未知 | cost NULL |
-| Skill/rules 的真实激活 | E2 已验证 `.agents/skills` registry 发现与协议引用；rules 入口激活仍需按项目验证 | 新项目按 E2 证据放行，rules 异常时 fail-closed |
+| `gemini-helium-medium` 和 `gemini-4-neon-*` 价格 | 本机 builtin 文档无数值费率，无官方价格快照 | cost NULL，不臆造 |
+| Skill/rules 的真实激活 | E2 已验证 `.agents/skills` registry 与协议引用；rules 入口 `AGENTS.md` / `GEMINI.md` 自动加载已实测；`.agents/rules/*.md` 在 1.6.0 未自动加载 | 新项目使用 `AGENTS.md`/`GEMINI.md`，不把 `.agents/rules` 当自动入口 |
 
 ## 7. Phase 0 证据索引
 
@@ -341,19 +346,19 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 | E4 | 真实派工 | 完成一次 `launch` 和 `prompt`，记录 `pending → sending → submitted\|unknown`、活动 gate、settled 状态及身份核验 |
 | E5 | 真实 Wake | 完成一次 `ceo.wake` 投递。有确认通道时保存确认，没有时保持 `unknown` |
 | E6 | 真实验证与交付 | 已保存 agy 输出 WorkerReport、verifier pass、commit/diff 与 local_only 交付证据 |
-| E7 | Real 与 Mock 分栏 | 同一场景的真实、mock 和 synthetic 结果分开登记，附 harness、版本、hash、时间和 origin；已补分栏表，待独立复核 |
-| E8 | 协议零漂移 | `1.1.0 / 256baa3f…6451` 在 canonical、运行时加载路径和受管副本中全部 `MATCH` |
+| E7 | Real 与 Mock 分栏 | 已补 Real / Mock / Synthetic 分栏表；独立 tester `agy_e7_final` 最终复核 verdict **PASS**（report digest `969c71bf10cb3f52a3e110d770be8d877f8c3c7fa2cca79bc9ab27126e8ae924`） |
+| E8 | 协议零漂移 | `1.1.0 / 256baa3f…6451` 在 canonical、运行时加载路径、vendored core 与受管副本中全部 `MATCH`；独立复核 PASS |
 
-E1 的本机版本与 hash 已在 Phase 0 取得。E3/E4/E5 的实机证据已登记；E6 仅为 Hybrid（真实 worktree 编辑 + 脚本合成 WorkerReport/验证/审批），不符合“真实 WorkerReport”的严格验收；E2 的 rules 入口激活未独立验证；E7 需要按下方分栏表登记且独立 tester 复核；E8 协议核对已 `MATCH`，但仍需将上述开放项关闭后才算全部退出。
+E1–E8 已完成独立复核：`agy_e7_final` 给出 **PASS**，并确认 E6 真实 agy WorkerReport/verifier/commit/local-only done、E2 rules、E4 blocked/recovery、E5 Wake、E7 分栏表与 E8 全副本协议 MATCH；仓库根与 `.teamcraft` 均无 `.claude` 协议副本。
 
 ### E7 Real / Mock / Synthetic 分栏登记
 
 | 场景 | Real | Mock / Synthetic | 证据位置 |
 |---|---|---|---|
 | E1 版本/hash | `agy 1.6.0`, `9889c696…a74a4f` | — | 本文 Phase 0 |
-| E2 Skill/rules | `.agents/skills` registry、协议引用实测；rules 入口未独立验证 | 单元/离线测试 | 本文 E2；rules 标 OPEN |
+| E2 Skill/rules | `.agents/skills` registry、协议引用、`AGENTS.md`/`GEMINI.md` 自动加载实测；`.agents/rules` 未自动加载 | 单元/离线测试 | 本文 E2 + `.teamcraft/e2-rules` |
 | E3 CEO 初始化 | agy CEO `agy_ceo_e3` 初始化 native session | — | 本文 E3 |
 | E4 teamctl launch/`--wait`/`--no-server`/blocked/recovery | DB/agent 记录、双 worker、原始 Herdr blocked 与 `--conversation` | 单元测试 mock | 本文 E4 + `.teamcraft` 临时 DB |
 | E5 Wake | `agy_ceo_wake` submitted → acknowledged → processed | mock wake tests | `.teamcraft/agy-wake-e5c` + 本文 E5 |
 | E6 verify/deliver | `teamctl launch --delivery local_only`；真实 agy worktree 编辑；agy 输出 final WorkerReport；teamctl verifier/commit/ship/accept | 早期 `.teamcraft/agy-e6-live2` 的 Hybrid 尝试作为历史脚本证据保留，不作为真实 E6 验收 | 当前 DB + 本文 E6 |
-| E7/E8 | E8 canonical/vendored/受管副本协议 hash 实查 MATCH | 独立 tester 报告 `ISSUES`（文档/E6 分类/原始证据/过期章节） | 本文 + tester report |
+| E7/E8 | E8 canonical/vendored/受管副本协议 hash 全部 MATCH；E7 证据与 E6 真实链路复核通过 | 独立 tester `agy_e7_final` 最终报告 **PASS**（此前 ISSUES 项已修复） | 本文 + tester report |
