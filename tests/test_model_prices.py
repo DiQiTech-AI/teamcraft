@@ -144,7 +144,22 @@ class DefaultCatalogTests(unittest.TestCase):
             "unknown-cloud-model", harness="claude"))
         self.assertTrue(model_prices.is_cloud_model(
             "gemini-4-neon-high", harness="agy"))
-        self.assertNotIn("gemini-4-neon", model_prices.default_price_snapshots())
+        for unpriced in (
+            "gemini-4-neon",
+            "gemini-4-neon-low",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "google/gemini-4-neon-high",
+            "gemini-helium",
+            "gemini-helium-low",
+            "gemini-helium-medium",
+            "gemini-helium-high",
+            "gemini-helium-xhigh",
+            "google/gemini-helium-medium",
+        ):
+            self.assertNotIn(unpriced, model_prices.default_price_snapshots())
+            self.assertIsNone(model_prices.default_price_snapshot(unpriced))
         self.assertFalse(model_prices.is_cloud_model(
             "Qwen4-35B-A3B", harness="opencode"))
         self.assertFalse(model_prices.is_cloud_model("unknown-model"))

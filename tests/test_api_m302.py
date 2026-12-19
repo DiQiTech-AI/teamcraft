@@ -823,6 +823,57 @@ class PopulatedReadTests(PopulatedM302Fixture):
         self.assertNotIn("must-stay-private", response.text)
         self.assertEqual(self.assert_ok(self.get(f"/api/v1/projects/{other.id}/roster"))["items"], [])
 
+    def test_roster_agy_configured_model_and_truthful_provider_fallback(self):
+        project_id = self.fixture["project"].id
+        task_id = self.fixture["task_ship"].id
+        attempt_id = self.fixture["attempt_ship"].id
+        session_id = self.fixture["session_ship"].id
+        conn = self.rw()
+        try:
+            with storage.transaction(conn):
+                conn.execute("DELETE FROM members")
+                rows = [
+                    ("agy_flag", "agy", json.dumps(["--model", "gemini-4-neon-high"]), None),
+                    ("agy_eq", "agy", json.dumps(["--model=gemini-helium-medium"]), None),
+                    ("agy_bare", "agy", json.dumps([]), None),
+                    ("agy_foreign", "agy", json.dumps(["--model", "other/custom"]), None),
+                    ("open_dev", "opencode", json.dumps(["--auto"]),
+                     json.dumps({"model": "qwen4/Qwen4-35B-A3B"})),
+                ]
+                for index, (name, kind, args_json, oc_cfg) in enumerate(rows, start=1):
+                    conn.execute(
+                        "INSERT INTO members (name, role, responsibility, kind, task,"
+                        " ownership_json, read_only, cwd, from_pane_id, pane_id, terminal_id,"
+                        " agent_session_json, agent_args_json, opencode_config_content,"
+                        " direction, start_timeout_ms, phase,"
+                        " prompt_may_have_been_delivered, live_state, error, task_id,"
+                        " attempt_id, session_id, created_at, updated_at)"
+                        " VALUES (?, 'developer', 'test', ?, 'work', '[]', 0, ?, NULL,"
+                        " 'pane-ship', 'term-ship', NULL, ?, ?, 'right', 30000,"
+                        " 'prompt_submitted', 1, 'idle', NULL, ?, ?, ?, ?, ?)",
+                        (name, kind, self.root, args_json, oc_cfg,
+                         task_id, attempt_id, session_id, index, index),
+                    )
+        finally:
+            conn.close()
+        items = {
+            item["name"]: item
+            for item in self.assert_ok(self.get(f"/api/v1/projects/{project_id}/roster"))["items"]
+        }
+        self.assertEqual(items["agy_flag"]["configured_model"], "gemini-4-neon-high")
+        self.assertEqual(items["agy_flag"]["model"], "gemini-4-neon-high")
+        self.assertEqual(items["agy_flag"]["provider"], "google")
+        self.assertEqual(items["agy_eq"]["configured_model"], "gemini-helium-medium")
+        self.assertEqual(items["agy_eq"]["model"], "gemini-helium-medium")
+        self.assertEqual(items["agy_eq"]["provider"], "google")
+        self.assertIsNone(items["agy_bare"]["configured_model"])
+        self.assertIsNone(items["agy_bare"]["model"])
+        self.assertEqual(items["agy_bare"]["provider"], "google")
+        self.assertEqual(items["agy_foreign"]["configured_model"], "other/custom")
+        self.assertIsNone(items["agy_foreign"]["provider"])
+        self.assertEqual(items["open_dev"]["configured_model"], "qwen4/Qwen4-35B-A3B")
+        self.assertEqual(items["open_dev"]["provider"], "qwen4")
+
     def test_projects_same_source(self) -> None:
         body = self.assert_ok(self.get("/api/v1/projects"))
         self.assertEqual(body["page"]["total"], 1)
@@ -1099,7 +1150,10 @@ class PopulatedReadTests(PopulatedM302Fixture):
         self.assertTrue(protocol["available"])
         self.assertEqual(protocol["protocol_version"], "1.0.0")
         self.assertEqual(len(protocol["sha256"]), 64)
-        self.assertEqual(protocol["harnesses"], {"codex": "available", "opencode": "available"})
+        self.assertEqual(
+            protocol["harnesses"],
+            {"codex": "available", "opencode": "available", "agy": "available"},
+        )
 
     def test_ceo_view_without_initialization_or_protocol(self) -> None:
         conn = self.rw()
@@ -1112,7 +1166,10 @@ class PopulatedReadTests(PopulatedM302Fixture):
         protocol = view["protocol"]
         self.assertFalse(protocol["available"])
         self.assertIsNone(protocol["protocol_version"])
-        self.assertEqual(protocol["harnesses"], {"codex": "missing", "opencode": "missing"})
+        self.assertEqual(
+            protocol["harnesses"],
+            {"codex": "missing", "opencode": "missing", "agy": "missing"},
+        )
 
 
 # ---------------------------------------------------------------------------

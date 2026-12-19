@@ -771,3 +771,72 @@ class ExplicitCatalogLocalityTests(unittest.TestCase):
         self.assertEqual(project_view["savings"]["locality_unknown_records"], 0)
         self.assertEqual(
             project_view["savings"]["estimated_saved_tokens"], self.TOTAL)
+
+
+class UnavailableAttemptMetadataTests(unittest.TestCase):
+    """Unavailable Attempts keep safe harness/model/locality metadata."""
+
+    def test_unavailable_codex_attempt_is_grouped_as_cloud_model(self):
+        with tempfile.TemporaryDirectory(prefix="tc-usage-meta-") as tmp:
+            root = Path(tmp)
+            db = root / "teamcraft.db"
+            storage.migrate_to_head(db)
+            conn = storage.connect(db)
+            self.addCleanup(conn.close)
+            clock = _Clock()
+            project = domain.create_project(
+                conn, "meta", str(root), clock=clock)
+            task = domain.create_task(
+                conn, project.id, "meta", clock=clock)
+            task = domain.apply_task_event(
+                conn, task.id, "dependencies_satisfied",
+                expected_version=task.version, clock=clock)
+            attempt = domain.create_attempt(
+                conn, task.id, expected_version=task.version, clock=clock)
+            with storage.transaction(conn):
+                conn.execute(
+                    "INSERT INTO members (name, role, responsibility, kind, task,"
+                    " cwd, agent_args_json, phase, task_id, attempt_id,"
+                    " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ("dev_codex", "developer", "", "codex", "meta",
+                     str(root), '["-m", "gpt-6.3-astra", "--no-daemon"]',
+                     "completed", task.id, attempt.id, 1, 1))
+            for kind, payload in (
+                ("usage.collection_requested", {
+                    "schema_version": 1, "attempt_id": attempt.id,
+                    "status": attempt.status, "finished_at": attempt.finished_at,
+                }),
+                ("usage.collection_finalized", {
+                    "schema_version": 1, "attempt_id": attempt.id,
+                    "harness": "codex", "native_session_id": None,
+                    "status": "unavailable", "reason_code": "identity_missing",
+                    "binding_event_id": None, "ledger_digest": None,
+                    "usage_id": None,
+                }),
+            ):
+                events.append_event(
+                    conn, kind, project_id=project.id, task_id=task.id,
+                    attempt_id=attempt.id, payload_json=json.dumps(payload),
+                    clock=clock)
+            strict = usage.strict_task_records(conn, project.id, task.id)
+            self.assertEqual(len(strict), 1)
+            record = strict[0]
+            self.assertEqual(record.precision, "unavailable")
+            self.assertEqual(record.harness, "codex")
+            self.assertEqual(record.provider, "openai")
+            self.assertEqual(record.model, "gpt-6.3-astra")
+            self.assertEqual(record.locality, "cloud")
+            self.assertIsNone(record.total_tokens)
+            view = _task_usage_view(
+                QueryService(db), task.id, role=None, locality=None,
+                precision=None, since=None, until=None)
+            item, = view["items"]
+            self.assertEqual(
+                (item["harness"], item["provider"], item["model"],
+                 item["locality_label"], item["precision"]),
+                ("codex", "openai", "gpt-6.3-astra", "cloud", "unavailable"))
+            self.assertIn("codex", view["breakdown"]["by_harness"])
+            self.assertIn("gpt-6.3-astra", view["breakdown"]["by_model"])
+            self.assertEqual(view["savings"]["cloud_records"], 1)
+            self.assertEqual(view["savings"]["local_records"], 0)
+            self.assertIsNone(view["savings"]["cloud_tokens"]["known_sum"])

@@ -1152,6 +1152,32 @@ def _opencode_worker_ledger(identity, root):
         selection=identity.selection)
 
 
+def _agy_model_from_args(args_value: list[str]) -> str | None:
+    """Derive a safe non-routed Antigravity model from explicit launch args.
+
+    Accepted forms (exact, with no extra or conflicting flags):
+    - ``["--model", "<safe-agy-model>"]``
+    - ``["--model=<safe-agy-model>"]``
+
+    Empty args return ``None``.  Any other argument shape — duplicate/conflicting
+    flags, session resume/continue flags, permission flags, or non-``gemini-*``
+    model names — raises ``ValueError``.
+    """
+    if not args_value:
+        return None
+    from .agy_usage import is_agy_model
+
+    if len(args_value) == 2 and args_value[0] == "--model":
+        model = args_value[1]
+    elif len(args_value) == 1 and args_value[0].startswith("--model="):
+        model = args_value[0][len("--model="):]
+    else:
+        raise ValueError("ambiguous agy launch arguments")
+    if not is_agy_model(model):
+        raise ValueError("unsafe agy model argument")
+    return model
+
+
 def _agy_worker_ledger(identity, _root):
     from .agy_usage import read_agy_session
 
@@ -1338,9 +1364,18 @@ def _worker_binding(conn, project_id, attempt):
                 "agent", "start", name, "--kind", kind, "--pane", pane]
                 or (argv[argv.index("--")+1:] if "--" in argv else []) != args_value):
             raise ValueError("worker launch arguments changed")
-    if kind == HARNESS_AGY and selection is not None:
-        if args_value != ["--model", selection.get("model")]:
-            raise ValueError("worker launch arguments changed")
+    if kind == HARNESS_AGY:
+        if selection is not None:
+            if args_value != ["--model", selection.get("model")]:
+                raise ValueError("worker launch arguments changed")
+        else:
+            derived_model = _agy_model_from_args(args_value)
+            if derived_model is not None:
+                selection = {
+                    "harness": HARNESS_AGY,
+                    "provider": "google",
+                    "model": derived_model,
+                }
     if kind == HARNESS_CODEX and any(arg in ("resume", "fork") for arg in args_value):
         raise ValueError("shared worker ledger")
     transport = max(15, prompt["timeout_ms"] / 1000 + 5) if prompt.get("wait") else 15
@@ -1590,12 +1625,16 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
                     or not all(isinstance(x, str) for x in native_args)
                     or any(x not in ("--auto", "--standalone") for x in native_args)):
                 return ambiguous
-        elif selection is not None:
-            if native_args != ["--model", selection.get("model")]:
+        elif kind == HARNESS_AGY:
+            if (not isinstance(native_args, list)
+                    or not all(isinstance(x, str) for x in native_args)):
                 return ambiguous
-        elif (not isinstance(native_args, list)
-              or not all(isinstance(x, str) for x in native_args)):
-            return ambiguous
+            if selection is not None:
+                model = selection.get("model")
+                if native_args not in (["--model", model], [f"--model={model}"]):
+                    return ambiguous
+            elif native_args:
+                return ambiguous
     return _Identity(kind, native, role if role in ("ceo", "verifier") else "worker",
                      locality, session=session, terminal=terminal, pane=pane,
                      project_root=project_root, started_at=attempt.started_at,

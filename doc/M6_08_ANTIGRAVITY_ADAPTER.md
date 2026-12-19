@@ -13,7 +13,7 @@
 |---|---|
 | Phase 0 | E1 已记录版本和 hash |
 | Phase 1/2 | 适配和隔离 reader 已离线实现，生产 usage 与 cost 仍为 NULL |
-| Phase 3 | worker direct `teamctl launch --kind agy` + 原生会话身份 + readiness 屏障已实机验证（无 wrapper，Gemini Neon High）；E2、E3、E5、E6 及独立验收仍开放；blocked 权限映射与恢复未验证 |
+| Phase 3 | worker direct `teamctl launch --kind agy` + 原生会话身份 + readiness 屏障、E2 Skill 激活、E3 agy CEO 初始化、E4 resume inspect 与 folder-trust `blocked` 映射、`--wait` 故障语义、`--no-server` 基础启动均已实机验证（Gemini Neon High）；E5、E6、工具权限 blocked 与独立验收仍开放 |
 | Phase 4 | token 语义与价格待核对。E7、E8 也尚未关闭 |
 
 第 1 节和第 7 节仅描述 Phase 0。第 5 节单列真实试验，未证实的能力保持 `unknown` 或 fail-closed。
@@ -250,34 +250,47 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 
 **2026-12-19 direct `teamctl launch --kind agy` 实机验证（无外部 wrapper，E4 worker 路径）。** 使用 `teamctl launch --role developer --kind agy --name dev_agy_neon2 --agent-arg=--model --agent-arg=gemini-4-neon-high` 启动成功，Attempt `a28817f8-d290-4ab2-80b8-0e8454ff076e`（started `2026-12-19T09:37:35Z`，finished `2026-12-19T09:50:51Z`）。`herdr agent get` 返回 `agent_session.source=herdr:antigravity_cli`、opaque `value=266bdd9d-8097-42c8-af5a-6f38b988aefa`、`interactive_ready=true`，状态从 `working` 转为 `done`。新的 readiness 屏障在不使用外部延迟 wrapper 的情况下完成 Prompt 提交；`agy` developer 完成现有改动审计、编辑、定向测试与最终报告后，`teamctl complete` 成功。该验证未证明 `agent_session_path` 上报、`agent prompt --wait`、权限阻塞或会话恢复。
 
+**2026-12-19 E2 Skill 激活验证。** 只读 tester `agy_e2_tester` 确认 `agy` 会话 skills registry 自动发现 `.agents/skills/teamcraft` 与 `.agents/skills/teamcraft-ceo`；`CEO_PROTOCOL.md` 版本 `1.1.0`、SHA-256 `256baa3f…6451` 与 manifest 一致且 loader 退出 0；Skill 内相对引用全部解析成功；`agy` 暴露 `.agents/skills/*/SKILL.md` registry、`.agents/skills.json` 配置与 slash-command skill expansion（`--disable-slash-commands`），但没有独立 `agy skills` CLI 子命令。
+
+**2026-12-19 E3 agy CEO 初始化验证。** 在隔离临时项目 `.teamcraft/agy-ceo-e3` 中启动 agy CEO。首次启动被 folder-trust 提示阻塞，Herdr 返回 `agent_status=blocked`（Antigravity CLI requires permission to read, edit, and execute files here / Yes, I trust this folder）；确认信任后执行 `teamctl resume agy_ceo_e3 --prompt-action send` 成功。初始化记录为 `state=initialized`、协议 `1.1.0`、native session `f1802ffd-7c7b-4115-aa68-7fc41fa75240`、`receipt_source=assumed_default`、`identity_mode=native`。该验证同时证明了 folder-trust 类 `blocked` 的 Herdr 映射；工具权限请求的 blocked 映射仍待验证。
+
 直接启动复验状态：
 
-- `agent start` 与 interactive readiness：worker 路径已验证（`dev_agy_neon2`）。
+- `agent start` 与 interactive readiness：worker 与 CEO 路径均已验证（`dev_agy_neon2`、`agy_ceo_e3`）。
 - `agent get` 的 `agent_session.source` / opaque value / `interactive_ready`：已验证；可选 `agent_session_path` 未上报/未验证。
 - Prompt 活动与 settled 状态：worker direct launch 已验证 `working → done`；`--wait` 模式未验证。
-- 权限请求 blocked 映射：未验证；本机默认 Auto mode 已观察到自动批准编辑与安全命令。
-- 恢复后保持同一 conversation identity：未验证。
-- E2 Skill 激活、E3 CEO 初始化、E5 Wake、E6 真实验证/交付：仍开放。
+- 权限请求 blocked 映射：folder-trust 提示已验证为 `blocked`；本机默认 Auto mode 仍会自动批准编辑与安全命令，工具权限 blocked 未验证。
+- 恢复后保持同一 conversation identity：已用 `teamctl resume agy_e2_tester` 默认 inspect 验证“submitted prompt inspected without resending”；完整“进程/会话恢复同一 conversation identity”仍待验证。
+- E4 `--wait`、`--no-server`、E5 Wake、E6 真实验证/交付：仍开放。
+
+**2026-12-19 E4 `--wait` 验证。** 使用 `teamctl launch --role tester --kind agy --wait --timeout-ms 30000` 时，Herdr 返回 `agent_prompt_stalled`（“no observed working or blocked state within 5000 ms; current status is idle”），但 Prompt 实际已送达并在随后完成（pane 显示 OK，`agent_status=done`）。TeamCraft 按契约将成员记录为 `prompt_ambiguous`，未自动重发，随后通过人工 inspect / release 清理。初始结论：对 agy 默认使用 `wait=False`，`--wait` 不能作为可靠成功回执；后续需要将 Herdr `agent_prompt_stalled` 与真实 Prompt 投递分离处理。
+
+**2026-12-19 E4 `--no-server` 验证。** 通过原始 Herdr：
+`herdr agent start agy_noserver_trial --kind agy --pane <pane> -- --model gemini-4-neon-high --no-server` 成功（`interactive_ready=true`），Prompt 送达后返回 OK，`agent_status=done`，`agent_session` source 仍为 `herdr:antigravity_cli`（value `663b714a-de8e-4543-be03-c3c58b93ff6e`），随后 pane 已清理。当前仅验证单 agent 基础可用；多 worker 并发隔离、hook 上报和恢复差异仍未验证。注意 `teamctl` 的非 routed agy native 绑定目前只接受精确 `--model` 参数，若需把 `--no-server` 作为 teamctl 启动参数，需要扩展安全参数白名单与测试。
+
+**E5 Wake 当前阻塞。** 真实 Wake 需要一个名为 `ceo` 的已初始化 CEO；当前 Herdr 会话中的主 CEO 已占用名称 `ceo`，因此在同一 Herdr 会话内无法再启动一个名为 `ceo` 的临时 agy CEO 来测试默认 target `ceo` 的 `wake-dispatch`。需要在独立 Herdr 会话或主 CEO 空闲/关闭后的隔离环境中完成 E5 真实 Wake 投递；本轮未伪造该证据。
 
 ### Phase 4 — Token 和价格验证
 
 - 完成 3.2 的五项生产证据后才能把 `_PRODUCTION_VERIFIED` 改为 true。
 - 价格必须附来源、抓取日期和精确模型名。
 - 真机、mock 和 synthetic 证据分栏记录。
+- 2026-12-19 现状：`agy_usage._PRODUCTION_VERIFIED` 保持 `False`；本机 Antigravity builtin `plans-and-billing.md` 只说明按 API pricing/配额计费，未给出 Gemini Neon/Helium 的数值费率；`agy usage --json` 只返回账户剩余配额，不提供单 Attempt token 对账。`gemini-4-neon-*` / `gemini-helium-*` 继续无价格（cost NULL），不得臆造或从其他模型价格推导。
 
 ## 6. 未决风险
 
 | 风险 | 当前状态 | 默认处理 |
 |---|---|---|
 | `herdr agent get` 对 `agy` 的真实 source/value/path | source/value 已由两次实机验证；path 上报和恢复待验 | worker native-session 已启用；CEO/恢复门禁未放行 |
-| 启动后 prompt readiness 和活动 gate | direct teamctl launch 已有界等待 `interactive_ready` 并验证 `working → done`；`--wait` 未验 | 继续验证超时、`blocked` 与恢复 |
-| 权限 prompt 的 blocked 检测 | 本机默认 Auto，blocked 未验证 | 严格审批环境暂停派工 |
+| 启动后 prompt readiness 和活动 gate | direct teamctl launch 已有界等待 `interactive_ready` 并验证 `working → done`；`--wait` 触发 `agent_prompt_stalled`，默认应使用 `wait=False`；`--no-server` 单 agent 基础可用 | 继续验证并发隔离、超时、工具权限 blocked 与恢复 |
+| 权限 prompt 的 blocked 检测 | folder-trust 入口已验证为 blocked；工具权限与默认 Auto 策略仍未验证 | 严格审批环境暂停派工 |
+| E5 真实 Wake 投递 | 当前同一 Herdr 会话已存在 CEO `ceo`，临时 agy CEO 无法复用该名称（Herdr 名称唯一），wake-dispatch 默认 target 为 `ceo` | 在独立 Herdr 会话或主 CEO 关闭后的隔离环境验证，不伪造证据 |
 | `input_tokens` 与 cache 的包含关系 | 未取证 | production reader unavailable |
 | ERROR/RUNNING token 是否计费 | 未取证 | 含此类记录的窗口 unavailable |
 | conversation 内多模型 | 已观测 | Attempt 窗口内多模型 fail-closed |
 | transcript schema 随版本变化 | 高风险 | 精确版本 allowlist，字段严格校验 |
 | `gemini-helium-medium` 和 `gemini-4-neon-*` 价格 | 未知 | cost NULL |
-| Skill/rules 的真实激活 | 只有静态证据 | E2 实机验证后放行 |
+| Skill/rules 的真实激活 | E2 已验证 `.agents/skills` registry 发现与协议引用；rules 入口激活仍需按项目验证 | 新项目按 E2 证据放行，rules 异常时 fail-closed |
 
 ## 7. Phase 0 证据索引
 

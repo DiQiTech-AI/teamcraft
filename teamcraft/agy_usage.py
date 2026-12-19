@@ -69,6 +69,40 @@ class AgyUsage:
     attested_model: str | None = None
     attested_response_at: str | None = None
 
+    def to_record(self, *, role: str = "worker", task_id: str | None = None,
+                  attempt_id: str | None = None,
+                  recorded_at: str | None = None,
+                  harness: str = "agy"):
+        """Project onto the M5-04 UsageRecord shape (source = harness ledger)."""
+        from . import usage
+
+        effective = recorded_at if recorded_at is not None else self.recorded_at
+        if not effective:
+            raise ValidationError(
+                "ledger carries no usable timestamp; pass recorded_at explicitly")
+        if not self.available:
+            return usage.UsageRecord(
+                role=role, source=usage.HARNESS_SESSION_LEDGER_SOURCE,
+                precision="unavailable", harness=harness,
+                provider=None, model=None, locality=None,
+                input_tokens=None, output_tokens=None, total_tokens=None,
+                cache_tokens=None, response_count=None, wake_count=None,
+                elapsed_ms=None, cost_microunits=None, currency=None,
+                price_version=None, task_id=task_id, attempt_id=attempt_id,
+                recorded_at=effective)
+        return usage.UsageRecord(
+            role=role, source=usage.HARNESS_SESSION_LEDGER_SOURCE,
+            precision="exact", harness=harness,
+            provider=self.provider, model=self.model,
+            locality=None,
+            input_tokens=self.input_tokens, output_tokens=self.output_tokens,
+            total_tokens=self.total_tokens,
+            cache_tokens=self.cached_input_tokens,
+            response_count=self.response_count, wake_count=None,
+            elapsed_ms=None, cost_microunits=None, currency=None,
+            price_version=None, task_id=task_id, attempt_id=attempt_id,
+            recorded_at=effective)
+
 
 def _unavailable(reason: str, *, consumed: int = 0) -> AgyUsage:
     return AgyUsage(

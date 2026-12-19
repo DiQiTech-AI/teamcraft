@@ -975,9 +975,20 @@ def _strict_usage_rows(
             projected[sealed] = usage._with_billing(
                 replace(sealed, locality=place), bills)
         elif status in TERMINAL_ATTEMPT_STATUSES or requested or marker is not None:
-            missing.append(usage.UsageRecord(
+            metadata = usage._attempt_usage_metadata(conn, aid)
+            unavailable = usage.UsageRecord(
                 role=role, source=usage.HARNESS_SESSION_LEDGER_SOURCE, precision="unavailable",
-                locality=place, task_id=tid, attempt_id=aid, recorded_at=finished or created))
+                harness=metadata["harness"], provider=metadata["provider"],
+                model=metadata["model"], locality=place, task_id=tid,
+                attempt_id=aid, recorded_at=finished or created)
+            if unavailable.locality is None and metadata["harness"] is not None:
+                if not route_catalog_read:
+                    route_catalog_read = True
+                    route_catalog = usage._project_route_catalog(conn, project_id)
+                unavailable = replace(
+                    unavailable,
+                    locality=usage._locality_fallback_place(route_catalog, unavailable))
+            missing.append(unavailable)
     return ([(projected[r], r) for r in rows if r in projected]
             + [(r, None) for r in missing])
 
@@ -1723,6 +1734,10 @@ class QueryService:
                             or (runtime and runtime["agent_provider"]))
                 if not provider and row["kind"] == "opencode" and configured and "/" in configured:
                     provider = configured.split("/", 1)[0]
+                elif not provider and row["kind"] == "agy" and (
+                        not configured or "/" not in configured
+                        or configured.split("/", 1)[0] == "google"):
+                    provider = "google"
                 member.update(
                     configured_model=configured, reported_model=reported,
                     model=None if degraded else (reported or configured),
@@ -1838,7 +1853,7 @@ class QueryService:
         harnesses: dict[str, str] = {}
         version: str | None = None
         digest: str | None = None
-        for harness in ("codex", "opencode"):
+        for harness in ("codex", "opencode", "agy"):
             try:
                 snapshot = discover_protocol(repo_path, harness)
             except ProtocolError:

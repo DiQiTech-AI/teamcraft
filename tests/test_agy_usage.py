@@ -228,6 +228,33 @@ class AgyUsageTests(unittest.TestCase):
         self.assertTrue(ok.available, ok.reason)
         self.assertEqual(conflict.reason, "ledger_refused")
 
+    def test_to_record_projects_exact_and_unavailable_with_null_cost(self):
+        from teamcraft.errors import ValidationError
+
+        self.write([row()])
+        exact = self.read()
+        record = exact.to_record(task_id="t-1", attempt_id="a-1")
+        self.assertEqual(record.harness, "agy")
+        self.assertEqual(record.provider, "google")
+        self.assertEqual(record.model, "gemini-4-neon-high")
+        self.assertEqual(record.precision, "exact")
+        self.assertEqual(record.input_tokens, 13)
+        self.assertEqual(record.cache_tokens, 3)
+        self.assertEqual(record.output_tokens, 2)
+        self.assertEqual(record.total_tokens, 15)
+        self.assertIsNone(record.cost_microunits)
+        self.assertIsNone(record.currency)
+        self.assertIsNone(record.price_version)
+
+        closed = agy_usage.read_agy_session(SESSION, brain_root=self.root)
+        with self.assertRaises(ValidationError):
+            closed.to_record()
+        unavailable = closed.to_record(recorded_at=FINISH)
+        self.assertEqual(unavailable.precision, "unavailable")
+        self.assertEqual(unavailable.harness, "agy")
+        self.assertIsNone(unavailable.total_tokens)
+        self.assertIsNone(unavailable.cost_microunits)
+
 
 if __name__ == "__main__":
     unittest.main()

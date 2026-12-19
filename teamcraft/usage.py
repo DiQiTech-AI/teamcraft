@@ -1083,6 +1083,72 @@ def _locality_fallback_place(catalog: Any, record: UsageRecord | None) -> str | 
     return None
 
 
+def _attempt_usage_metadata(conn: storage.TeamCraftConnection,
+                            attempt_id: str) -> dict[str, str | None]:
+    """Safe harness/provider/model metadata for an unavailable Attempt record.
+
+    The collector may be unable to seal an Attempt's usage (for example a
+    missing native session or a closed harness reader), but the durable member
+    launch already records which harness/model the operator selected.  Keep
+    that metadata on the synthetic ``unavailable`` record so grouping and the
+    console can still identify a cloud/local model without inventing any
+    quantities.  Unknown or malformed metadata stays NULL.
+    """
+    row = conn.execute(
+        "SELECT kind, agent_args_json, opencode_config_content"
+        " FROM members WHERE attempt_id=? ORDER BY name LIMIT 1",
+        (attempt_id,)).fetchone()
+    if row is None:
+        return {"harness": None, "provider": None, "model": None}
+    try:
+        harness = _safe_name(row[0], "harness", optional=True)
+    except ValidationError:
+        harness = None
+    model: str | None = None
+    try:
+        args = json.loads(row[1] or "[]")
+    except (TypeError, ValueError):
+        args = []
+    if isinstance(args, list):
+        for index, arg in enumerate(args):
+            if not isinstance(arg, str):
+                continue
+            if arg in ("--model", "-m"):
+                if index + 1 < len(args) and isinstance(args[index + 1], str):
+                    model = args[index + 1]
+                    break
+            elif arg.startswith("--model="):
+                model = arg.partition("=")[2]
+                break
+            elif arg.startswith("-m="):
+                model = arg.partition("=")[2]
+                break
+    if model is None and isinstance(row[2], str) and row[2].strip():
+        try:
+            config = json.loads(row[2])
+        except (TypeError, ValueError):
+            config = None
+        if isinstance(config, dict) and isinstance(config.get("model"), str):
+            model = config["model"]
+    try:
+        model = _safe_name(model, "model", optional=True)
+    except ValidationError:
+        model = None
+    provider: str | None = {
+        "codex": "openai", "claude": "anthropic", "agy": "google",
+    }.get(harness or "")
+    if harness == "opencode" and model and "/" in model:
+        head, _, tail = model.partition("/")
+        if head and tail:
+            provider = provider or head
+            model = tail
+    try:
+        provider = _safe_name(provider, "provider", optional=True)
+    except ValidationError:
+        provider = None
+    return {"harness": harness, "provider": provider, "model": model}
+
+
 def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
                         task_id: str, *, usage_ids: frozenset[str] | None = None,
                         locality: str | None = None) -> tuple[UsageRecord, ...]:
@@ -1218,9 +1284,19 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
         if sealed and selected(sealed):
             result.append(_with_billing(replace(sealed, locality=place), bills))
         elif status in domain.TERMINAL_ATTEMPT_STATUSES or requested or marker is not None:
-            result.append(UsageRecord(
+            metadata = _attempt_usage_metadata(conn, aid)
+            missing = UsageRecord(
                 role=role, source=HARNESS_SESSION_LEDGER_SOURCE, precision="unavailable",
-                locality=place, task_id=task_id, attempt_id=aid, recorded_at=finished or created))
+                harness=metadata["harness"], provider=metadata["provider"],
+                model=metadata["model"], locality=place, task_id=task_id,
+                attempt_id=aid, recorded_at=finished or created)
+            if missing.locality is None and metadata["harness"] is not None:
+                if not route_catalog_read:
+                    route_catalog_read = True
+                    route_catalog = _project_route_catalog(conn, project_id)
+                missing = replace(
+                    missing, locality=_locality_fallback_place(route_catalog, missing))
+            result.append(missing)
     return tuple(r for r in result if locality is None or r.locality == locality)
 
 
