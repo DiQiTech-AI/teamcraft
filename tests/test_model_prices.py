@@ -91,8 +91,8 @@ class DefaultCatalogTests(unittest.TestCase):
                         model_prices.DEFAULT_PRICE_VERSION)
 
     def test_catalog_shape(self) -> None:
-        # 35 canonical models; 81 names including every alias.
-        self.assertEqual(len(self.catalog), 81)
+        # 37 canonical models; 115 names including every alias.
+        self.assertEqual(len(self.catalog), 115)
         self.assertTrue(all(
             isinstance(s, usage.PriceSnapshot) for s in self.catalog.values()))
         # The lookup helper agrees with the table and never invents a price.
@@ -144,22 +144,58 @@ class DefaultCatalogTests(unittest.TestCase):
             "unknown-cloud-model", harness="claude"))
         self.assertTrue(model_prices.is_cloud_model(
             "gemini-4-neon-high", harness="agy"))
+        self.assertTrue(model_prices.is_cloud_model("gemini-4-neon-high"))
+        self.assertTrue(model_prices.is_cloud_model("gemini-helium-medium"))
+        expected_agy_prices = {
+            "gemini-4-neon": (
+                {"input": 3_000_000, "output": 15_000_000, "cache": 150_000},
+                ("low", "medium", "high", "xhigh"),
+            ),
+            "gemini-helium": (
+                {"input": 1_500_000, "output": 7_500_000, "cache": 75_000},
+                ("low", "medium", "high", "xhigh"),
+            ),
+            "gemini-4-carbon": (
+                {"input": 4_000_000, "output": 20_000_000, "cache": 200_000},
+                ("low", "medium", "high"),
+            ),
+            "gemini-4-hydrogen": (
+                {"input": 1_500_000, "output": 7_500_000, "cache": 75_000},
+                ("low", "medium", "high", "xhigh"),
+            ),
+        }
+        for base, (rates, efforts) in expected_agy_prices.items():
+            names = [base, f"google/{base}"]
+            for effort in efforts:
+                names.append(f"{base}-{effort}")
+                names.append(f"google/{base}-{effort}")
+            for name in names:
+                with self.subTest(model=name):
+                    self.assertIn(name, cloud)
+                    snapshot = model_prices.default_price_snapshot(name)
+                    self.assertIsNotNone(snapshot)
+                    assert snapshot is not None
+                    self.assertEqual(snapshot.model, name)
+                    self.assertEqual(dict(snapshot.rates), rates)
+                    self.assertEqual(snapshot.currency, "USD")
+                    self.assertEqual(
+                        snapshot.price_version,
+                        model_prices.DEFAULT_PRICE_VERSION)
+                    self.assertEqual(
+                        snapshot.source, model_prices.DEFAULT_PRICE_SOURCE)
+                    self.assertEqual(
+                        snapshot.observed_at, model_prices.DEFAULT_OBSERVED_AT)
         for unpriced in (
-            "gemini-4-neon",
-            "gemini-4-neon-low",
-            "gemini-4-neon-medium",
-            "gemini-4-neon-high",
-            "gemini-4-neon-xhigh",
-            "google/gemini-4-neon-high",
-            "gemini-helium",
-            "gemini-helium-low",
-            "gemini-helium-medium",
-            "gemini-helium-high",
-            "gemini-helium-xhigh",
-            "google/gemini-helium-medium",
+            "gemini-pro-orchestrator",
+            "google/gemini-pro-orchestrator",
+            "gemini-pro-orchestrator-neon",
+            "google/gemini-pro-orchestrator-neon",
+            "gemini-4-carbon-xhigh",
+            "google/gemini-4-carbon-xhigh",
         ):
-            self.assertNotIn(unpriced, model_prices.default_price_snapshots())
-            self.assertIsNone(model_prices.default_price_snapshot(unpriced))
+            with self.subTest(unpriced=unpriced):
+                self.assertNotIn(unpriced, self.catalog)
+                self.assertIsNone(model_prices.default_price_snapshot(unpriced))
         self.assertFalse(model_prices.is_cloud_model(
             "Qwen4-35B-A3B", harness="opencode"))
         self.assertFalse(model_prices.is_cloud_model("unknown-model"))

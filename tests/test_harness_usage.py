@@ -1752,8 +1752,16 @@ class AgyWorkerSelectionAndLedgerTests(unittest.TestCase):
         self.assertEqual(record.output_tokens, 40)
         self.assertEqual(record.total_tokens, 165)
         self.assertIsNone(record.cost_microunits)
+        neon = model_prices.default_price_snapshot("gemini-4-neon-high")
+        self.assertIsNotNone(neon)
+        assert neon is not None
+        self.assertEqual(
+            dict(neon.rates),
+            {"input": 3_000_000, "output": 15_000_000, "cache": 150_000})
         self.assertIsNone(
-            model_prices.default_price_snapshot("gemini-4-neon-high"))
+            model_prices.default_price_snapshot("gemini-pro-orchestrator"))
+        self.assertIsNone(
+            model_prices.default_price_snapshot("gemini-pro-orchestrator-neon"))
         view = QueryService(self.db).get_task_usage(self.task.id)
         self.assertEqual(
             view["totals"]["dimensions"]["total_tokens"]["known_sum"], 165)

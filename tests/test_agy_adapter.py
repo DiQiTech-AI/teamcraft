@@ -172,7 +172,22 @@ class AgyAdapterTests(unittest.TestCase):
         self.assertIsNone(harness_usage.read_session_ledger(
             "agy", "/unread/path", sessions_root=Path("/unread")))
         self.assertIn("agy", TEAMCTL.NATIVE_SESSION_REPORTING_KINDS)
-        self.assertIsNone(model_prices.default_price_snapshot("gemini-4-neon-high"))
+        neon = model_prices.default_price_snapshot("gemini-4-neon-high")
+        self.assertIsNotNone(neon)
+        assert neon is not None
+        self.assertEqual(
+            dict(neon.rates),
+            {"input": 3_000_000, "output": 15_000_000, "cache": 150_000})
+        helium = model_prices.default_price_snapshot("gemini-helium-medium")
+        self.assertIsNotNone(helium)
+        assert helium is not None
+        self.assertEqual(
+            dict(helium.rates),
+            {"input": 1_500_000, "output": 7_500_000, "cache": 75_000})
+        self.assertIsNone(
+            model_prices.default_price_snapshot("gemini-pro-orchestrator"))
+        self.assertIsNone(
+            model_prices.default_price_snapshot("gemini-pro-orchestrator-neon"))
         self.assertEqual(scheduler.CloudTransport("agy").harness, "agy")
         with self.assertRaises(ValidationError):
             scheduler.CloudTransport("gemini")

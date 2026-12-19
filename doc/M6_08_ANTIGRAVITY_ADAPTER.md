@@ -14,7 +14,7 @@
 | Phase 0 | E1 已记录版本和 hash |
 | Phase 1/2 | 适配和隔离 reader 已离线实现，生产 usage 与 cost 仍为 NULL |
 | Phase 3 | worker direct `teamctl launch --kind agy` + 原生会话身份 + readiness 屏障、E2 Skill 激活与 rules（AGENTS.md/GEMINI.md）实测、E3 agy CEO 初始化、E4 resume inspect、folder-trust/工具权限 `blocked` 映射、修复后的 `--wait`、`--no-server` 双 worker、`--conversation` 同会话恢复、E5 真实 Wake（submitted → acknowledged → processed）、E6 `teamctl launch --delivery local_only` + agy 输出 digest-bound final WorkerReport + Verifier pass + Commit/Ship/local_only done 均已实机验证（Gemini Neon High）；E7/E8 独立复核 PASS（见本文末） |
-| Phase 4 | token 相加语义已有真实 transcript 实测；`agy 1.6.0` 已加入兼容版本（probe healthy/ok，usage_projection 仍 unsupported）；官方/账单计费语义、价格与生产门禁仍未满足，`_PRODUCTION_VERIFIED=False` |
+| Phase 4 | token 相加语义已有真实 transcript 实测；`agy 1.6.0` 已加入兼容版本（probe healthy/ok，usage_projection 仍 unsupported）；公开价格已补入 catalog（neon/helium/carbon/hydrogen，orchestrator 保持 NULL）；官方/账单计费语义与对账仍未满足，`_PRODUCTION_VERIFIED=False` |
 
 第 1 节和第 7 节仅描述 Phase 0。第 5 节单列真实试验，未证实的能力保持 `unknown` 或 fail-closed。
 
@@ -297,10 +297,18 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 - 完成 3.2 的五项生产证据后才能把 `_PRODUCTION_VERIFIED` 改为 true。
 - 价格必须附来源、抓取日期和精确模型名。
 - 真机、mock 和 synthetic 证据分栏记录。
-- 2026-12-19 现状：`agy_usage._PRODUCTION_VERIFIED` 保持 `False`；本机 Antigravity builtin `plans-and-billing.md` 只说明按 API pricing/配额计费，未给出 Gemini Neon/Helium 的数值费率；`agy usage --json` 只返回账户剩余配额，不提供单 Attempt token 对账。`gemini-4-neon-*` / `gemini-helium-*` 继续无价格（cost NULL），不得臆造或从其他模型价格推导。
+- 2026-12-19 价格取证：通过云端模型内置 `search_web`（检索时间 `2026-12-19T15:00:39Z`）交叉核对 `cloud.google.com/vertex-ai/generative-ai/pricing`、`ai.google.dev/gemini-api/docs/pricing`、`antigravity.google/docs/models.md` 与 `openrouter.ai/api/v1/models`；沙箱内 curl 被阻断，因此属于 grounded summary 而非 raw HTTP 抓取，来源与日期记录于此。标准 Global Paid Tier、USD/1M tokens（microunits）：
+  - `gemini-4-neon` 及 `-low/-medium/-high/-xhigh` / `google/` aliases：input `3_000_000`，output `15_000_000`，cache `150_000`
+  - `gemini-helium` 及 `-low/-medium/-high/-xhigh` / `google/` aliases：input `1_500_000`，output `7_500_000`，cache `75_000`
+  - `gemini-4-carbon` 及 `-low/-medium/-high` / `google/` aliases：input `4_000_000`，output `20_000_000`，cache `200_000`（无 xhigh）
+  - `gemini-4-hydrogen` 及 `-low/-medium/-high/-xhigh` / `google/` aliases：input `1_500_000`，output `7_500_000`，cache `75_000`
+  - `gemini-pro-orchestrator` / `gemini-pro-orchestrator-neon` 无单一价格，保持 `None`
+  - effort/thinking 后缀不改变单位价格；regional endpoint 加价未纳入默认目录。
+- 本机 Antigravity builtin `plans-and-billing.md` 仍只说明按 API pricing/配额计费，无数字；`agy usage --json` 只返回账户配额与剩余百分比，不提供单 Attempt token 对账。
+- 2026-12-19 现状：`agy_usage._PRODUCTION_VERIFIED` 保持 `False`；catalog 有价格但 usage/cost 仍保持 NULL，直到生产门禁满足。
 - 2026-12-19 真实 transcript token 语义取证（E6 Attempt `cf1210ed-caf5-47aa-b79e-c36c0efbd381`，conversation `102fa111-8afd-44af-92d4-314deef3ba20`，窗口 `14:17:06.581Z–14:19:44.716Z`，模型 `gemini-4-neon-high`）：4 条 `PLANNER_RESPONSE/MODEL/DONE` 的 raw 汇总为 `input_tokens=18501`、`cache_read_tokens=30175`、`output_tokens=1873`；按相加投影得到 `input_tokens=48676`、`total_tokens=50549`，与内存开启 gate 后 `read_agy_session` 完全一致，`read_agy_attestation` 与 `read_agy_session` 结果相同（ledger digest `023fcc8583abc072663dc8c3fe68ae7b865e2ba4ce3328e92b59305e0a52070a`）。该实测支持“uncached input + cache read = effective input”的相加解释，但仍缺少官方文档或可复核账单，不能单独满足门禁第 1 条。
 - ERROR/RUNNING 实测：扫描本机 transcript 发现 54 条 `PLANNER_RESPONSE/MODEL/ERROR` 行携带非零 token（示例 `input_tokens=2070, cache_read_tokens=91008, output_tokens=204, error_code=2`），24 条 `GENERIC/MODEL/RUNNING` 无 token 字段；未取得计费凭证，reader 继续对窗口内 ERROR/RUNNING 记录 fail-closed（`ledger_invalid`）。
-- 门禁结论：第 1 条（官方/账单语义）、第 2 条（ERROR/RUNNING 计费）、第 5 条（与 harness usage 或账单对账；`agy usage --json` 只有配额）仍不满足，所以 `_PRODUCTION_VERIFIED=False`、价格保持 NULL；Attestation 的真实 transcript 投影已在内存 gate 下验证一致，但不能绕过生产门禁。`AGY_COMPATIBLE_VERSIONS={"1.6.0"}` 仅表示 E1–E8 适配契约通过，不代表 usage 生产门禁放行。
+- 门禁结论：第 1 条（官方/账单语义）、第 2 条（ERROR/RUNNING 计费）、第 5 条（与 harness usage 或账单对账；`agy usage --json` 只有配额）仍不满足，所以 `_PRODUCTION_VERIFIED=False`；catalog 价格已加入，但生产 usage 的 cost 仍保持 NULL；Attestation 的真实 transcript 投影已在内存 gate 下验证一致，但不能绕过生产门禁。`AGY_COMPATIBLE_VERSIONS={"1.6.0"}` 仅表示 E1–E8 适配契约通过，不代表 usage 生产门禁放行。
 
 ## 6. 未决风险
 
@@ -315,7 +323,7 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 | ERROR/RUNNING token 是否计费 | 实测 ERROR 行携带 token（54 条）、RUNNING GENERIC 无 token；无计费凭证 | 含 ERROR/RUNNING PLANNER_RESPONSE 的窗口保持 unavailable |
 | conversation 内多模型 | 已观测 | Attempt 窗口内多模型 fail-closed |
 | transcript schema 随版本变化 | 高风险 | 精确版本 allowlist，字段严格校验 |
-| `gemini-helium-medium` 和 `gemini-4-neon-*` 价格 | 本机 builtin 文档无数值费率，无官方价格快照 | cost NULL，不臆造 |
+| `gemini-helium-*` / `gemini-4-neon-*` 等价格 | 已按 2026-12-19 公开检索来源加入默认价格 catalog（含 effort/google aliases）；orchestrator 保持无价格 | catalog 可用于后续成本估算；生产 gate 关闭期间 cost 仍 NULL |
 | Skill/rules 的真实激活 | E2 已验证 `.agents/skills` registry 与协议引用；rules 入口 `AGENTS.md` / `GEMINI.md` 自动加载已实测；`.agents/rules/*.md` 在 1.6.0 未自动加载 | 新项目使用 `AGENTS.md`/`GEMINI.md`，不把 `.agents/rules` 当自动入口 |
 
 ## 7. Phase 0 证据索引
