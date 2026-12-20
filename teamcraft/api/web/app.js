@@ -23,6 +23,51 @@
 
 const API = "/api/v1";
 
+/* Chinese/English toggle shared with the next console via sessionStorage. */
+const LANG_KEY = "tc.lang";
+function readLang() {
+  try {
+    const v = sessionStorage.getItem(LANG_KEY);
+    return v === "zh" || v === "en" ? v : "en";
+  } catch (_) { return "en"; }
+}
+let lang = readLang();
+function tr(en, zh) { return lang === "zh" ? zh : en; }
+function saveLang(next) {
+  try { sessionStorage.setItem(LANG_KEY, next); } catch (_) { /* ignore */ }
+}
+const CLASSIC_NAV = {
+  overview: ["Overview", "总览"], tasks: ["Tasks", "任务"], dag: ["DAG", "依赖图"],
+  agents: ["Agents", "成员"], ceo: ["CEO", "CEO"], events: ["Events", "事件"],
+  wakes: ["Wakes", "通知"], usage: ["Usage", "用量与成本"],
+  approvals: ["Approvals", "审批"], verifications: ["Verifications", "验收"],
+  diff: ["Diff", "差异"], timeline: ["Timeline", "时间线"]
+};
+function applyClassicStatic() {
+  const nav = q("nav");
+  if (nav) {
+    for (const b of nav.querySelectorAll(".tab")) {
+      const pair = CLASSIC_NAV[b.getAttribute("data-view")];
+      if (pair) b.textContent = tr(pair[0], pair[1]);
+    }
+  }
+  const title = document.querySelector("header.topbar h1");
+  if (title) title.textContent = tr("TeamCraft console", "TeamCraft 控制台");
+  const tokenLabel = document.querySelector('label[for="token-input"]');
+  if (tokenLabel) tokenLabel.textContent = tr("Session token", "本地会话令牌");
+  const save = q("token-save"); if (save) save.textContent = tr("Save", "保存");
+  const forget = q("token-forget"); if (forget) forget.textContent = tr("Forget", "清除");
+  const nextLink = q("next-console-link");
+  if (nextLink) nextLink.textContent = tr("Next Console", "项目运行台");
+  const logTitle = document.querySelector(".logwrap h2");
+  if (logTitle) logTitle.textContent = tr("Write activity", "写入活动");
+  document.title = tr("TeamCraft console", "TeamCraft 控制台");
+  const sw = q("lang-switch");
+  if (sw) for (const b of sw.querySelectorAll("[data-lang]")) {
+    b.setAttribute("aria-pressed", b.getAttribute("data-lang") === lang ? "true" : "false");
+  }
+}
+
 const TASK_STATUSES = ["pending", "ready", "blocked", "running", "verifying",
   "needs_human", "ready_to_merge", "done", "failed", "cancelled"];
 const TASK_KINDS = ["scout", "ship"];
@@ -501,6 +546,7 @@ function setView(view) {
 let renderSeq = 0;
 function renderView() {
   renderSeq += 1;
+  applyClassicStatic();
   const buttons = q("nav").querySelectorAll(".tab");
   for (const b of buttons) {
     b.className = "tab" + (b.getAttribute("data-view") === state.view
@@ -2290,9 +2336,13 @@ function usageCostGapBadges(totals) {
 }
 
 function usageRowsTable(items) {
-  const head = ["role", "harness / model", "locality", "precision",
-    "governance", "source", "tokens (null = unavailable)", "cost + currency",
-    "attempt outcome", "trace"];
+  const head = [
+    tr("role", "角色"), tr("harness / model", "harness / model"),
+    tr("locality", "本地性"), tr("precision", "精度"),
+    tr("governance", "数据说明"), tr("source", "来源"),
+    tr("tokens (null = unavailable)", "tokens（null = unavailable）"),
+    tr("cost + currency", "成本 + 币种"),
+    tr("attempt outcome", "尝试结果"), tr("trace", "追踪")];
   const rows = [el("tr", {}, head.map(function (h) {
     return el("th", { text: h });
   }))];
@@ -2305,14 +2355,14 @@ function usageRowsTable(items) {
     }).join("  ");
     const outcome = r.attempt_outcome || "unknown";
     const identityCell = r.non_model
-      ? el("td", {}, badge("non-model local command", "muted"))
+      ? el("td", {}, badge(tr("non-model local command", "非模型本地命令"), "muted"))
       : el("td", { text: fmt(r.harness) + " / " + fmt(r.model) });
     const governanceCell = r.non_model
-      ? el("td", {}, badge("non-model verifier/command", "muted"))
+      ? el("td", {}, badge(tr("non-model verifier/command", "非模型本地校验/命令"), "muted"))
       : r.unavailable_reason
         ? el("td", {}, badge(r.unavailable_reason, "warn"))
         : r.precision === "unavailable"
-          ? el("td", {}, para("unavailable (reason unrecorded)", "muted"))
+          ? el("td", {}, para(tr("unavailable (reason unrecorded)", "unavailable（未记录原因）"), "muted"))
           : el("td", {}, badge(r.precision,
             r.precision === "exact" ? "ok" : "warn"));
     rows.push(el("tr", {}, [
@@ -2344,9 +2394,9 @@ function usageRowsTable(items) {
 
 function usageDataQualitySection(dq, estimates) {
   if (!dq) {
-    return section("Data quality & governance",
-      [para("data quality summary unavailable — not recorded (not zero)",
-        "muted")]);
+    return section(tr("Data quality & governance", "数据质量与口径说明"),
+      [para(tr("data quality summary unavailable — not recorded (not zero)",
+        "数据质量汇总不可用 — 未记录（不是 0）"), "muted")]);
   }
   const counts = dq.counts || {};
   const et = dq.exact_only_tokens || {};
@@ -2390,27 +2440,26 @@ function usageDataQualitySection(dq, estimates) {
     : para("none", "muted");
 
   const summaryBadges = el("div", { class: "formrow" }, [
-    badge("exact: " + fmt(counts.exact), "ok"),
-    badge("estimated: " + fmt(counts.estimated),
+    badge(tr("exact: ", "exact：") + fmt(counts.exact), "ok"),
+    badge(tr("estimated: ", "estimated：") + fmt(counts.estimated),
       counts.estimated ? "warn" : "muted"),
-    badge("missing model usage: " + fmt(ub.missing_model_usage),
+    badge(tr("missing model usage: ", "缺失模型用量：") + fmt(ub.missing_model_usage),
       ub.missing_model_usage ? "bad" : "muted"),
-    badge("non-model local commands: " + fmt(ub.non_model_command), "muted"),
+    badge(tr("non-model local commands: ", "非模型本地命令：") + fmt(ub.non_model_command), "muted"),
   ]);
 
-  return section("Data quality & governance (exact vs legacy unavailable vs" +
-    " non-model)", [
-    para("Separates verified exact records, legacy unavailable model attempts" +
-      " (missing tokens — never summed as zero), and non-model local" +
-      " verifier/command runs. Strict totals and savings stay unchanged" +
-      " (partial/unavailable remain explicit).", "muted"),
+  return section(tr("Data quality & governance (exact vs legacy unavailable vs non-model)",
+    "数据质量与口径说明"), [
+    para(tr("Separates verified exact records, legacy unavailable model attempts (missing tokens — never summed as zero), and non-model local verifier/command runs. Strict totals and savings stay unchanged (partial/unavailable remain explicit).",
+      "数据按来源严格区分：exact 为源上报可核验记录；历史 unavailable 为模型调用未能采集到用量（绝不按 0 计入）；非模型本地校验/命令记录为本地命令执行（不调用模型）。严格总计与节省面板维持 partial/unavailable 口径，不混入部分和。"), "muted"),
     summaryBadges,
     kvTable([
-      ["exact-only tokens (exact rows only — not a strict total)",
+      [tr("exact-only tokens (exact rows only — not a strict total)",
+        "exact-only tokens（仅 exact 已知和，非严格总计）"),
         para(exactTokensText)],
-      ["exact-only cloud cost estimate (estimated — excluded from strict" +
-        " savings)", exactCloudCell],
-      ["unavailable model reasons", reasonCell],
+      [tr("exact-only cloud cost estimate (estimated — excluded from strict savings)",
+        "exact-only 云端费用预估（estimated，不计入严格节省）"), exactCloudCell],
+      [tr("unavailable model reasons", "缺失模型用量原因分布"), reasonCell],
     ]),
   ]);
 }
@@ -2423,8 +2472,8 @@ function usageMicrounitsText(amount, currency) {
 }
 
 function usageSavingsPanel(s, estimates) {
-  if (!s) return section("节省面板（estimated）",
-    [para("暂无可用数据", "muted")]);
+  if (!s) return section(tr("Savings panel (estimated)", "节省面板（estimated）"),
+    [para(tr("No data available", "暂无可用数据"), "muted")]);
   const es = estimates && estimates.exact_savings;
   const strictCost = s.avoided_cloud_cost_microunits;
   const strictCloud = s.estimated_cloud_cost_microunits;
@@ -2451,21 +2500,24 @@ function usageSavingsPanel(s, estimates) {
 
   const rows = [];
   if (s.local_tokens && s.local_tokens.known_count > 0) {
-    rows.push(["本地 tokens", String(s.local_tokens.known_sum)]);
+    rows.push([tr("Local tokens", "本地 tokens"), String(s.local_tokens.known_sum)]);
   }
   if (s.cloud_tokens && s.cloud_tokens.known_count > 0) {
-    rows.push(["云端 tokens", String(s.cloud_tokens.known_sum)]);
+    rows.push([tr("Cloud tokens", "云端 tokens"), String(s.cloud_tokens.known_sum)]);
   }
   if (cost != null) {
     rows.push([
-      isExactOnlyCost ? "节省预估费用（exact-only · estimated）" : "节省预估费用",
+      isExactOnlyCost
+        ? tr("Estimated avoided cost (exact-only · estimated)", "节省预估费用（exact-only · estimated）")
+        : tr("Estimated avoided cost", "节省预估费用"),
       usageMicrounitsText(cost, currency),
     ]);
   }
   if (cloudCost != null) {
     rows.push([
-      isExactOnlyCloud ? "云端预估费用（exact-only · estimated）"
-        : "云端预估费用（estimated）",
+      isExactOnlyCloud
+        ? tr("Estimated cloud cost (exact-only · estimated)", "云端预估费用（exact-only · estimated）")
+        : tr("Estimated cloud cost (estimated)", "云端预估费用（estimated）"),
       usageMicrounitsText(cloudCost, currency),
     ]);
   }
@@ -2476,8 +2528,8 @@ function usageSavingsPanel(s, estimates) {
     children.push(el("p", { class: "savings-ratio-row" }, [
       el("span", {
         text: (isExactOnlyRatio
-          ? "预估节省比例（exact-only · estimated）  "
-          : "预估节省比例  "),
+          ? tr("Estimated savings ratio (exact-only · estimated)  ", "预估节省比例（exact-only · estimated）  ")
+          : tr("Estimated savings ratio  ", "预估节省比例  ")),
       }),
       el("strong", { class: "savings-ratio", text: pct }),
     ]));
@@ -2485,15 +2537,16 @@ function usageSavingsPanel(s, estimates) {
   if (useExactOnly) {
     const excl = es.excluded_unavailable_records || 0;
     const note = excl > 0
-      ? "exact-only estimated: computed from " + (es.exact_local_records || 0) +
-        " exact local and " + (es.exact_cloud_records || 0) +
-        " exact cloud record(s) (strict totals exclude " + excl +
-        " unavailable record(s) and remain null)."
-      : "exact-only estimated: computed from exact records only; strict totals remain separate.";
+      ? tr("exact-only estimated: computed from ", "exact-only estimated：基于 ")
+        + (es.exact_local_records || 0) + tr(" exact local and ", " 条 exact 本地与 ")
+        + (es.exact_cloud_records || 0) + tr(" exact cloud record(s) (strict totals exclude ", " 条 exact 云端记录估算（严格总计不含 ")
+        + excl + tr(" unavailable record(s) and remain null).", " 条 unavailable 记录，仍保持 null）。")
+      : tr("exact-only estimated: computed from exact records only; strict totals remain separate.",
+           "exact-only estimated：基于 exact 记录估算，严格总计独立保留。");
     children.push(para(note, "muted"));
   }
-  if (!children.length) children.push(para("暂无可用数据", "muted"));
-  return section("节省面板（estimated）", children);
+  if (!children.length) children.push(para(tr("No data available", "暂无可用数据"), "muted"));
+  return section(tr("Savings panel (estimated)", "节省面板（estimated）"), children);
 }
 
 async function viewUsage(m) {
@@ -2518,8 +2571,9 @@ async function viewUsage(m) {
   if (err) { failInto(m, err, function () { renderView(); }); return; }
 
   const totals = proj.totals || {};
-  m.appendChild(heading("Usage & cost", [badge(pid, "muted"),
-    badge("durable ledger · exact vs estimated vs unavailable", "muted")]));
+  m.appendChild(heading(tr("Usage & cost", "用量与成本"), [badge(pid, "muted"),
+    badge(tr("durable ledger · exact vs estimated vs unavailable",
+             "持久账本 · exact / estimated / unavailable"), "muted")]));
   m.appendChild(el("div", { class: "formrow" }, [
     selectOf(USAGE_ROLES, state.usageRole, function () {
       state.usageRole = this.value; renderView();
@@ -2527,10 +2581,11 @@ async function viewUsage(m) {
     selectOf(USAGE_LOCALITIES, state.usageLocality, function () {
       state.usageLocality = this.value; renderView();
     }),
-    badge("failed attempts included", "muted"),
-    badge(proj.record_count + " ledger row(s) in scope",
+    badge(tr("failed attempts included", "失败尝试已计入"), "muted"),
+    badge(tr(proj.record_count + " ledger row(s) in scope",
+             proj.record_count + " 条账本记录"),
       proj.record_count ? "muted" : "warn"),
-    badge("overall: " + fmt(totals.total_label),
+    badge(tr("overall: ", "整体口径：") + fmt(totals.total_label),
       totalLabelKind(totals.total_label)),
   ]));
 
@@ -2540,8 +2595,8 @@ async function viewUsage(m) {
       totals.dimensions[d[0]].completeness) || "unavailable"),
     para(usageAmountText(totals, d[0]))]];
   });
-  m.appendChild(section("Totals over the filtered window (partial sums are" +
-    " labeled — nulls are never silently added)",
+  m.appendChild(section(tr("Totals over the filtered window (partial sums are labeled — nulls are never silently added)",
+    "筛选窗口总计（部分和明确标注 — 缺失值不会静默补 0）"),
   [kvTable(totalRows)].concat(usageCostGapBadges(totals))));
 
   m.appendChild(usageSavingsPanel(proj.savings, proj.estimates));
@@ -2552,21 +2607,22 @@ async function viewUsage(m) {
     const stateBits = Object.keys(states).sort().map(function (k) {
       return k + "=" + states[k];
     });
-    m.appendChild(section("CEO / Wake attention (projected from the durable" +
-      " wakes ledger — read-only, never double-counted)", [
+    m.appendChild(section(tr("CEO / Wake attention (projected from the durable wakes ledger — read-only, never double-counted)",
+      "CEO / Wake 注意力（来自持久 Wake 账本的只读投影，不重复计数）"), [
       kvTable([
-        ["wake count (delivered or possibly delivered)",
+        [tr("wake count (delivered or possibly delivered)", "Wake 数量（已投递或可能已投递）"),
           fmt(wu.wake_count)],
-        ["tokens", para(fmt(wu.tokens_label || "unavailable"), "muted")],
-        ["wake states", para(stateBits.length ? stateBits.join("  ·  ")
-          : "no wakes recorded", "muted")],
+        [tr("tokens", "tokens"), para(fmt(wu.tokens_label || "unavailable"), "muted")],
+        [tr("wake states", "Wake 状态"), para(stateBits.length ? stateBits.join("  ·  ")
+          : tr("no wakes recorded", "尚无 Wake 记录"), "muted")],
       ]),
     ]));
   }
 
   const byRole = (proj.breakdown && proj.breakdown.by_role) || {};
-  const roleRows = [el("tr", {}, ["role", "records", "input", "output",
-    "cost"].map(function (h) { return el("th", { text: h }); }))];
+  const roleRows = [el("tr", {}, [
+    tr("role", "角色"), tr("records", "记录数"), tr("input", "输入"),
+    tr("output", "输出"), tr("cost", "成本")].map(function (h) { return el("th", { text: h }); }))];
   for (const roleKey of Object.keys(byRole)) {
     const t = byRole[roleKey];
     roleRows.push(el("tr", {}, [
@@ -2581,15 +2637,16 @@ async function viewUsage(m) {
   const locBits = Object.keys(byLoc).map(function (k) {
     return k + ": " + byLoc[k].record_count + " row(s)";
   });
-  m.appendChild(section("Breakdown by role · locality " +
+  m.appendChild(section(tr("Breakdown by role · locality ", "按角色 · 本地性分组 ") +
     (locBits.length ? "(" + locBits.join("  ·  ") + ")" : ""),
-    roleRows.length > 1 ? roleRows : [para("nothing in this filter — " +
-      "unavailable, not zero", "empty")]));
+    roleRows.length > 1 ? roleRows : [para(tr("nothing in this filter — unavailable, not zero",
+      "当前筛选无记录 — 是 unavailable，不是 0"), "empty")]));
 
   const trend = proj.trend || [];
   if (trend.length) {
-    const trendRows = [el("tr", {}, ["date (UTC)", "rows", "input", "output",
-      "cost"].map(function (h) { return el("th", { text: h }); }))];
+    const trendRows = [el("tr", {}, [
+      tr("date (UTC)", "日期（UTC）"), tr("rows", "记录数"), tr("input", "输入"),
+      tr("output", "输出"), tr("cost", "成本")].map(function (h) { return el("th", { text: h }); }))];
     for (const day of trend) {
       /* Every bucket carries the shared totals shape, so the trend uses
        * the SAME amount/cost helpers (and the SAME honest wording) as
@@ -2603,17 +2660,18 @@ async function viewUsage(m) {
         el("td", { text: usageCostText(dt) }),
       ]));
     }
-    m.appendChild(section("Trend by day (unknowns stay visible per bucket)",
-      trendRows));
+    m.appendChild(section(tr("Trend by day (unknowns stay visible per bucket)",
+      "按日趋势（每个桶都保留未知值）"), trendRows));
   }
 
   const items = proj.items || [];
-  m.appendChild(section("Ledger records (traceable to usage_id + event)",
+  m.appendChild(section(tr("Ledger records (traceable to usage_id + event)",
+    "账本记录（可追溯到 usage_id + event）"),
     items.length ? [usageRowsTable(items),
-      para("showing " + items.length + " of " + proj.record_count +
-        " rows in scope", "muted")]
-      : [emptyNote("usage record for this filter")]));
-  m.appendChild(section("How to read these numbers",
+      para(tr("showing " + items.length + " of " + proj.record_count +
+        " rows in scope", "显示 " + items.length + " / " + proj.record_count + " 条记录"), "muted")]
+      : [emptyNote(tr("usage record for this filter", "当前筛选的用量记录"))]));
+  m.appendChild(section(tr("How to read these numbers", "如何阅读这些数字"),
     (proj.notes || []).map(function (n) { return para(n, "muted"); })));
   m.appendChild(usageDataQualitySection(proj.data_quality, proj.estimates));
 }
@@ -3437,5 +3495,18 @@ for (const b of q("nav").querySelectorAll(".tab")) {
     setView(this.getAttribute("data-view"));
   });
 }
-
+const langSwitch = q("lang-switch");
+if (langSwitch) {
+  langSwitch.addEventListener("click", function (ev) {
+    const btn = ev.target.closest("[data-lang]");
+    if (!btn) return;
+    const next = btn.getAttribute("data-lang");
+    if (next !== "zh" && next !== "en") return;
+    saveLang(next);
+    lang = next;
+    applyClassicStatic();
+    renderView();
+  });
+}
+applyClassicStatic();
 boot();

@@ -18,17 +18,19 @@
       <button data-view="milestones">里程碑与依赖</button><button data-view="events">事件与通知</button>
       <button data-view="usage">用量与成本</button>
     </nav>
-    <a class="classic" href="../index.html">经典控制台 ↗</a>
+    <a class="classic" id="classic-link" href="../index.html">经典控制台 ↗</a>
   </aside>
   <div class="shell">
     <header><h1 id="page-title">项目总览</h1>
-      <div class="toolbar"><label>项目 <select id="project-select"></select></label>
-        <button id="refresh">刷新</button><button id="access">连接设置</button></div>
+      <div class="toolbar"><label><span id="label-project">项目</span> <select id="project-select"></select></label>
+        <button id="refresh">刷新</button><button id="access">连接设置</button>
+        <div class="lang-switch" id="lang-switch" role="group" aria-label="Language"><button type="button" data-lang="zh">中文</button><button type="button" data-lang="en">EN</button></div>
+      </div>
     </header>
     <section id="connection" hidden>
-      <form id="login"><label>本地会话令牌 <input id="token" type="password" autocomplete="off" required></label>
-        <button>连接</button><button type="button" id="forget">清除令牌</button></form>
-      <small>令牌保存在项目目录的 .teamcraft/api/session-token 文件中。</small>
+      <form id="login"><label><span id="label-token">本地会话令牌</span> <input id="token" type="password" autocomplete="off" required></label>
+        <button id="connect-btn">连接</button><button type="button" id="forget">清除令牌</button></form>
+      <small id="token-hint">令牌保存在项目目录的 .teamcraft/api/session-token 文件中。</small>
     </section>
     <div class="sync"><span id="signal">等待连接</span><time id="synced"></time></div>
     <p id="error" role="alert" hidden></p>

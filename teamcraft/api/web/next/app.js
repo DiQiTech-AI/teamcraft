@@ -1,15 +1,458 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
-const pages = {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本"};
-const labels = {
-  active:"执行中", running:"进行中", idle:"空闲", working:"工作中", done:"已完成",
-  planned:"计划中", completed:"已完成", pending:"待处理", submitted:"已提交",
-  acknowledged:"已确认", processed:"已处理", blocked:"阻塞", failed:"失败",
-  unknown:"未知", missing:"未发现", ready:"就绪", verifying:"待验收",
-  ready_to_merge:"等待合并", needs_human:"需要人工处理", cancelled:"已取消",
-  exited:"已退出", sending:"投递中", starting:"启动中", finished:"已结束"
+const LANG_KEY = "tc.lang";
+const I18N = {
+  zh: {
+    docTitle: "TeamCraft · 项目运行台",
+    navAria: "运行台导航",
+    pages: {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本"},
+    nav: {overview:"总览", agents:"成员", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本"},
+    "shell.project": "项目",
+    "shell.refresh": "刷新",
+    "shell.access": "连接设置",
+    "shell.token": "本地会话令牌",
+    "shell.connect": "连接",
+    "shell.forget": "清除令牌",
+    "shell.tokenHint": "令牌保存在项目目录的 .teamcraft/api/session-token 文件中。",
+    "shell.classicLink": "经典控制台 ↗",
+    "shell.close": "关闭",
+    "shell.noProjects": "当前数据库尚无项目。",
+    "signal.waitingConnect": "等待连接",
+    "signal.waitingSync": "等待同步",
+    "signal.streamOnline": "事件流在线",
+    "signal.streamReconnecting": "事件流重连中",
+    "sync.lastSynced": "上次同步 {time}",
+    "error.requestFailed": "请求失败",
+    "error.syncFailed": "同步失败 · {message}",
+    "table.empty": "暂无记录",
+    "common.unreported": "未上报",
+    "common.unrecorded": "未记录",
+    "usage.dim.unavailable": "unavailable（未上报，非 0）",
+    "usage.dim.partial": "{sum}（部分 — {count} 条未知）",
+    "usage.cost.partialSuffix": "（部分）",
+    "usage.group.empty": "暂无分组记录",
+    "usage.group.col.group": "分组",
+    "usage.group.col.records": "记录数",
+    "usage.group.col.input": "输入 tokens",
+    "usage.group.col.output": "输出 tokens",
+    "usage.group.col.total": "总 tokens",
+    "usage.group.col.cost": "成本（按币种）",
+    "usage.dq.title": "数据质量与口径说明",
+    "usage.dq.empty": "暂无数据质量汇总",
+    "usage.dq.exactTokens": "输入 {input} · 输出 {output} · 缓存 {cache} · 总计 {total}（{records} 条 exact）",
+    "usage.dq.exactTokensEmpty": "unavailable（无 exact 记录，非 0）",
+    "usage.dq.exactCloudEmpty": "unavailable（无可用 exact 云端预估，非 0）",
+    "usage.dq.exactCloudExcl": "，不含 {count} 条 unavailable 云端记录",
+    "usage.dq.exactCloudValue": "{amount} microunits{unit} · estimated（仅 {records} 条 exact 云端记录{excl}）",
+    "usage.dq.noMissingReasons": "无缺失模型用量记录",
+    "usage.dq.desc": "数据按来源严格区分：exact 为源上报可核验记录；历史 unavailable 为模型调用未能采集到用量（绝不按 0 计入）；非模型本地校验/命令记录为本地命令执行（不调用模型）。严格总计与节省面板维持 partial/unavailable 口径，不混入部分和。",
+    "usage.dq.field.categories": "记录分类",
+    "usage.dq.field.categoriesVal": "exact {exact} · estimated {estimated} · 缺失模型用量 {missing} · 非模型本地命令 {nonModel}",
+    "usage.dq.field.exactTokens": "exact-only tokens（仅 exact 已知和，非严格总计）",
+    "usage.dq.field.exactCloud": "exact-only 云端费用预估（estimated，不计入严格节省）",
+    "usage.dq.field.missingReasons": "缺失模型用量原因分布",
+    "usage.rows.nonModelTag": "非模型本地校验/命令",
+    "usage.rows.nonModelHarness": "非模型本地命令",
+    "usage.rows.unavailableNoReason": "unavailable（未记录原因）",
+    "usage.rows.exactSource": "exact 源上报",
+    "usage.rows.estimatedDerived": "estimated 推导",
+    "usage.rows.col.role": "角色",
+    "usage.rows.col.harness": "harness",
+    "usage.rows.col.model": "model",
+    "usage.rows.col.locality": "本地性",
+    "usage.rows.col.precision": "精度",
+    "usage.rows.col.detail": "数据说明",
+    "usage.rows.col.input": "输入",
+    "usage.rows.col.output": "输出",
+    "usage.rows.col.total": "总计",
+    "usage.rows.col.cost": "成本",
+    "usage.rows.col.outcome": "尝试结果",
+    "usage.savings.title": "节省面板（estimated）",
+    "usage.savings.empty": "暂无可用数据",
+    "usage.savings.localTokens": "本地 tokens",
+    "usage.savings.cloudTokens": "云端 tokens",
+    "usage.savings.avoidedExactOnly": "节省预估费用（exact-only · estimated）",
+    "usage.savings.avoided": "节省预估费用",
+    "usage.savings.cloudExactOnly": "云端预估费用（exact-only · estimated）",
+    "usage.savings.cloud": "云端预估费用（estimated）",
+    "usage.savings.ratioExactOnly": "预估节省比例（exact-only · estimated）",
+    "usage.savings.ratio": "预估节省比例",
+    "usage.savings.noteExcl": "exact-only estimated：基于 {local} 条 exact 本地与 {cloud} 条 exact 云端记录估算（严格总计不含 {excl} 条 unavailable 记录，仍保持 null）。",
+    "usage.savings.noteNoExcl": "exact-only estimated：基于 exact 记录估算，严格总计独立保留。",
+    "usage.view.unavailable": "用量数据不可用（接口未返回）",
+    "usage.metric.records": "用量记录",
+    "usage.metric.recordsInfo": "durable ledger · 失败尝试已计入",
+    "usage.metric.exactInfo": "源上报",
+    "usage.metric.estimatedInfo": "推导",
+    "usage.metric.unavailableInfo": "未上报（非 0）",
+    "usage.overall.prefix": "整体口径：{label}",
+    "usage.overall.corrupt": " · {count} 条损坏记录已跳过",
+    "usage.card.byHarness": "按 harness 分组",
+    "usage.card.byModel": "按 model 分组",
+    "usage.card.byHarnessModel": "按 harness / model 分组",
+    "usage.card.details": "用量明细",
+    "usage.card.detailsMore": "（仅第一页；分组与节省聚合覆盖全部筛选记录）",
+    labels: {
+      active:"执行中", running:"进行中", idle:"空闲", working:"工作中", done:"已完成",
+      planned:"计划中", completed:"已完成", pending:"待处理", submitted:"已提交",
+      acknowledged:"已确认", processed:"已处理", blocked:"阻塞", failed:"失败",
+      unknown:"未知", missing:"未发现", ready:"就绪", verifying:"待验收",
+      ready_to_merge:"等待合并", needs_human:"需要人工处理", cancelled:"已取消",
+      exited:"已退出", sending:"投递中", starting:"启动中", finished:"已结束"
+    },
+    "common.none": "无",
+    "common.yes": "是",
+    "common.no": "否",
+    "common.listSep": "、",
+    "state.history": "历史 · {state}",
+    "state.unobserved": "未观测",
+    "members.cardTitle": "成员",
+    "members.col.member": "成员",
+    "members.col.session": "会话",
+    "members.col.task": "当前任务",
+    "members.col.taskStatus": "任务状态",
+    "members.col.model": "模型",
+    "members.col.lastUpdate": "最近进展",
+    "members.unlinkedTask": "未关联任务",
+    "member.field.role": "角色",
+    "member.field.responsibility": "职责",
+    "member.field.sessionState": "会话状态",
+    "member.field.observedAt": "观测时间",
+    "member.field.task": "任务",
+    "member.field.taskStatus": "任务状态",
+    "member.field.attemptStatus": "执行状态",
+    "member.field.lastReport": "最近报告",
+    "member.field.kind": "运行框架",
+    "member.field.provider": "供应商",
+    "member.field.configuredModel": "配置模型",
+    "member.field.reportedModel": "用量记录模型",
+    "member.field.reasoningEffort": "推理强度",
+    "member.field.totalTokens": "Token 总量",
+    "member.field.partialRecords": "（部分记录）",
+    "member.field.elapsed": "执行时长",
+    "member.field.elapsedUnit": "{seconds} 秒",
+    "member.field.startTimeout": "启动超时",
+    "member.field.readOnly": "只读",
+    "member.field.branch": "分支",
+    "member.field.taskId": "任务 ID",
+    "member.field.attemptId": "执行 ID",
+    "member.field.sessionId": "会话 ID",
+    "task.field.status": "状态",
+    "task.field.owner": "负责人",
+    "task.field.unassigned": "未分配",
+    "task.field.upstream": "前置任务",
+    "task.field.blockingPath": "阻塞路径",
+    "task.field.taskId": "任务 ID",
+    "overview.metric.members": "团队成员",
+    "overview.metric.membersInfo": "已登记成员",
+    "overview.metric.running": "运行任务",
+    "overview.metric.runningInfo": "正在执行",
+    "overview.metric.blocked": "受阻任务",
+    "overview.metric.blockedInfo": "含未满足的依赖",
+    "overview.metric.pendingCeo": "待 CEO 确认",
+    "overview.metric.pendingCeoInfo": "含排队与投递中",
+    "overview.stage.progress": "{done} / {total} 项任务已验收",
+    "overview.stage.noActive": "暂无进行中的里程碑",
+    "overview.stage.none": "尚未建立项目里程碑",
+    "overview.attention.reconcile": "{count} 条通知需要对账",
+    "overview.attention.clear": "当前没有阻塞任务或异常通知",
+    "overview.card.milestone": "当前里程碑",
+    "overview.action.viewPlan": "查看计划",
+    "overview.card.attention": "需要关注",
+    "overview.card.members": "成员运行状态",
+    "overview.action.viewMembers": "查看成员",
+    "overview.card.events": "最近事件",
+    "events.col.time": "记录时间",
+    "events.col.event": "事件",
+    "events.col.task": "关联任务",
+    "editor.assignLabel": "选择要归入本阶段的任务",
+    "editor.titleLabel": "里程碑名称",
+    "editor.statusLabel": "阶段状态",
+    "editor.save": "保存",
+    "editor.modal.assign": "关联任务",
+    "editor.modal.edit": "编辑里程碑",
+    "editor.modal.new": "新建里程碑",
+    "plans.accepted": "{done}/{total} 已验收",
+    "plans.edit": "编辑",
+    "plans.assign": "关联任务",
+    "plans.col.task": "任务",
+    "plans.col.status": "状态",
+    "plans.col.upstreamStage": "前置任务 / 阶段",
+    "plans.col.stage": "阶段",
+    "plans.col.owner": "负责人",
+    "plans.col.dependsOn": "依赖于",
+    "plans.unarchived": "未归档",
+    "plans.empty": "尚未建立里程碑，可先创建阶段，再关联现有任务。",
+    "plans.card.milestones": "项目里程碑",
+    "plans.action.new": "新建里程碑",
+    "plans.card.tasks": "任务与依赖",
+    "activity.filterPlaceholder": "筛选类型、任务或通知状态",
+    "activity.filterAria": "筛选事件与通知",
+    "activity.col.recipient": "接收成员",
+    "activity.col.deliveryStatus": "投递状态",
+    "activity.col.source": "来源",
+    "activity.col.updatedAt": "更新时间",
+    "activity.wake.title": "通知记录",
+    "activity.wake.id": "通知 ID",
+    "activity.wake.eventCount": "记录事件数",
+    "activity.wake.eventSeq": "事件序号",
+    "activity.wake.submitted": "提交",
+    "activity.wake.acknowledged": "确认",
+    "activity.wake.processed": "处理",
+    "activity.wake.detail": "说明",
+    "activity.card.wakes": "CEO 通知",
+    "activity.card.events": "最近 100 条事件"
+  },
+  en: {
+    docTitle: "TeamCraft · Project Console",
+    navAria: "Console navigation",
+    pages: {overview:"Project Overview", agents:"Members & Runtime", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost"},
+    nav: {overview:"Overview", agents:"Members", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost"},
+    "shell.project": "Project",
+    "shell.refresh": "Refresh",
+    "shell.access": "Connection",
+    "shell.token": "Local session token",
+    "shell.connect": "Connect",
+    "shell.forget": "Clear token",
+    "shell.tokenHint": "Token is stored in .teamcraft/api/session-token inside the project directory.",
+    "shell.classicLink": "Classic Console ↗",
+    "shell.close": "Close",
+    "shell.noProjects": "No projects in the current database.",
+    "signal.waitingConnect": "Waiting to connect",
+    "signal.waitingSync": "Waiting to sync",
+    "signal.streamOnline": "Event stream online",
+    "signal.streamReconnecting": "Reconnecting event stream",
+    "sync.lastSynced": "Last synced {time}",
+    "error.requestFailed": "Request failed",
+    "error.syncFailed": "Sync failed · {message}",
+    "table.empty": "No records",
+    "common.unreported": "Unreported",
+    "common.unrecorded": "Not recorded",
+    "usage.dim.unavailable": "unavailable (unreported, not 0)",
+    "usage.dim.partial": "{sum} (partial — {count} unknown)",
+    "usage.cost.partialSuffix": " (partial)",
+    "usage.group.empty": "No grouped records",
+    "usage.group.col.group": "Group",
+    "usage.group.col.records": "Records",
+    "usage.group.col.input": "Input tokens",
+    "usage.group.col.output": "Output tokens",
+    "usage.group.col.total": "Total tokens",
+    "usage.group.col.cost": "Cost (by currency)",
+    "usage.dq.title": "Data Quality & Methodology",
+    "usage.dq.empty": "No data quality summary available",
+    "usage.dq.exactTokens": "Input {input} · Output {output} · Cache {cache} · Total {total} ({records} exact)",
+    "usage.dq.exactTokensEmpty": "unavailable (no exact records, not 0)",
+    "usage.dq.exactCloudEmpty": "unavailable (no exact cloud estimate, not 0)",
+    "usage.dq.exactCloudExcl": ", excluding {count} unavailable cloud records",
+    "usage.dq.exactCloudValue": "{amount} microunits{unit} · estimated ({records} exact cloud records only{excl})",
+    "usage.dq.noMissingReasons": "No missing model usage records",
+    "usage.dq.desc": "Records are strictly separated by source: exact records are provider-reported and verifiable; legacy unavailable records are model calls whose usage could not be captured (never counted as 0); non-model local check/command records are local commands (no model invoked). Strict totals and the savings panel preserve partial/unavailable semantics without mixing partial sums.",
+    "usage.dq.field.categories": "Record categories",
+    "usage.dq.field.categoriesVal": "exact {exact} · estimated {estimated} · missing model usage {missing} · non-model local commands {nonModel}",
+    "usage.dq.field.exactTokens": "exact-only tokens (exact known sum only, not strict total)",
+    "usage.dq.field.exactCloud": "exact-only cloud cost estimate (estimated, excluded from strict savings)",
+    "usage.dq.field.missingReasons": "Missing model usage reasons",
+    "usage.rows.nonModelTag": "Non-model local check/command",
+    "usage.rows.nonModelHarness": "non-model local command",
+    "usage.rows.unavailableNoReason": "unavailable (no reason recorded)",
+    "usage.rows.exactSource": "exact provider-reported",
+    "usage.rows.estimatedDerived": "estimated derived",
+    "usage.rows.col.role": "Role",
+    "usage.rows.col.harness": "Harness",
+    "usage.rows.col.model": "Model",
+    "usage.rows.col.locality": "Locality",
+    "usage.rows.col.precision": "Precision",
+    "usage.rows.col.detail": "Details",
+    "usage.rows.col.input": "Input",
+    "usage.rows.col.output": "Output",
+    "usage.rows.col.total": "Total",
+    "usage.rows.col.cost": "Cost",
+    "usage.rows.col.outcome": "Outcome",
+    "usage.savings.title": "Savings Panel (estimated)",
+    "usage.savings.empty": "No available data",
+    "usage.savings.localTokens": "Local tokens",
+    "usage.savings.cloudTokens": "Cloud tokens",
+    "usage.savings.avoidedExactOnly": "Estimated avoided cost (exact-only · estimated)",
+    "usage.savings.avoided": "Estimated avoided cost",
+    "usage.savings.cloudExactOnly": "Estimated cloud cost (exact-only · estimated)",
+    "usage.savings.cloud": "Estimated cloud cost (estimated)",
+    "usage.savings.ratioExactOnly": "Estimated savings ratio (exact-only · estimated)",
+    "usage.savings.ratio": "Estimated savings ratio",
+    "usage.savings.noteExcl": "exact-only estimated: computed from {local} exact local and {cloud} exact cloud records (strict totals exclude {excl} unavailable records and remain null).",
+    "usage.savings.noteNoExcl": "exact-only estimated: computed from exact records; strict totals are preserved separately.",
+    "usage.view.unavailable": "Usage data unavailable (not returned by API)",
+    "usage.metric.records": "Usage Records",
+    "usage.metric.recordsInfo": "durable ledger · failed attempts included",
+    "usage.metric.exactInfo": "provider-reported",
+    "usage.metric.estimatedInfo": "derived",
+    "usage.metric.unavailableInfo": "unreported (not 0)",
+    "usage.overall.prefix": "Overall status: {label}",
+    "usage.overall.corrupt": " · {count} corrupt records skipped",
+    "usage.card.byHarness": "By Harness",
+    "usage.card.byModel": "By Model",
+    "usage.card.byHarnessModel": "By Harness / Model",
+    "usage.card.details": "Usage Details",
+    "usage.card.detailsMore": " (first page only; groupings & savings cover all filtered records)",
+    labels: {
+      active:"Active", running:"Running", idle:"Idle", working:"Working", done:"Done",
+      planned:"Planned", completed:"Completed", pending:"Pending", submitted:"Submitted",
+      acknowledged:"Acknowledged", processed:"Processed", blocked:"Blocked", failed:"Failed",
+      unknown:"Unknown", missing:"Missing", ready:"Ready", verifying:"Verifying",
+      ready_to_merge:"Ready to Merge", needs_human:"Needs Human", cancelled:"Cancelled",
+      exited:"Exited", sending:"Sending", starting:"Starting", finished:"Finished"
+    },
+    "common.none": "None",
+    "common.yes": "Yes",
+    "common.no": "No",
+    "common.listSep": ", ",
+    "state.history": "History · {state}",
+    "state.unobserved": "Unobserved",
+    "members.cardTitle": "Members",
+    "members.col.member": "Member",
+    "members.col.session": "Session",
+    "members.col.task": "Current Task",
+    "members.col.taskStatus": "Task Status",
+    "members.col.model": "Model",
+    "members.col.lastUpdate": "Last Update",
+    "members.unlinkedTask": "No task",
+    "member.field.role": "Role",
+    "member.field.responsibility": "Responsibility",
+    "member.field.sessionState": "Session State",
+    "member.field.observedAt": "Observed At",
+    "member.field.task": "Task",
+    "member.field.taskStatus": "Task Status",
+    "member.field.attemptStatus": "Attempt Status",
+    "member.field.lastReport": "Last Report",
+    "member.field.kind": "Harness",
+    "member.field.provider": "Provider",
+    "member.field.configuredModel": "Configured Model",
+    "member.field.reportedModel": "Reported Model",
+    "member.field.reasoningEffort": "Reasoning Effort",
+    "member.field.totalTokens": "Total Tokens",
+    "member.field.partialRecords": " (partial)",
+    "member.field.elapsed": "Elapsed",
+    "member.field.elapsedUnit": "{seconds}s",
+    "member.field.startTimeout": "Start Timeout",
+    "member.field.readOnly": "Read-only",
+    "member.field.branch": "Branch",
+    "member.field.taskId": "Task ID",
+    "member.field.attemptId": "Attempt ID",
+    "member.field.sessionId": "Session ID",
+    "task.field.status": "Status",
+    "task.field.owner": "Owner",
+    "task.field.unassigned": "Unassigned",
+    "task.field.upstream": "Dependencies",
+    "task.field.blockingPath": "Blocking Path",
+    "task.field.taskId": "Task ID",
+    "overview.metric.members": "Team Members",
+    "overview.metric.membersInfo": "registered members",
+    "overview.metric.running": "Running Tasks",
+    "overview.metric.runningInfo": "currently executing",
+    "overview.metric.blocked": "Blocked Tasks",
+    "overview.metric.blockedInfo": "including unmet dependencies",
+    "overview.metric.pendingCeo": "Pending CEO",
+    "overview.metric.pendingCeoInfo": "queued and delivering",
+    "overview.stage.progress": "{done} / {total} tasks accepted",
+    "overview.stage.noActive": "No active milestone",
+    "overview.stage.none": "No project milestones yet",
+    "overview.attention.reconcile": "{count} notifications need reconciliation",
+    "overview.attention.clear": "No blocked tasks or alert notifications",
+    "overview.card.milestone": "Current Milestone",
+    "overview.action.viewPlan": "View Plan",
+    "overview.card.attention": "Needs Attention",
+    "overview.card.members": "Member Runtime Status",
+    "overview.action.viewMembers": "View Members",
+    "overview.card.events": "Recent Events",
+    "events.col.time": "Time",
+    "events.col.event": "Event",
+    "events.col.task": "Task",
+    "editor.assignLabel": "Select task to assign to this stage",
+    "editor.titleLabel": "Milestone Name",
+    "editor.statusLabel": "Stage Status",
+    "editor.save": "Save",
+    "editor.modal.assign": "Link Task",
+    "editor.modal.edit": "Edit Milestone",
+    "editor.modal.new": "New Milestone",
+    "plans.accepted": "{done}/{total} accepted",
+    "plans.edit": "Edit",
+    "plans.assign": "Link Task",
+    "plans.col.task": "Task",
+    "plans.col.status": "Status",
+    "plans.col.upstreamStage": "Dependencies / Stage",
+    "plans.col.stage": "Stage",
+    "plans.col.owner": "Owner",
+    "plans.col.dependsOn": "Depends On",
+    "plans.unarchived": "Unassigned",
+    "plans.empty": "No milestones yet. Create a stage first, then link existing tasks.",
+    "plans.card.milestones": "Project Milestones",
+    "plans.action.new": "New Milestone",
+    "plans.card.tasks": "Tasks & Dependencies",
+    "activity.filterPlaceholder": "Filter event kind, task, or wake state",
+    "activity.filterAria": "Filter events and notifications",
+    "activity.col.recipient": "Recipient",
+    "activity.col.deliveryStatus": "Delivery Status",
+    "activity.col.source": "Source",
+    "activity.col.updatedAt": "Updated",
+    "activity.wake.title": "Notification Record",
+    "activity.wake.id": "Wake ID",
+    "activity.wake.eventCount": "Event Count",
+    "activity.wake.eventSeq": "Event Sequence",
+    "activity.wake.submitted": "Submitted",
+    "activity.wake.acknowledged": "Acknowledged",
+    "activity.wake.processed": "Processed",
+    "activity.wake.detail": "Detail",
+    "activity.card.wakes": "CEO Notifications",
+    "activity.card.events": "Recent 100 Events"
+  }
 };
+function readStoredLang() {
+  try {
+    const saved = window.sessionStorage && sessionStorage.getItem(LANG_KEY);
+    return saved === "en" || saved === "zh" ? saved : "zh";
+  } catch {
+    return "zh";
+  }
+}
+function saveLang(next) {
+  try {
+    if (window.sessionStorage) sessionStorage.setItem(LANG_KEY, next);
+  } catch { /* ignore storage restrictions */ }
+}
+let lang = readStoredLang();
+function t(key, vars) {
+  const dict = I18N[lang] || I18N.zh;
+  let text = Object.prototype.hasOwnProperty.call(dict, key)
+    ? dict[key]
+    : (Object.prototype.hasOwnProperty.call(I18N.zh, key) ? I18N.zh[key] : key);
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) text = text.replaceAll("{" + k + "}", String(v));
+  }
+  return text;
+}
+function pageTitle(v) {
+  return (I18N[lang]?.pages || I18N.zh.pages)[v] || I18N.zh.pages[v] || v;
+}
+function navLabel(v) {
+  return (I18N[lang]?.nav || I18N.zh.nav)[v] || I18N.zh.nav[v] || v;
+}
+function labelOf(s) {
+  const map = I18N[lang]?.labels || I18N.zh.labels;
+  return (s && (map[s] || I18N.zh.labels[s])) || s;
+}
+function applyStatic() {
+  document.title = t("docTitle");
+  $("nav")?.setAttribute("aria-label", t("navAria"));
+  document.querySelectorAll("#nav [data-view]").forEach(b => { b.textContent = navLabel(b.dataset.view); });
+  const ids = { "label-project":"shell.project", "refresh":"shell.refresh", "access":"shell.access",
+    "label-token":"shell.token", "connect-btn":"shell.connect", "forget":"shell.forget",
+    "token-hint":"shell.tokenHint", "classic-link":"shell.classicLink" };
+  for (const [id, key] of Object.entries(ids)) { const n = $(id); if (n) n.textContent = t(key); }
+  document.querySelectorAll("#lang-switch [data-lang]").forEach(b => {
+    b.setAttribute("aria-pressed", b.dataset.lang === lang ? "true" : "false");
+  });
+  $("page-title").textContent = pageTitle(view);
+}
 let project = sessionStorage.getItem("tc.project") || "";
 let view = "overview";
 let data;
@@ -18,6 +461,11 @@ let stream;
 let refreshTimer;
 let busy = false;
 let filter = "";
+let signalKey = "signal.waitingConnect";
+let signalLive = false;
+let lastSyncedAt = null;
+let lastError = null;
+let emptyProjectsShown = false;
 const enc = encodeURIComponent;
 
 function el(tag, text, cls) {
@@ -33,17 +481,17 @@ function button(label, action, cls) {
   return b;
 }
 function table(headings, rows) {
-  if (!rows.length) return el("p", "暂无记录", "empty");
+  if (!rows.length) return el("p", t("table.empty"), "empty");
   const shell = el("div", null, "scroll");
-  const t = el("table");
-  const header = t.createTHead().insertRow();
+  const tbl = el("table");
+  const header = tbl.createTHead().insertRow();
   headings.forEach(h => header.append(el("th", h)));
-  const body = t.createTBody();
+  const body = tbl.createTBody();
   for (const values of rows) {
     const row = body.insertRow();
     values.forEach(v => row.insertCell().append(v ?? "—"));
   }
-  shell.append(t);
+  shell.append(tbl);
   return shell;
 }
 function card(title, body, action) {
@@ -57,16 +505,16 @@ function card(title, body, action) {
 function status(s) {
   const color = ["failed","unknown","exited","missing"].includes(s) ? "bad" :
     ["blocked","pending","needs_human","verifying","submitted"].includes(s) ? "warn" : "ok";
-  return el("span", labels[s] || s || "未上报", s ? "tag "+color : "muted");
+  return el("span", labelOf(s) || t("common.unreported"), s ? "tag "+color : "muted");
 }
 function date(x) {
-  if (!x) return "未记录";
+  if (!x) return t("common.unrecorded");
   const d = new Date(x);
-  return Number.isNaN(d.getTime()) ? "未记录" : d.toLocaleString("zh-CN", {hour12:false});
+  return Number.isNaN(d.getTime()) ? t("common.unrecorded") : d.toLocaleString(lang === "en" ? "en-US" : "zh-CN", {hour12:false});
 }
 function fields(values) {
   const dl = el("dl");
-  for (const [name,value] of values) dl.append(el("dt",name),el("dd",value ?? "未上报"));
+  for (const [name,value] of values) dl.append(el("dt",name),el("dd",value ?? t("common.unreported")));
   return dl;
 }
 function modal(title, content) {
@@ -74,9 +522,16 @@ function modal(title, content) {
   $("detail-body").replaceChildren(content);
   if (!$("detail").open) $("detail").showModal();
 }
-function error(message) {
-  $("error").textContent = message || "";
+function renderError() {
+  const message = !lastError ? "" : lastError.kind === "sync"
+    ? t("error.syncFailed", {message: lastError.message})
+    : lastError.message;
+  $("error").textContent = message;
   $("error").hidden = !message;
+}
+function error(message, kind="raw") {
+  lastError = message ? {kind, message} : null;
+  renderError();
 }
 async function api(path, opts={}) {
   const token = sessionStorage.getItem("tc.token") || "";
@@ -85,7 +540,7 @@ async function api(path, opts={}) {
   if (!r.ok) {
     if (r.status === 401) $("connection").hidden = false;
     const problem = await r.json().catch(() => ({}));
-    throw new Error(r.status+" · "+(problem.message || "请求失败"));
+    throw new Error(r.status+" · "+(problem.message || t("error.requestFailed")));
   }
   return r.json();
 }
@@ -250,8 +705,8 @@ function activity() {
  * Rendering stays createElement/textContent only (el/table helpers). */
 
 function usageDimText(d) {
-  if (!d || d.completeness === "unavailable") return "unavailable（未上报，非 0）";
-  if (d.completeness === "partial") return d.known_sum + "（部分 — " + d.unknown_count + " 条未知）";
+  if (!d || d.completeness === "unavailable") return t("usage.dim.unavailable");
+  if (d.completeness === "partial") return t("usage.dim.partial", {sum: d.known_sum, count: d.unknown_count});
   return String(d.known_sum);
 }
 function usageQtyText(q) {
@@ -263,25 +718,26 @@ function usageCostText(totals) {
   if (!keys.length) return "unavailable";
   return keys.map(k => {
     const c = by[k];
-    return k + " " + c.known_sum + (c.completeness === "partial" ? "（部分）" : "");
+    return k + " " + c.known_sum + (c.completeness === "partial" ? t("usage.cost.partialSuffix") : "");
   }).join(" · ");
 }
 function usageGroupTable(bucket) {
   const keys = Object.keys(bucket || {}).sort();
-  if (!keys.length) return el("p", "暂无分组记录", "empty");
-  return table(["分组", "记录数", "输入 tokens", "输出 tokens", "总 tokens", "成本（按币种）"],
+  if (!keys.length) return el("p", t("usage.group.empty"), "empty");
+  return table([t("usage.group.col.group"), t("usage.group.col.records"), t("usage.group.col.input"),
+    t("usage.group.col.output"), t("usage.group.col.total"), t("usage.group.col.cost")],
     keys.map(k => {
-      const t = bucket[k];
-      return [el("code", k), String(t.record_count),
-        usageDimText(t.dimensions.input_tokens), usageDimText(t.dimensions.output_tokens),
-        usageDimText(t.dimensions.total_tokens), usageCostText(t)];
+      const item = bucket[k];
+      return [el("code", k), String(item.record_count),
+        usageDimText(item.dimensions.input_tokens), usageDimText(item.dimensions.output_tokens),
+        usageDimText(item.dimensions.total_tokens), usageCostText(item)];
     }));
 }
 function usageExactVal(v) {
-  return v == null ? "unavailable（未上报，非 0）" : String(v);
+  return v == null ? t("usage.dim.unavailable") : String(v);
 }
 function usageDataQualityCard(dq, estimates) {
-  if (!dq) return card("数据质量与口径说明", el("p", "暂无数据质量汇总", "empty"));
+  if (!dq) return card(t("usage.dq.title"), el("p", t("usage.dq.empty"), "empty"));
   const c = dq.counts || {};
   const et = dq.exact_only_tokens || {};
   const ub = dq.unavailable_breakdown || {};
@@ -290,62 +746,55 @@ function usageDataQualityCard(dq, estimates) {
   const ec = estimates && estimates.exact_cloud_cost;
 
   const exactTokensText = et.records > 0
-    ? ("输入 " + usageExactVal(et.input_tokens)
-      + " · 输出 " + usageExactVal(et.output_tokens)
-      + " · 缓存 " + usageExactVal(et.cache_tokens)
-      + " · 总计 " + usageExactVal(et.total_tokens)
-      + "（" + et.records + " 条 exact）")
-    : "unavailable（无 exact 记录，非 0）";
+    ? t("usage.dq.exactTokens", {input: usageExactVal(et.input_tokens),
+        output: usageExactVal(et.output_tokens), cache: usageExactVal(et.cache_tokens),
+        total: usageExactVal(et.total_tokens), records: et.records})
+    : t("usage.dq.exactTokensEmpty");
 
-  let exactCloudCostText = "unavailable（无可用 exact 云端预估，非 0）";
+  let exactCloudCostText = t("usage.dq.exactCloudEmpty");
   if (ec && ec.cost_microunits != null) {
     const unit = ec.currency === "USD"
       ? " (≈ $" + (ec.cost_microunits / 1000000).toFixed(4) + " USD)"
       : ec.currency ? " (" + ec.currency + ")" : "";
     const excl = ec.excluded_unavailable_cloud_records
-      ? "，不含 " + ec.excluded_unavailable_cloud_records + " 条 unavailable 云端记录"
-      : "";
-    exactCloudCostText = String(ec.cost_microunits) + " microunits" + unit
-      + " · estimated（仅 " + ec.exact_cloud_records + " 条 exact 云端记录" + excl + "）";
+      ? t("usage.dq.exactCloudExcl", {count: ec.excluded_unavailable_cloud_records}) : "";
+    exactCloudCostText = t("usage.dq.exactCloudValue", {amount: ec.cost_microunits, unit: unit,
+      records: ec.exact_cloud_records, excl: excl});
   }
 
   const reasonText = reasonKeys.length
     ? reasonKeys.map(k => k + ": " + byReason[k]).join(" · ")
-    : "无缺失模型用量记录";
+    : t("usage.dq.noMissingReasons");
 
   const body = el("div", null, "block");
   body.append(
-    el("p",
-      "数据按来源严格区分：exact 为源上报可核验记录；历史 unavailable 为模型调用未能采集到用量（绝不按 0 计入）；"
-      + "非模型本地校验/命令记录为本地命令执行（不调用模型）。严格总计与节省面板维持 partial/unavailable 口径，不混入部分和。",
-      "muted"),
+    el("p", t("usage.dq.desc"), "muted"),
     fields([
-      ["记录分类",
-        "exact " + (c.exact ?? 0) + " · estimated " + (c.estimated ?? 0)
-        + " · 缺失模型用量 " + (ub.missing_model_usage ?? 0)
-        + " · 非模型本地命令 " + (ub.non_model_command ?? 0)],
-      ["exact-only tokens（仅 exact 已知和，非严格总计）", exactTokensText],
-      ["exact-only 云端费用预估（estimated，不计入严格节省）", exactCloudCostText],
-      ["缺失模型用量原因分布", reasonText]
+      [t("usage.dq.field.categories"),
+        t("usage.dq.field.categoriesVal", {exact: c.exact ?? 0, estimated: c.estimated ?? 0,
+          missing: ub.missing_model_usage ?? 0, nonModel: ub.non_model_command ?? 0})],
+      [t("usage.dq.field.exactTokens"), exactTokensText],
+      [t("usage.dq.field.exactCloud"), exactCloudCostText],
+      [t("usage.dq.field.missingReasons"), reasonText]
     ])
   );
-  return card("数据质量与口径说明", body);
+  return card(t("usage.dq.title"), body);
 }
 function usageRowsTable(items) {
   const rows = (items || []).map(r => {
     const q = r.quantities || {};
     const detailCell = r.non_model
-      ? el("span", "非模型本地校验/命令", "tag muted")
+      ? el("span", t("usage.rows.nonModelTag"), "tag muted")
       : r.unavailable_reason
         ? el("span", r.unavailable_reason, "tag warn")
         : r.precision === "unavailable"
-          ? el("span", "unavailable（未记录原因）", "muted")
-          : el("span", r.precision === "exact" ? "exact 源上报" : "estimated 推导", "muted");
+          ? el("span", t("usage.rows.unavailableNoReason"), "muted")
+          : el("span", r.precision === "exact" ? t("usage.rows.exactSource") : t("usage.rows.estimatedDerived"), "muted");
     return [
       el("span", r.role || "—", "tag muted"),
-      el("code", r.non_model ? "非模型本地命令" : (r.harness || "未上报")),
-      el("code", r.non_model ? (r.source || "non-model") : (r.model || "未上报")),
-      el("span", r.locality_label || "未上报",
+      el("code", r.non_model ? t("usage.rows.nonModelHarness") : (r.harness || t("common.unreported"))),
+      el("code", r.non_model ? (r.source || "non-model") : (r.model || t("common.unreported"))),
+      el("span", r.locality_label || t("common.unreported"),
         "tag " + (r.locality === "local" ? "locality-local" : r.locality === "cloud" ? "locality-cloud" : "muted")),
       el("span", r.precision || "—", "tag " + (r.precision === "exact" ? "ok" : r.precision === "estimated" ? "warn" : "bad")),
       detailCell,
@@ -356,7 +805,10 @@ function usageRowsTable(items) {
       el("span", r.attempt_outcome || "unknown", "tag muted")
     ];
   });
-  return table(["角色", "harness", "model", "本地性", "精度", "数据说明", "输入", "输出", "总计", "成本", "尝试结果"], rows);
+  return table([t("usage.rows.col.role"), t("usage.rows.col.harness"), t("usage.rows.col.model"),
+    t("usage.rows.col.locality"), t("usage.rows.col.precision"), t("usage.rows.col.detail"),
+    t("usage.rows.col.input"), t("usage.rows.col.output"), t("usage.rows.col.total"),
+    t("usage.rows.col.cost"), t("usage.rows.col.outcome")], rows);
 }
 function usageMicrounitsText(amount, currency) {
   const unit = currency === "USD"
@@ -365,7 +817,7 @@ function usageMicrounitsText(amount, currency) {
   return String(amount) + " microunits" + unit;
 }
 function usageSavingsPanel(s, estimates) {
-  if (!s) return card("节省面板（estimated）", el("p", "暂无可用数据", "empty"));
+  if (!s) return card(t("usage.savings.title"), el("p", t("usage.savings.empty"), "empty"));
   const es = estimates && estimates.exact_savings;
   const strictCost = s.avoided_cloud_cost_microunits;
   const strictCloud = s.estimated_cloud_cost_microunits;
@@ -385,20 +837,20 @@ function usageSavingsPanel(s, estimates) {
 
   const rows = [];
   if (s.local_tokens && s.local_tokens.known_count > 0) {
-    rows.push(["本地 tokens", String(s.local_tokens.known_sum)]);
+    rows.push([t("usage.savings.localTokens"), String(s.local_tokens.known_sum)]);
   }
   if (s.cloud_tokens && s.cloud_tokens.known_count > 0) {
-    rows.push(["云端 tokens", String(s.cloud_tokens.known_sum)]);
+    rows.push([t("usage.savings.cloudTokens"), String(s.cloud_tokens.known_sum)]);
   }
   if (cost != null) {
     rows.push([
-      isExactOnlyCost ? "节省预估费用（exact-only · estimated）" : "节省预估费用",
+      isExactOnlyCost ? t("usage.savings.avoidedExactOnly") : t("usage.savings.avoided"),
       usageMicrounitsText(cost, currency)
     ]);
   }
   if (cloudCost != null) {
     rows.push([
-      isExactOnlyCloud ? "云端预估费用（exact-only · estimated）" : "云端预估费用（estimated）",
+      isExactOnlyCloud ? t("usage.savings.cloudExactOnly") : t("usage.savings.cloud"),
       usageMicrounitsText(cloudCost, currency)
     ]);
   }
@@ -408,7 +860,7 @@ function usageSavingsPanel(s, estimates) {
     const pct = (ratio * 100).toFixed(1) + "%";
     const ratioLine = el("div", null, "row");
     ratioLine.append(
-      el("span", isExactOnlyRatio ? "预估节省比例（exact-only · estimated）" : "预估节省比例"),
+      el("span", isExactOnlyRatio ? t("usage.savings.ratioExactOnly") : t("usage.savings.ratio")),
       el("strong", pct, "savings-ratio")
     );
     body.append(ratioLine);
@@ -416,54 +868,56 @@ function usageSavingsPanel(s, estimates) {
   if (useExactOnly) {
     const excl = es.excluded_unavailable_records || 0;
     const note = excl > 0
-      ? "exact-only estimated：基于 " + (es.exact_local_records || 0) + " 条 exact 本地与 "
-        + (es.exact_cloud_records || 0) + " 条 exact 云端记录估算（严格总计不含 "
-        + excl + " 条 unavailable 记录，仍保持 null）。"
-      : "exact-only estimated：基于 exact 记录估算，严格总计独立保留。";
+      ? t("usage.savings.noteExcl", {local: es.exact_local_records || 0,
+          cloud: es.exact_cloud_records || 0, excl: excl})
+      : t("usage.savings.noteNoExcl");
     body.append(el("p", note, "muted"));
   }
   if (!rows.length && ratio == null) {
-    body.append(el("p", "暂无可用数据", "muted"));
+    body.append(el("p", t("usage.savings.empty"), "muted"));
   }
-  return card("节省面板（estimated）", body);
+  return card(t("usage.savings.title"), body);
 }
 function usageView() {
   const u = data.usage;
-  if (!u) return [card("用量与成本", el("p", "用量数据不可用（接口未返回）", "empty"))];
+  if (!u) return [card(pageTitle("usage"), el("p", t("usage.view.unavailable"), "empty"))];
   const totals = u.totals || {};
   const bd = u.breakdown || {};
   const metrics = el("div", null, "metrics");
   for (const [name, value, info] of [
-    ["用量记录", u.record_count, "durable ledger · 失败尝试已计入"],
-    ["exact", totals.exact_count, "源上报"],
-    ["estimated", totals.estimated_count, "推导"],
-    ["unavailable", totals.unavailable_count, "未上报（非 0）"]
+    [t("usage.metric.records"), u.record_count, t("usage.metric.recordsInfo")],
+    ["exact", totals.exact_count, t("usage.metric.exactInfo")],
+    ["estimated", totals.estimated_count, t("usage.metric.estimatedInfo")],
+    ["unavailable", totals.unavailable_count, t("usage.metric.unavailableInfo")]
   ]) {
     const m = el("div", null, "metric");
     m.append(el("span", name), el("strong", value), el("small", info));
     metrics.append(m);
   }
-  const overall = el("p", "整体口径：" + (totals.total_label || "未上报") +
-    (u.corrupt_records ? " · " + u.corrupt_records + " 条损坏记录已跳过" : ""), "muted");
+  const overall = el("p", t("usage.overall.prefix", {label: totals.total_label || t("common.unreported")}) +
+    (u.corrupt_records ? t("usage.overall.corrupt", {count: u.corrupt_records}) : ""), "muted");
   return [metrics, overall,
     usageSavingsPanel(u.savings, u.estimates),
-    card("按 harness 分组", usageGroupTable(bd.by_harness)),
-    card("按 model 分组", usageGroupTable(bd.by_model)),
-    card("按 harness / model 分组", usageGroupTable(bd.by_harness_model)),
-    card("用量明细" + (u.has_more ? "（仅第一页；分组与节省聚合覆盖全部筛选记录）" : ""),
+    card(t("usage.card.byHarness"), usageGroupTable(bd.by_harness)),
+    card(t("usage.card.byModel"), usageGroupTable(bd.by_model)),
+    card(t("usage.card.byHarnessModel"), usageGroupTable(bd.by_harness_model)),
+    card(t("usage.card.details") + (u.has_more ? t("usage.card.detailsMore") : ""),
       usageRowsTable(u.items)),
     usageDataQualityCard(u.data_quality, u.estimates)];
 }
 function paint() {
   if (!data) return;
-  const renderers={overview,agents:()=>[card("成员",membersTable(data.members)),window.teamRelationships(data.members,{nodes:data.nodes})],
+  const renderers={overview,agents:()=>[card(t("members.cardTitle"),membersTable(data.members)),window.teamRelationships(data.members,{nodes:data.nodes})],
     milestones:plans,events:activity,usage:usageView};
   $("main").replaceChildren(...renderers[view]());
 }
 function navigate(next) {
   view=next;
-  $("page-title").textContent=pages[next];
-  document.querySelectorAll("#nav button").forEach(b=>b.setAttribute("aria-current",b.dataset.view===next?"page":"false"));
+  $("page-title").textContent=pageTitle(next);
+  document.querySelectorAll("#nav button").forEach(b=>{
+    b.textContent=navLabel(b.dataset.view);
+    b.setAttribute("aria-current",b.dataset.view===next?"page":"false");
+  });
   paint();
 }
 async function refresh() {
@@ -478,12 +932,12 @@ async function refresh() {
       api(path+"/usage?limit=200").catch(()=>null)
     ]);
     if (ticket!==version) return;
-    data={snapshot,members,nodes,stages:plan.items,events:events.items,wakes,usage,tasks:new Map(nodes.map(t=>[t.id,t]))};
+    data={snapshot,members,nodes,stages:plan.items,events:events.items,wakes,usage,tasks:new Map(nodes.map(item=>[item.id,item]))};
     if (!$("main").contains(document.activeElement) || !document.activeElement.matches("input,select")) paint();
-    $("synced").textContent="上次同步 "+new Date().toLocaleTimeString();
+    $("synced").textContent=t("sync.lastSynced", {time: new Date().toLocaleTimeString()});
     error("");
     if (!stream) subscribe(snapshot.stream_cursor);
-  } catch(err) {if(ticket===version) error("同步失败 · "+err.message);}
+  } catch(err) {if(ticket===version) error(t("error.syncFailed", {message: err.message}));}
 }
 function scheduleRefresh() {
   if (!refreshTimer) refreshTimer=setTimeout(()=>{refreshTimer=null;refresh();},300);
@@ -498,7 +952,7 @@ async function subscribe(after) {
     const r=await fetch("/api/v1/events/stream?after="+after,{signal:ac.signal,
       headers:{Authorization:"Bearer "+sessionStorage.getItem("tc.token")}});
     if (!r.ok) throw new Error(String(r.status));
-    signal("事件流在线",true);
+    signal(t("signal.streamOnline"),true);
     const reader=r.body.getReader(),decoder=new TextDecoder();
     let buffer="";
     while (!ac.signal.aborted) {
@@ -516,7 +970,7 @@ async function subscribe(after) {
   } catch { /* A new snapshot restores the cursor after disconnect. */ }
   finally {
     if (stream===ac) {
-      ac.abort();stream=null;signal("事件流重连中",false);setTimeout(scheduleRefresh,1500);
+      ac.abort();stream=null;signal(t("signal.streamReconnecting"),false);setTimeout(scheduleRefresh,1500);
     }
   }
 }
@@ -524,13 +978,13 @@ function reset() {
   version++; clearTimeout(refreshTimer);refreshTimer=null;
   const previous=stream;stream=null;previous?.abort();
   data=null;filter="";$("main").replaceChildren();$("synced").textContent="";error("");
-  signal("等待同步",false);if ($("detail").open) $("detail").close();
+  signal(t("signal.waitingSync"),false);if ($("detail").open) $("detail").close();
 }
 async function connect() {
   reset();
   const ticket=version;
   $("project-select").replaceChildren();
-  if (!sessionStorage.getItem("tc.token")) { $("connection").hidden=false;signal("等待连接",false);return; }
+  if (!sessionStorage.getItem("tc.token")) { $("connection").hidden=false;signal(t("signal.waitingConnect"),false);return; }
   try {
     const projects=await allPages("/projects");
     if (version!==ticket) return;
@@ -538,7 +992,7 @@ async function connect() {
     if (!projects.some(p=>p.id===project)) project=projects[0]?.id || "";
     $("project-select").value=project;
     $("connection").hidden=true;
-    if(project) await refresh(); else $("main").append(el("p","当前数据库尚无项目。","empty"));
+    if(project) await refresh(); else $("main").append(el("p",t("shell.noProjects"),"empty"));
   } catch(err){if(ticket===version){error(err.message);$("connection").hidden=false;}}
 }
 $("close").onclick=()=>$("detail").close();
@@ -548,5 +1002,10 @@ $("login").onsubmit=e=>{e.preventDefault();sessionStorage.setItem("tc.token",$("
 $("forget").onclick=()=>{sessionStorage.removeItem("tc.token");connect();};
 $("project-select").onchange=e=>{reset();project=e.target.value;sessionStorage.setItem("tc.project",project);refresh();};
 $("refresh").onclick=()=>data?refresh():connect();
+$("lang-switch").onclick=e=>{
+  const b=e.target.closest("[data-lang]"); if(!b) return;
+  const next=b.dataset.lang; if(next!=="zh" && next!=="en") return;
+  saveLang(next); lang=next; applyStatic(); paint();
+};
 setInterval(async()=>{if(!document.hidden && !busy && data){busy=true;try{await refresh();}finally{busy=false;}}},15000);
-navigate("overview");connect();
+applyStatic(); navigate("overview"); connect();

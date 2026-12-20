@@ -59,3 +59,7 @@ form label {display:grid;gap:.25rem}dialog form {align-items:end}
 .task-preview {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .row {flex-wrap:wrap}
 #detail-body pre {white-space:pre-wrap;overflow-wrap:anywhere}
+.lang-switch {display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:#172632}
+.lang-switch button {border:0;border-radius:0;background:transparent;color:var(--muted);padding:.4rem .62rem;font-size:.82rem;line-height:1.2}
+.lang-switch button + button {border-left:1px solid var(--line)}
+.lang-switch button[aria-pressed="true"] {background:#193038;color:var(--cyan);font-weight:600}

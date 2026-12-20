@@ -995,6 +995,49 @@ class NextUsageAssetTests(unittest.TestCase):
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, classic_js)
 
+    def test_language_toggle_assets_next_and_classic(self) -> None:
+        # Next console: shared tc.lang key, visible zh/EN toggle, both dictionaries.
+        next_html = self.read("index.html")
+        self.assertIn('id="lang-switch"', next_html)
+        self.assertIn('data-lang="zh"', next_html)
+        self.assertIn('data-lang="en"', next_html)
+        next_js = self.read("app.js")
+        for token in (
+            'LANG_KEY = "tc.lang"',
+            "readStoredLang",
+            "saveLang",
+            "applyStatic",
+            "function t(",
+            '"usage.savings.title": "节省面板（estimated）"',
+            '"usage.savings.title": "Savings Panel (estimated)"',
+            '"usage.dq.title": "数据质量与口径说明"',
+            '"usage.dq.title": "Data Quality & Methodology"',
+            "#lang-switch",
+            "data-lang",
+        ):
+            self.assertIn(token, next_js, f"next/app.js missing {token!r}")
+        for sink in FORBIDDEN_SINKS:
+            self.assertNotIn(sink, next_js)
+
+        # Classic console: shared tc.lang key, visible zh/EN toggle, tr(en, zh).
+        classic_html = (NEXT_DIR.parent / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="lang-switch"', classic_html)
+        self.assertIn('data-lang="zh"', classic_html)
+        self.assertIn('data-lang="en"', classic_html)
+        classic_js = (NEXT_DIR.parent / "app.js").read_text(encoding="utf-8")
+        for token in (
+            'LANG_KEY = "tc.lang"',
+            "function tr(en, zh)",
+            "applyClassicStatic",
+            "lang-switch",
+            "数据质量与口径说明",
+            "节省面板（estimated）",
+            "Savings panel (estimated)",
+        ):
+            self.assertIn(token, classic_js, f"classic app.js missing {token!r}")
+        for sink in FORBIDDEN_SINKS:
+            self.assertNotIn(sink, classic_js)
+
 
 if __name__ == "__main__":
     unittest.main()
