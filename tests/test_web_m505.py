@@ -107,7 +107,10 @@ class UsageConsoleM505Tests(unittest.TestCase):
 
     def test_failed_attempts_labelled_included(self) -> None:
         self.assertIn('"failed attempts included"', self.js)
-        self.assertIn('badge(outcome + " — still counted", "bad")', self.js)
+        self.assertIn(
+            'badge(outcome + tr(" — still counted", " — 已计入"), "bad")',
+            self.js,
+        )
         # task detail: usage across attempts, failures included
         self.assertIn("failures included", self.js)
 

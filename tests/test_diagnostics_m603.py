@@ -1192,11 +1192,12 @@ class EntrypointParityTests(unittest.TestCase):
 
         app = create_app(query_service=QueryService(self.db_path))
         token = app.state.token_store.ensure()
+        effective_secrets = tuple(app.state.redaction_filter.secrets | {token})
         core_preview = diagnostics.build_preview(
             self.conn,
             sections=("version", "schema", "health", "events"),
             project_id=self.project.id,
-            secrets=(token,),
+            secrets=effective_secrets,
         )
         client = TestClient(app)
         resp = client.get(
@@ -1205,7 +1206,13 @@ class EntrypointParityTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
-        self.assertEqual(body["manifest"]["policy"]["secrets_registered"], 1)
+        self.assertGreaterEqual(
+            body["manifest"]["policy"]["secrets_registered"], 1
+        )
+        self.assertEqual(
+            body["manifest"]["policy"]["secrets_registered"],
+            core_preview.manifest["policy"]["secrets_registered"],
+        )
         self.assertEqual(body["manifest_digest"], core_preview.manifest_digest)
         self.assertEqual(body["sections"], core_preview.section_payloads())
         self.assertNotIn("ghp_1234567890abcdef1234567890", resp.text)

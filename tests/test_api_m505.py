@@ -321,7 +321,7 @@ class UsageCostM505Tests(unittest.TestCase):
                 self.get(f"/api/v1/tasks/{self.fixture[task_key]}/usage")))
         collect_totals(self.ok(self.get(f"/api/v1/projects/{pid}/ceo/usage")))
         self.assertTrue(payloads)
-        script = "\n".join(helpers) + """
+        script = "function tr(en, zh) { return en; }\n" + "\n".join(helpers) + """
 const payloads = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const out = [];
 for (const p of payloads) {
