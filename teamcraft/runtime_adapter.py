@@ -596,6 +596,18 @@ def _sync_member(conn: TeamCraftConnection, state: dict[str, Any],
     )
 
 
+def _member_native_session_id(agent_session: Any) -> str | None:
+    """Return a validated non-empty native Session ID from ``agent_session``."""
+    raw = (
+        agent_session.get("value")
+        if isinstance(agent_session, dict) else agent_session
+    )
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    return cleaned or None
+
+
 def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
                      member: dict[str, Any], before: dict[str, Any] | None,
                      *, clock: Any) -> None:
@@ -707,12 +719,8 @@ def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
                 " with its reserved Attempt still created"
             )
         _verify_member_protocol(state, member, attempt)
+        native_id = _member_native_session_id(member.get("agent_session"))
         if member.get("pane_id") and member.get("session_id") is None:
-            native = member.get("agent_session")
-            native_id = (
-                str(native.get("value"))
-                if isinstance(native, dict) and native.get("value") else None
-            )
             session = domain.register_session(
                 conn, attempt_id, str(member["kind"]),
                 native_session_id=native_id, pane_id=str(member["pane_id"]),
@@ -724,9 +732,29 @@ def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
             conn.execute("UPDATE members SET session_id = ? WHERE name = ?",
                          (session.id, name))
         if member.get("session_id") is not None:
+            session = domain.get_session(conn, str(member["session_id"]))
+            if native_id is not None:
+                if session.native_session_id is None:
+                    updated = conn.execute(
+                        "UPDATE sessions SET native_session_id = ? "
+                        "WHERE id = ? AND attempt_id = ? "
+                        "AND native_session_id IS NULL",
+                        (native_id, session.id, attempt_id),
+                    )
+                    if updated.rowcount != 1:
+                        raise RuntimeAdapterError(
+                            f"member {name!r} Session {session.id!r} cannot"
+                            f" bind native Session {native_id!r} for Attempt"
+                            f" {attempt_id!r}"
+                        )
+                elif session.native_session_id != native_id:
+                    raise RuntimeAdapterError(
+                        f"member {name!r} native Session {native_id!r}"
+                        f" conflicts with Session {session.id!r} native"
+                        f" Session {session.native_session_id!r}"
+                    )
             live = _LIVE_TO_SESSION.get(str(member.get("live_state")))
             if live is not None:
-                session = domain.get_session(conn, str(member["session_id"]))
                 if session.state != live:
                     try:
                         domain.observe_session(conn, str(member["session_id"]),

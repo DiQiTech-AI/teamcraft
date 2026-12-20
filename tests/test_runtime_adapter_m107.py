@@ -209,10 +209,11 @@ class RuntimeAdapterTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(str(attempt[0]), "active")
         session = self.conn.execute(
-            "SELECT state FROM sessions WHERE id = ?",
+            "SELECT state, native_session_id FROM sessions WHERE id = ?",
             (view["members"]["dev"]["session_id"],),
         ).fetchone()
         self.assertEqual(str(session[0]), "working")
+        self.assertEqual(str(session[1]), "s-9")
 
         dev.update({"phase": "completed", "live_state": "done"})
         ra.sync_state(self.conn, state, clock=_FixedClock(5))
@@ -225,6 +226,142 @@ class RuntimeAdapterTests(unittest.TestCase):
             "SELECT status FROM tasks WHERE id = ?", (dev["task_id"],)
         ).fetchone()
         self.assertIn(str(task[0]), {"running", "verifying"})
+
+    def test_existing_session_backfills_native_session_id_from_agent_session(
+        self,
+    ) -> None:
+        state = _state(members={"dev": _member("dev", kind="claude")})
+        ra.sync_state(self.conn, state, clock=_FixedClock())
+        dev = state["members"]["dev"]
+        dev.update({"phase": "split_requested"})
+        ra.sync_state(self.conn, state, clock=_FixedClock(1))
+        dev.update({"phase": "pane_created", "pane_id": "w-2"})
+        ra.sync_state(self.conn, state, clock=_FixedClock(2))
+
+        session_id = dev["session_id"]
+        self.assertIsNotNone(session_id)
+        self.assertIsNone(
+            self.conn.execute(
+                "SELECT native_session_id FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()[0]
+        )
+
+        # Backfill occurs even when live_state is None.
+        native = {
+            "agent": "claude",
+            "kind": "id",
+            "source": "herdr:claude",
+            "value": "8e244a9d-0000-0000-0000-000000000001",
+        }
+        dev.update({
+            "phase": "agent_started",
+            "agent_session": native,
+            "live_state": None,
+        })
+        ra.sync_state(self.conn, state, clock=_FixedClock(3))
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT native_session_id FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()[0],
+            "8e244a9d-0000-0000-0000-000000000001",
+        )
+
+        # Matching native identity stays idempotent.
+        dev.update({"phase": "prompt_submitted", "live_state": "working"})
+        ra.sync_state(self.conn, state, clock=_FixedClock(4))
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT native_session_id FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()[0],
+            "8e244a9d-0000-0000-0000-000000000001",
+        )
+
+        # A sync without agent_session does not clear the persisted native ID.
+        dev.update({"agent_session": None})
+        ra.sync_state(self.conn, state, clock=_FixedClock(5))
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT native_session_id FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()[0],
+            "8e244a9d-0000-0000-0000-000000000001",
+        )
+
+    def test_existing_session_ignores_blank_or_invalid_agent_session_values(
+        self,
+    ) -> None:
+        state = _state(members={"dev": _member("dev", kind="claude")})
+        ra.sync_state(self.conn, state, clock=_FixedClock())
+        dev = state["members"]["dev"]
+        dev.update({"phase": "pane_created", "pane_id": "w-2"})
+        ra.sync_state(self.conn, state, clock=_FixedClock(1))
+        session_id = dev["session_id"]
+
+        for offset, bad_session in enumerate(
+            (
+                {"kind": "id", "value": None},
+                {"kind": "id", "value": ""},
+                {"kind": "id", "value": "   "},
+                {"kind": "id", "value": 12345},
+            ),
+            start=2,
+        ):
+            dev.update({"phase": "agent_started", "agent_session": bad_session})
+            ra.sync_state(self.conn, state, clock=_FixedClock(offset))
+            self.assertIsNone(
+                self.conn.execute(
+                    "SELECT native_session_id FROM sessions WHERE id = ?",
+                    (session_id,),
+                ).fetchone()[0]
+            )
+
+        dev.update({"agent_session": {"kind": "id", "value": "  8e244a9d-ok  "}})
+        ra.sync_state(self.conn, state, clock=_FixedClock(10))
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT native_session_id FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()[0],
+            "8e244a9d-ok",
+        )
+
+    def test_existing_session_native_session_id_conflict_fails_closed(
+        self,
+    ) -> None:
+        state = _state(members={"dev": _member("dev", kind="claude")})
+        ra.sync_state(self.conn, state, clock=_FixedClock())
+        dev = state["members"]["dev"]
+        dev.update({"phase": "pane_created", "pane_id": "w-2"})
+        ra.sync_state(self.conn, state, clock=_FixedClock(1))
+        original = {
+            "agent": "claude",
+            "kind": "id",
+            "source": "herdr:claude",
+            "value": "8e244a9d-original",
+        }
+        dev.update({"phase": "agent_started", "agent_session": original})
+        ra.sync_state(self.conn, state, clock=_FixedClock(2))
+
+        conflicting = dict(original, value="8e244a9d-conflict")
+        dev.update({"agent_session": conflicting})
+        with self.assertRaisesRegex(ra.RuntimeAdapterError, "conflicts"):
+            ra.sync_state(self.conn, state, clock=_FixedClock(3))
+
+        # Transaction rolled back: both sessions and members retain original ID.
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT native_session_id FROM sessions WHERE id = ?",
+                (dev["session_id"],),
+            ).fetchone()[0],
+            "8e244a9d-original",
+        )
+        self.assertEqual(
+            ra.team_view(self.conn)["members"]["dev"]["agent_session"],
+            original,
+        )
 
     def test_team_identity_is_immutable(self) -> None:
         ra.sync_state(self.conn, _state(members={"dev": _member("dev")}),

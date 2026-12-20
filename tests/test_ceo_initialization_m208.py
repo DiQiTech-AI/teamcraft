@@ -1357,5 +1357,95 @@ class CEOInitializationM208Tests(unittest.TestCase):
             "claude", self.root, clock=self.clock,
         ).health, "unsupported")
 
+    def test_claude_ceo_bootstrap_backfills_session_native_id_after_pane_created(
+        self,
+    ):
+        # Reproduce staged Claude CEO launch: pane_created creates the Session
+        # row with native_session_id NULL, then agent_started carries the
+        # Herdr agent_session dict before CEO initialization discovery runs.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "claude-repo"
+            root.mkdir()
+            source = Path(__file__).resolve().parents[1] / ".agents" / "skills"
+            shutil.copytree(
+                source / "teamcraft-ceo",
+                root / ".claude/skills/teamcraft-ceo",
+            )
+            skill = root / ".claude/skills/teamcraft"
+            skill.mkdir(parents=True)
+            shutil.copy2(source / "teamcraft/SKILL.md", skill / "SKILL.md")
+            conn, _ = runtime_adapter.open_runtime(root)
+            try:
+                ceo = {
+                    "name": "ceo", "role": "ceo", "responsibility": "lead",
+                    "kind": "claude", "task": "initialize project",
+                    "ownership": [], "read_only": True, "cwd": str(root),
+                    "from_pane_id": "w1:p1", "pane_id": "w1:p2",
+                    "terminal_id": "term-claude", "agent_session": None,
+                    "agent_args": [], "opencode_config_content": None,
+                    "direction": None, "start_timeout_ms": 30_000,
+                    "phase": "pane_created",
+                    "prompt_may_have_been_delivered": False,
+                    "live_state": "unknown", "error": None, "task_id": None,
+                    "attempt_id": None, "session_id": None,
+                    "created_at": 1, "updated_at": 1,
+                }
+                state = {
+                    "version": runtime_adapter.STATE_VERSION,
+                    "team_id": "team-claude-backfill",
+                    "project_root": str(root),
+                    "herdr_session": {
+                        "server_id": "srv-claude",
+                        "socket_path": "/tmp/herdr-claude.sock",
+                    },
+                    "created_at": 1,
+                    "members": {"ceo": ceo},
+                }
+                runtime_adapter.sync_state(conn, state, clock=self.clock)
+                self.assertIsNone(
+                    domain.get_session(conn, ceo["session_id"]).native_session_id
+                )
+
+                native_id = "8e244a9d-1111-2222-3333-444444444444"
+                ceo.update({
+                    "phase": "agent_started",
+                    "agent_session": {
+                        "agent": "claude",
+                        "kind": "id",
+                        "source": "herdr:claude",
+                        "value": native_id,
+                    },
+                    "live_state": "idle",
+                })
+                runtime_adapter.sync_state(conn, state, clock=self.clock)
+                self.assertEqual(
+                    domain.get_session(conn, ceo["session_id"]).native_session_id,
+                    native_id,
+                )
+
+                project_id = runtime_adapter.project_id_for_root(conn, str(root))
+                record, nonce = init.discover_and_issue(
+                    conn, project_id, "ceo", clock=self.clock,
+                )
+                self.assertEqual(record.state, "discovered")
+                self.assertEqual(record.native_session_id, native_id)
+                self.assertTrue(nonce)
+
+                # Identity checks remain strict if DB rows disagree.
+                with storage.transaction(conn):
+                    conn.execute(
+                        "UPDATE sessions SET native_session_id=? WHERE id=?",
+                        ("drifted-native-id", ceo["session_id"]),
+                    )
+                with self.assertRaisesRegex(
+                    init.CEOInitializationError,
+                    "CEO member and TeamCraft Session native identities do not match",
+                ):
+                    init.discover_and_issue(
+                        conn, project_id, "ceo", clock=self.clock,
+                    )
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__": unittest.main()

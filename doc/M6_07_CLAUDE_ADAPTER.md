@@ -2,14 +2,14 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | **`in progress`；docs-only 登记。本文件不是实现，也不构成 M6-07 验收。** |
+| 状态 | **`in progress`；Phase 0/1 准备登记。本文件不构成 M6-07 验收，真实 Claude leg 尚未通过。** |
 | 路线图条目 | M0 review §9.6 M6-06（Claude 行已转 M6-07，§12.46）；依赖 M1-08、M2-09、M3-06、M4-04、M5-03 |
-| 真实 Claude leg | **`pending:PG-1`**（本机无 `claude` 可执行文件；见第 4 节） |
-| 协议 | `protocol_version=1.0.0`，`sha256=c5c358bf5e1654bc902579972acda4b29984ffde171a547559d289b20ef0a742` |
-| 记录基线 | `main` @ `1b52ea2`（M6-06 按路径 B 关闭）；记录时间 2026-11-27 |
+| 真实 Claude leg | **`blocked`（E1 已记录；Claude Code 窗格当前提示 `"Not logged in · run /login"`，E2–E6 真实云端 leg 待操作者登录；见第 4、5 节）** |
+| 协议 | `protocol_version=1.1.0`，`sha256=256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451` |
+| 记录基线 | `main` @ `b32330f`（历史初始登记：`1b52ea2` / 2026-11-27）；更新时间 2026-12-20 |
 | 相关历史文档 | `doc/M6_06_HARNESS_READINESS.md`（M6-06 就绪计划，作为前序证据保留，不改写） |
 
-**登记口径**：M6-06 已按路径 B 关闭（OpenCode + Codex 真实 local-only leg PASS；Claude 延期，`pending:PG-1`，见 §12.45）。本文件把延期后的 Claude 工作固化为 M6-07 的范围、安装布局、发现/漂移校验、退出条件与降级规则，供后续实现与独立验收引用。**本文件不声称真实 Claude 已发现、已初始化、已派工或已通过，也不替代任何测试或操作者验收。**
+**登记口径**：M6-06 已按路径 B 关闭（OpenCode + Codex 真实 local-only leg PASS；Claude 延期，`pending:PG-1`，见 §12.45）。本文件记录 M6-07 的范围、安装布局、发现/漂移校验、当前 Phase 0/1 真实环境事实、退出条件与降级规则，供后续实现与独立验收引用。**本文件不声称真实 Claude leg（E2–E6）已发现、已初始化、已派工、已 Wake、已验证或已通过，也不替代任何测试或操作者验收。**
 
 ---
 
@@ -19,7 +19,7 @@
 
 1. **技能布局**：在项目内提供 `.claude/skills/teamcraft/` 与 `.claude/skills/teamcraft-ceo/`，内容与 `.agents/skills/` 下的 canonical 技能树**字节一致**，使 Claude Code 与 Codex/OpenCode 消费同一份协议。放置形式为**受管副本**（默认）或**经验证的 symlink**（仅在满足第 2.2 节条件时）。
 2. **项目规则入口**：生成**精简 `CLAUDE.md`**（仅指向已安装技能），带 TeamCraft 受管标记；**永不覆盖或改写用户已有的 `CLAUDE.md`**。
-3. **同一协议**：Claude 副本的 `CEO_PROTOCOL.md` 必须与 canonical 一致：`1.0.0 / c5c358bf…a742`；不得出现第二份协议正文或第二套版本号。
+3. **同一协议**：Claude 副本的 `CEO_PROTOCOL.md` 必须与 canonical 一致：`1.1.0 / 256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451`；不得出现第二份协议正文或第二套版本号。
 4. **发现与漂移校验**：在安装时与初始化时各校验一次协议 version/hash；所有已存在的受管副本必须可清点为 `MATCH`，任一副本漂移即 **fail-closed**（不静默修复、不降级为警告）。
 5. **真实 leg**：在固定 Claude Code 版本上真实跑通发现 → 初始化 → 派工 → Wake → 验证 → 交付，并按第 5 节的退出条件留下可复现证据。
 
@@ -80,16 +80,16 @@
 |---|---|
 | canonical 正文 | `.agents/skills/teamcraft-ceo/references/CEO_PROTOCOL.md` |
 | detached manifest | `.agents/skills/teamcraft-ceo/references/protocol.manifest.json` |
-| `protocol_version` | `1.0.0` |
-| `sha256` | `c5c358bf5e1654bc902579972acda4b29984ffde171a547559d289b20ef0a742` |
+| `protocol_version` | `1.1.0` |
+| `sha256` | `256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451` |
 
-本机复核（2026-11-27）：`shasum -a 256` 对 canonical 正文的输出与 manifest 完全一致；该复核只证明当前 canonical 字节，不证明 `.claude` 副本存在或 Claude 可用。
+本机复核（2026-12-20）：`shasum -a 256` 对 canonical 正文的输出与 `protocol.manifest.json` 完全一致；该复核只证明当前 canonical 字节，不证明真实 Claude E2–E6 已通过。
 
 ### 3.2 校验点
 
 1. **安装时**：每个 `.claude` 受管副本写入前，与来源逐文件比较；写入后（或在 dry-run 的计划中）对 `CEO_PROTOCOL.md` 重算 sha256 并与 manifest 比对。任何缺失、不可读、非 UTF-8、symlink 不安全、version/hash 不符均拒绝安装。
-2. **初始化时**：CEO 初始化在解析 Claude 行时，对**实际加载路径**的 `CEO_PROTOCOL.md` 再次执行 `verify_protocol(..., expected_version="1.0.0", expected_sha256=…)`；失败即 `incompatible`/拒绝，不得进入派工。
-3. **清点/审计时**：对所有已存在副本（`.agents`、worktree clone、`.claude`）逐一给出 `MATCH`/`DRIFT`/`MISSING`；**不存在的副本不得写成 `MATCH`**。M6-06 关闭时记录为现有副本 21/21 MATCH、`.claude` 未安装（§12.45）；M6-07 安装后需重新清点并报告总数。
+2. **初始化时**：CEO 初始化在解析 Claude 行时，对**实际加载路径**的 `CEO_PROTOCOL.md` 再次执行 `verify_protocol(..., expected_version="1.1.0", expected_sha256="256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451")`；失败即 `incompatible`/拒绝，不得进入派工。
+3. **清点/审计时**：对所有已存在副本（`.agents`、worktree clone、`.claude`）逐一给出 `MATCH`/`DRIFT`/`MISSING`；**不存在的副本不得写成 `MATCH`**。M6-06 关闭时记录为现有副本 21/21 MATCH（当时协议 `1.0.0`）、`.claude` 未安装（§12.45）；M6-07 真实项目安装后需按 `1.1.0` 重新清点并报告总数。
 4. **漂移处理**：fail-closed，保留证据（路径、期望/实际 hash、来源）；不做静默修复，不自动重装，不继续派工。
 
 ### 3.3 发现语义（待真实证据关闭）
