@@ -2504,5 +2504,210 @@ class TeamctlDiagnosticsTests(unittest.TestCase):
         self.assertEqual(stdout, "")
 
 
+class AgyRestartCoreTests(unittest.TestCase):
+    """Direct Core contract tests for agy --restart preparation & commit."""
+
+    def setUp(self) -> None:
+        self.root = str(Path(tempfile.mkdtemp(prefix="tc-agy-restart-")).resolve())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        fresh_start.initialize_project_root(self.root)
+        self.db_path = Path(self.root) / ".teamcraft" / "teamcraft.db"
+
+    def _seed_member(
+        self,
+        conn,
+        *,
+        name: str = "dev",
+        role: str = "developer",
+        kind: str = "agy",
+        phase: str = "agent_started",
+        agent_args: list[str] | None = None,
+        agent_session: dict | None = None,
+        cwd: str | None = None,
+    ) -> dict:
+        if agent_session is None:
+            agent_session = {
+                "agent": "agy",
+                "kind": "id",
+                "value": "conv_core_test.01",
+                "source": "herdr:antigravity_cli",
+            }
+        state = {
+            "version": 1,
+            "team_id": "team-agy-core",
+            "project_root": self.root,
+            "herdr_session": {"socket_path": "/tmp/herdr.sock"},
+            "created_at": 1700000000,
+            "members": {
+                name: {
+                    "name": name,
+                    "role": role,
+                    "responsibility": "Implement assigned scope",
+                    "kind": kind,
+                    "task": "Test agy restart",
+                    "ownership": ["src/app.py"],
+                    "read_only": False,
+                    "cwd": cwd or self.root,
+                    "from_pane_id": "w1:p0",
+                    "pane_id": "w1:p1",
+                    "terminal_id": "term-1",
+                    "agent_session": agent_session,
+                    "agent_args": list(agent_args or []),
+                    "opencode_config_content": None,
+                    "direction": "right",
+                    "start_timeout_ms": 30000,
+                    "phase": phase,
+                    "prompt_may_have_been_delivered": False,
+                    "live_state": "working",
+                    "error": None,
+                    "task_id": None,
+                    "attempt_id": None,
+                    "session_id": None,
+                    "created_at": 1700000000,
+                    "updated_at": 1700000000,
+                }
+            },
+        }
+        runtime_adapter.sync_state(conn, state)
+        view = runtime_adapter.team_view(conn)
+        assert view is not None
+        return view["members"][name]
+
+    def test_prepare_agy_restart_refuses_ceo_terminal_bad_args_and_workspace(self) -> None:
+        conn = storage.connect(str(self.db_path))
+        try:
+            self._seed_member(conn, name="dev", agent_args=["--model", "gemini-4-neon-high"])
+            plan = runtime_adapter.prepare_agy_restart(conn, "dev")
+            self.assertEqual(
+                plan["restart_args"],
+                ["--conversation", "conv_core_test.01", "--model", "gemini-4-neon-high"],
+            )
+
+            # Unsafe model rejected
+            with storage.transaction(conn):
+                conn.execute(
+                    "UPDATE members SET agent_args_json=? WHERE name='dev'",
+                    (json.dumps(["--model", "gpt-4"]),),
+                )
+            with self.assertRaisesRegex(runtime_adapter.RuntimeAdapterError, "unsafe or ambiguous"):
+                runtime_adapter.prepare_agy_restart(conn, "dev")
+
+            # Workspace mismatch without allocation rejected
+            other_dir = str(Path(tempfile.mkdtemp(prefix="tc-other-")).resolve())
+            self.addCleanup(shutil.rmtree, other_dir, ignore_errors=True)
+            with storage.transaction(conn):
+                conn.execute(
+                    "UPDATE members SET agent_args_json='[]', cwd=? WHERE name='dev'",
+                    (other_dir,),
+                )
+            with self.assertRaisesRegex(runtime_adapter.RuntimeAdapterError, "worktree allocation"):
+                runtime_adapter.prepare_agy_restart(conn, "dev")
+
+            # Terminal phase rejected
+            with storage.transaction(conn):
+                conn.execute(
+                    "UPDATE members SET cwd=?, phase='completed' WHERE name='dev'",
+                    (self.root,),
+                )
+            with self.assertRaisesRegex(runtime_adapter.RuntimeAdapterError, "already completed"):
+                runtime_adapter.prepare_agy_restart(conn, "dev")
+
+            # CEO role rejected
+            with storage.transaction(conn):
+                conn.execute(
+                    "UPDATE members SET phase='agent_started', role='ceo' WHERE name='dev'",
+                )
+            with self.assertRaisesRegex(runtime_adapter.RuntimeAdapterError, "CEO"):
+                runtime_adapter.prepare_agy_restart(conn, "dev")
+        finally:
+            conn.close()
+
+    def test_commit_agy_restart_requires_live_lease_and_persists_atomically(self) -> None:
+        from teamcraft import leader as tc_leader
+
+        conn = storage.connect(str(self.db_path))
+        try:
+            member = self._seed_member(conn, name="dev")
+            project_id = runtime_adapter.project_id_for_root(conn, self.root)
+            assert project_id is not None
+            scope = tc_leader.project_scope(project_id)
+            lease = tc_leader.acquire_or_renew(conn, scope, "holder-1", ttl_seconds=60)
+
+            split_cmd = runtime_adapter.stage_claim(
+                conn, team_id="team-agy-core", member="dev",
+                stage=runtime_adapter.STAGE_SPLIT, lease=lease,
+                task_id=member["task_id"], attempt_id=member["attempt_id"],
+                payload={"argv": ["pane", "split"], "restart": True},
+            )
+            runtime_adapter.stage_confirm(
+                conn, split_cmd.id, lease=lease,
+                evidence={"pane_id": "w1:p9", "terminal_id": "term-9", "restart": True},
+            )
+            start_cmd = runtime_adapter.stage_claim(
+                conn, team_id="team-agy-core", member="dev",
+                stage=runtime_adapter.STAGE_START, lease=lease,
+                task_id=member["task_id"], attempt_id=member["attempt_id"],
+                payload={"restart_argv": ["agent", "start", "dev"], "restart": True},
+            )
+
+            # Stale lease must fail closed without mutating member or session.
+            stale_lease = tc_leader.Lease(
+                scope=lease.scope, holder_id=lease.holder_id,
+                epoch=lease.epoch + 99, acquired_at=lease.acquired_at,
+                expires_at=lease.expires_at,
+            )
+            with self.assertRaises(tc_leader.StaleLeaderError):
+                runtime_adapter.commit_agy_restart(
+                    conn,
+                    name="dev",
+                    previous_pane_id="w1:p1",
+                    previous_terminal_id="term-1",
+                    new_pane_id="w1:p9",
+                    new_terminal_id="term-9",
+                    from_pane_id="w1:p0",
+                    direction="right",
+                    native_session_id="conv_core_test.01",
+                    agent_session=member["agent_session"],
+                    live_state="working",
+                    split_command_id=split_cmd.id,
+                    start_command_id=start_cmd.id,
+                    restart_args=["--conversation", "conv_core_test.01"],
+                    prior_phase="agent_started",
+                    prompt_submitted=False,
+                    lease=stale_lease,
+                )
+            still = runtime_adapter.team_view(conn)["members"]["dev"]
+            self.assertEqual(still["pane_id"], "w1:p1")
+
+            # Live lease commits atomically.
+            updated = runtime_adapter.commit_agy_restart(
+                conn,
+                name="dev",
+                previous_pane_id="w1:p1",
+                previous_terminal_id="term-1",
+                new_pane_id="w1:p9",
+                new_terminal_id="term-9",
+                from_pane_id="w1:p0",
+                direction="right",
+                native_session_id="conv_core_test.01",
+                agent_session=member["agent_session"],
+                live_state="working",
+                split_command_id=split_cmd.id,
+                start_command_id=start_cmd.id,
+                restart_args=["--conversation", "conv_core_test.01"],
+                prior_phase="agent_started",
+                prompt_submitted=False,
+                lease=lease,
+            )
+            self.assertEqual(updated["pane_id"], "w1:p9")
+            self.assertEqual(updated["terminal_id"], "term-9")
+            self.assertEqual(updated["phase"], "agent_started")
+            sess = domain.get_session(conn, member["session_id"])
+            self.assertEqual(sess.pane_id, "w1:p9")
+            self.assertEqual(sess.native_session_id, "conv_core_test.01")
+        finally:
+            conn.close()
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

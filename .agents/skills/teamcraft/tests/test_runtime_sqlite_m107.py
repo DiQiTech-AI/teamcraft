@@ -286,25 +286,28 @@ class SqliteRuntimeTests(unittest.TestCase):
 
         # Complete attempt and verify strict usage collection stays unavailable
         # (never fabricates tokens while agy_usage._PRODUCTION_VERIFIED is False).
-        with mock.patch.object(teamctl, "run_herdr", side_effect=double):
-            code3, _out3, err3 = self.run_main([
-                "complete", "dev", "--cwd", str(self.root_resolved),
-            ])
-        self.assertEqual(code3, 0, err3)
-        conn = self.store._connect()
-        try:
-            project_id = self.store.ensure_project()
-            final = teamctl._adapter.harness_usage.collect_terminal_usage(
-                conn, project_id, member["attempt_id"],
-                sessions_root=self.root_resolved,
-            )
-            payload = json.loads(final.payload_json)
-            usage_rows = conn.execute(
-                "SELECT COUNT(*) FROM events WHERE kind='usage.recorded' AND attempt_id=?",
-                (member["attempt_id"],),
-            ).fetchone()[0]
-        finally:
-            conn.close()
+        from teamcraft import agy_usage
+
+        with mock.patch.object(agy_usage, "_PRODUCTION_VERIFIED", False):
+            with mock.patch.object(teamctl, "run_herdr", side_effect=double):
+                code3, _out3, err3 = self.run_main([
+                    "complete", "dev", "--cwd", str(self.root_resolved),
+                ])
+            self.assertEqual(code3, 0, err3)
+            conn = self.store._connect()
+            try:
+                project_id = self.store.ensure_project()
+                final = teamctl._adapter.harness_usage.collect_terminal_usage(
+                    conn, project_id, member["attempt_id"],
+                    sessions_root=self.root_resolved,
+                )
+                payload = json.loads(final.payload_json)
+                usage_rows = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE kind='usage.recorded' AND attempt_id=?",
+                    (member["attempt_id"],),
+                ).fetchone()[0]
+            finally:
+                conn.close()
         self.assertEqual(payload["status"], "unavailable")
         self.assertEqual(payload["reason_code"], "reader_unavailable")
         self.assertIsNone(payload["usage_id"])
@@ -1414,6 +1417,399 @@ class SqliteRuntimeTests(unittest.TestCase):
             self.assertEqual(task.version, 1)
         finally:
             conn.close()
+
+    def _make_restartable_agy_herdr(
+        self,
+        *,
+        name: str = "dev",
+        conv_id: str = "conv_agy_recover.01",
+    ):
+        class RestartableAgy(HerdrDouble):
+            def __init__(self):
+                super().__init__(occupant_name=name, kind="agy", status="working")
+                self.conv_id = conv_id
+                self.split_count = 0
+                self.active_pane_id = CHILD_PANE_ID
+                self.active_terminal_id = "term-1"
+                self.pane_absent = False
+                self.agent_absent = False
+                self.old_pane_terminal_override = None
+                self.agent_override = None
+                self.pane_error = None
+                self.restart_session_override = None
+
+            def agent_session(self):
+                if self.split_count > 1 and self.restart_session_override is not None:
+                    return self.restart_session_override
+                return {
+                    "agent": "agy",
+                    "kind": "id",
+                    "value": self.conv_id,
+                    "source": "herdr:antigravity_cli",
+                }
+
+            def close_pane(self):
+                self.pane_absent = True
+                self.agent_absent = True
+
+            def __call__(self, arguments, **kwargs):
+                args = [str(item) for item in arguments]
+                self.calls.append(args)
+                head = tuple(args[:2])
+                if head == ("pane", "current"):
+                    target = args[args.index("--pane") + 1] if "--pane" in args else PARENT_PANE_ID
+                    if target == PARENT_PANE_ID:
+                        return {"ok": True, "result": {"pane": {
+                            "pane_id": PARENT_PANE_ID, "terminal_id": "term-parent",
+                        }}}
+                    if self.pane_error is not None:
+                        raise teamctl.TeamctlError(self.pane_error)
+                    if self.pane_absent and target == self.active_pane_id:
+                        raise teamctl.HerdrCommandError(
+                            ["herdr", *args], 1,
+                            json.dumps({"error": {"code": "pane_not_found"}}),
+                        )
+                    term_id = self.old_pane_terminal_override or self.active_terminal_id
+                    return {"ok": True, "result": {"pane": {
+                        "pane_id": target, "terminal_id": term_id,
+                        "agent": "agy", "name": name,
+                        "agent_session": self.agent_session(),
+                        "agent_status": self.status,
+                    }}}
+                if head == ("pane", "layout"):
+                    return {"ok": True, "result": {"layout": {"panes": [
+                        {"pane_id": PARENT_PANE_ID, "rect": {"width": 160, "height": 40}},
+                    ]}}}
+                if head == ("pane", "split"):
+                    self.split_count += 1
+                    if self.split_count == 1:
+                        self.active_pane_id = CHILD_PANE_ID
+                        self.active_terminal_id = "term-1"
+                    else:
+                        self.active_pane_id = f"w1:p{90 + self.split_count}"
+                        self.active_terminal_id = f"term-{self.split_count}"
+                    self.pane_absent = False
+                    return {"ok": True, "result": {"pane": {
+                        "pane_id": self.active_pane_id,
+                        "terminal_id": self.active_terminal_id,
+                    }}}
+                if head == ("pane", "get"):
+                    target = args[2]
+                    return {"ok": True, "result": {"pane": {
+                        "pane_id": target,
+                        "terminal_id": self.active_terminal_id,
+                        "agent": "agy",
+                        "name": name,
+                        "agent_session": self.agent_session(),
+                        "agent_status": self.status,
+                    }}}
+                if head == ("pane", "rename"):
+                    return {"ok": True, "result": {"pane": {
+                        "pane_id": args[2], "label": args[3],
+                    }}}
+                if head == ("agent", "start"):
+                    self.agent_absent = False
+                    return {"ok": True, "result": {"started": True}}
+                if head == ("agent", "get"):
+                    if self.agent_override is not None:
+                        return {"ok": True, "result": {"agent": dict(self.agent_override)}}
+                    if self.agent_absent:
+                        raise teamctl.HerdrCommandError(
+                            ["herdr", *args], 1,
+                            json.dumps({"error": {"code": "agent_not_found"}}),
+                        )
+                    return {"ok": True, "result": {"agent": {
+                        "name": name,
+                        "agent": "agy",
+                        "pane_id": self.active_pane_id,
+                        "terminal_id": self.active_terminal_id,
+                        "agent_session": self.agent_session(),
+                        "agent_status": self.status,
+                        "interactive_ready": True,
+                    }}}
+                if head == ("agent", "list"):
+                    agents = [] if self.agent_absent or self.split_count == 0 else [{
+                        "name": name,
+                        "agent": "agy",
+                        "pane_id": self.active_pane_id,
+                        "terminal_id": self.active_terminal_id,
+                        "agent_session": self.agent_session(),
+                        "agent_status": self.status,
+                    }]
+                    return {"ok": True, "result": {"agents": agents}}
+                if head == ("agent", "prompt"):
+                    return {"ok": True, "result": {"submitted": True}}
+                raise AssertionError(f"unexpected Herdr call: {args}")
+
+        return RestartableAgy()
+
+    def test_agy_resume_restart_recreates_pane_and_persists_without_prompt_replay(self):
+        double = self._make_restartable_agy_herdr(conv_id="conv_agy_recover.01")
+        launch_argv = [
+            "launch", "--role", "developer", "--kind", "agy",
+            "--name", "dev",
+            "--agent-arg=--model=gemini-4-neon-high",
+            "--agent-arg=--no-server",
+            "--task", "Implement the assigned scope.",
+            "--ownership", "src/api/**", "--cwd", str(self.root_resolved),
+        ]
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, _out, err = self.run_main(launch_argv)
+        self.assertEqual(code, 0, err)
+        before = self.store.read_unlocked()["members"]["dev"]
+        self.assertEqual(before["pane_id"], CHILD_PANE_ID)
+        self.assertEqual(before["terminal_id"], "term-1")
+        self.assertEqual(before["phase"], "prompt_submitted")
+        initial_prompts = sum(1 for c in double.calls if c[:2] == ["agent", "prompt"])
+        self.assertEqual(initial_prompts, 1)
+
+        # Simulate closed/missing pane and agent.
+        double.close_pane()
+        double.calls.clear()
+
+        # Default resume (no --restart) must stay unchanged and never split/start.
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            d_code, d_out, d_err = self.run_main([
+                "resume", "dev", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(d_code, 0, d_err)
+        self.assertFalse(any(
+            c[:2] in (["pane", "split"], ["agent", "start"], ["agent", "prompt"])
+            for c in double.calls
+        ))
+        self.assertEqual(json.loads(d_out)["prompt_action"], "inspect")
+        double.calls.clear()
+
+        # Explicit opt-in --restart recreates pane + starts agy --conversation <id>.
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            r_code, r_out, r_err = self.run_main([
+                "resume", "dev", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(r_code, 0, r_err)
+        payload = json.loads(r_out)
+        self.assertTrue(payload["restarted"])
+        self.assertFalse(payload["prompt_replayed"])
+        self.assertEqual(payload["previous_pane_id"], CHILD_PANE_ID)
+        self.assertEqual(payload["previous_terminal_id"], "term-1")
+        self.assertEqual(payload["pane_id"], "w1:p92")
+        self.assertEqual(payload["terminal_id"], "term-2")
+        self.assertEqual(payload["native_session_id"], "conv_agy_recover.01")
+        self.assertEqual(
+            payload["restart_args"],
+            ["--conversation", "conv_agy_recover.01", "--model", "gemini-4-neon-high", "--no-server"],
+        )
+
+        # Verify exact Herdr start argv and zero prompt replay.
+        start_calls = [c for c in double.calls if c[:2] == ["agent", "start"]]
+        self.assertEqual(len(start_calls), 1)
+        self.assertEqual(
+            start_calls[0][start_calls[0].index("--") + 1:],
+            ["--conversation", "conv_agy_recover.01", "--model", "gemini-4-neon-high", "--no-server"],
+        )
+        self.assertFalse(any(c[:2] == ["agent", "prompt"] for c in double.calls))
+
+        # Verify durable persistence in members, sessions, commands, and events.
+        after = self.store.read_unlocked()["members"]["dev"]
+        self.assertEqual(after["pane_id"], "w1:p92")
+        self.assertEqual(after["terminal_id"], "term-2")
+        self.assertEqual(after["phase"], "prompt_submitted")
+        self.assertEqual(after["agent_session"]["value"], "conv_agy_recover.01")
+        self.assertEqual(
+            after["agent_args"], ["--model=gemini-4-neon-high", "--no-server"],
+        )
+        sess_row = self.db(
+            "SELECT pane_id, native_session_id FROM sessions WHERE id=?",
+            (after["session_id"],),
+        )[0]
+        self.assertEqual(sess_row, ("w1:p92", "conv_agy_recover.01"))
+        restarted_events = self.db(
+            "SELECT payload_json FROM events WHERE attempt_id=? AND kind='member.agy_restarted'",
+            (after["attempt_id"],),
+        )
+        self.assertEqual(len(restarted_events), 1)
+        ev_payload = json.loads(restarted_events[0][0])
+        self.assertEqual(ev_payload["previous_pane_id"], CHILD_PANE_ID)
+        self.assertEqual(ev_payload["pane_id"], "w1:p92")
+        self.assertEqual(ev_payload["terminal_id"], "term-2")
+        self.assertEqual(ev_payload["native_session_id"], "conv_agy_recover.01")
+        self.assertFalse(ev_payload["prompt_replayed"])
+
+    def test_agy_resume_restart_refuses_prompt_replay_live_and_conflicts(self):
+        double = self._make_restartable_agy_herdr(conv_id="conv_agy_conflict.01")
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, _out, err = self.run_main([
+                "launch", "--role", "developer", "--kind", "agy",
+                "--name", "dev", "--task", "Implement the assigned scope.",
+                "--ownership", "src/api/**", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 0, err)
+        double.calls.clear()
+
+        # 1. Refuses --restart when original pane/agent is still live.
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double):
+            code, _out, err = self.run_main([
+                "resume", "dev", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("still present", err)
+        self.assertFalse(any(c[:2] == ["pane", "split"] for c in double.calls))
+
+        # 2. Refuses --restart on pane terminal identity conflict.
+        double.old_pane_terminal_override = "term-other"
+        double.calls.clear()
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double):
+            code, _out, err = self.run_main([
+                "resume", "dev", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("identity conflict", err)
+        self.assertFalse(any(c[:2] == ["pane", "split"] for c in double.calls))
+        double.old_pane_terminal_override = None
+
+        # 3. Refuses --restart on pane transport error (not pane_not_found).
+        double.pane_error = "socket timeout"
+        double.calls.clear()
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double):
+            code, _out, err = self.run_main([
+                "resume", "dev", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("cannot verify original pane", err)
+        self.assertFalse(any(c[:2] == ["pane", "split"] for c in double.calls))
+        double.pane_error = None
+
+        # 4. Refuses --restart when pane is absent but agent name is occupied by conflict.
+        double.pane_absent = True
+        double.agent_override = {
+            "name": "dev", "agent": "codex",
+            "pane_id": "w1:p77", "terminal_id": "term-foreign",
+        }
+        double.calls.clear()
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double):
+            code, _out, err = self.run_main([
+                "resume", "dev", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("identity conflict", err)
+        self.assertFalse(any(c[:2] == ["pane", "split"] for c in double.calls))
+        double.agent_override = None
+
+        # 5. Refuses --prompt-action send and skip when prompt was already submitted.
+        double.close_pane()
+        for bad_action in ("send", "skip"):
+            double.calls.clear()
+            with mock.patch.object(teamctl, "run_herdr", side_effect=double):
+                code, _out, err = self.run_main([
+                    "resume", "dev", "--restart",
+                    "--prompt-action", bad_action,
+                    "--cwd", str(self.root_resolved),
+                ])
+            self.assertEqual(code, 1)
+            self.assertIn("already submitted", err)
+            self.assertFalse(any(
+                c[:2] in (["pane", "split"], ["agent", "start"], ["agent", "prompt"])
+                for c in double.calls
+            ))
+
+        # 6. Fails closed if restarted agy reports a DIFFERENT native conversation id.
+        double.restart_session_override = {
+            "agent": "agy", "kind": "id",
+            "value": "conv_wrong_id", "source": "herdr:antigravity_cli",
+        }
+        double.calls.clear()
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, _out, err = self.run_main([
+                "resume", "dev", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("different native conversation id", err)
+        member = self.store.read_unlocked()["members"]["dev"]
+        self.assertEqual(member["phase"], "start_ambiguous")
+        self.assertEqual(member["pane_id"], CHILD_PANE_ID)
+        self.assertEqual(member["terminal_id"], "term-1")
+        self.assertEqual(member["agent_session"]["value"], "conv_agy_conflict.01")
+        sess_pane = self.db(
+            "SELECT pane_id FROM sessions WHERE id=?", (member["session_id"],),
+        )[0][0]
+        self.assertEqual(sess_pane, CHILD_PANE_ID)
+
+    def test_agy_resume_restart_refuses_non_agy_unsafe_args_and_shared_native(self):
+        # Non-agy (codex) member must be refused immediately before Herdr calls.
+        codex_double = HerdrDouble(occupant_name="dev_codex", kind="codex")
+        with mock.patch.object(teamctl, "run_herdr", side_effect=codex_double):
+            code, _out, err = self.run_main([
+                "launch", "--role", "developer", "--kind", "codex",
+                "--name", "dev_codex", "--task", "Codex task.",
+                "--ownership", "src/codex/**", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 0, err)
+        codex_double.calls.clear()
+        with mock.patch.object(teamctl, "run_herdr", side_effect=codex_double):
+            code, _out, err = self.run_main([
+                "resume", "dev_codex", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("only supported for agy", err)
+        self.assertEqual(codex_double.calls, [])
+
+        # Launch agy member, close pane, then test unsafe agent_args and shared native id.
+        agy_double = self._make_restartable_agy_herdr(
+            name="dev_agy", conv_id="conv_shared_check.01",
+        )
+        with mock.patch.object(teamctl, "run_herdr", side_effect=agy_double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, _out, err = self.run_main([
+                "launch", "--role", "developer", "--kind", "agy",
+                "--name", "dev_agy", "--task", "Agy task.",
+                "--ownership", "src/agy/**", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 0, err)
+        agy_double.close_pane()
+        agy_double.calls.clear()
+
+        # Inject unsafe agent_args (--conversation override / unknown flag) -> refused.
+        conn = self.store._connect()
+        try:
+            with teamctl._storage.transaction(conn):
+                conn.execute(
+                    "UPDATE members SET agent_args_json=? WHERE name='dev_agy'",
+                    (json.dumps(["--conversation", "hijack"]),),
+                )
+        finally:
+            conn.close()
+        with mock.patch.object(teamctl, "run_herdr", side_effect=agy_double):
+            code, _out, err = self.run_main([
+                "resume", "dev_agy", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("unsafe or ambiguous", err)
+        self.assertEqual(agy_double.calls, [])
+
+        # Restore safe args, then inject a second session sharing the same native id -> refused.
+        conn = self.store._connect()
+        try:
+            with teamctl._storage.transaction(conn):
+                conn.execute(
+                    "UPDATE members SET agent_args_json='[]' WHERE name='dev_agy'",
+                )
+                conn.execute(
+                    "INSERT INTO sessions (id, attempt_id, backend, native_session_id, pane_id, state, created_at)"
+                    " VALUES ('sess-dup', NULL, 'agy', 'conv_shared_check.01', 'w1:p55', 'idle', '2026-12-20T00:00:00+00:00')",
+                )
+        finally:
+            conn.close()
+        with mock.patch.object(teamctl, "run_herdr", side_effect=agy_double):
+            code, _out, err = self.run_main([
+                "resume", "dev_agy", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("shared with another Session or Attempt", err)
+        self.assertEqual(agy_double.calls, [])
 
 
 if __name__ == "__main__":

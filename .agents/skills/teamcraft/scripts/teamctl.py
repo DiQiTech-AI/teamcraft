@@ -1352,6 +1352,47 @@ class StateStore:
         finally:
             conn.close()
 
+    def prepare_agy_restart(self, name: str) -> dict[str, Any]:
+        """Validate durable preconditions for opt-in ``agy`` conversation restart."""
+        prepare = getattr(_adapter, "prepare_agy_restart", None)
+        if not callable(prepare):
+            raise TeamctlError(
+                "agy --restart requires updated TeamCraft Core; reinstall before restarting"
+            )
+        conn = self._connect()
+        try:
+            return prepare(conn, name)
+        except (_adapter.RuntimeAdapterError, _CoreError) as exc:
+            raise TeamctlError(str(exc)) from exc
+        finally:
+            conn.close()
+
+    def commit_agy_restart(self, **kwargs: Any) -> dict[str, Any]:
+        """Atomically persist a verified ``agy`` replacement pane/agent restart."""
+        commit = getattr(_adapter, "commit_agy_restart", None)
+        if not callable(commit):
+            raise TeamctlError(
+                "agy --restart requires updated TeamCraft Core; reinstall before restarting"
+            )
+        conn = self._connect()
+        try:
+            return commit(conn, **kwargs)
+        except _leader.StaleLeaderError as exc:
+            start_cmd_id = kwargs.get("start_command_id")
+            if isinstance(start_cmd_id, str) and start_cmd_id:
+                _adapter.stage_unknown(
+                    conn, start_cmd_id,
+                    note=f"leader lease lost before agy restart could commit: {exc}",
+                )
+            raise TeamctlError(
+                "the runtime leader lease was lost before agy restart could be"
+                " committed, so the outcome is UNKNOWN; inspect before retrying"
+            ) from exc
+        except (_adapter.RuntimeAdapterError, _CoreError) as exc:
+            raise TeamctlError(str(exc)) from exc
+        finally:
+            conn.close()
+
 
 def new_state(project_root: Path, session: dict[str, Any]) -> dict[str, Any]:
     return {
@@ -3642,12 +3683,362 @@ def _inspect_cloud_history(store, state, member, lease):
         conn.close()
 
 
+def _verify_agy_absent_for_restart(
+    member: dict[str, Any],
+    session: dict[str, Any],
+) -> None:
+    """Confirm the recorded ``agy`` pane and agent are absent, never conflicted."""
+    if current_session_identity() != session:
+        raise TeamctlError(
+            "Herdr session identity changed; refusing --restart"
+        )
+    old_pane_id = str(member["pane_id"])
+    old_terminal_id = str(member["terminal_id"])
+    name = str(member["name"])
+    adapter = _herdr_adapter()
+    try:
+        pane = adapter.current_pane(old_pane_id)
+    except (HerdrCommandError, TeamctlError) as exc:
+        if _herdr_error_code(exc) != "pane_not_found":
+            raise TeamctlError(
+                f"cannot verify original pane {old_pane_id} is absent; refusing --restart: {exc}"
+            ) from exc
+    else:
+        if pane.get("terminal_id") != old_terminal_id:
+            raise TeamctlError(
+                f"pane {old_pane_id} now has a different terminal; refusing --restart on identity conflict"
+            )
+        raise TeamctlError(
+            f"original agy pane {old_pane_id} is still present; --restart only recovers an absent/closed pane/agent"
+        )
+
+    try:
+        agent = adapter.get_agent(name)
+    except (HerdrCommandError, TeamctlError) as exc:
+        if _herdr_error_code(exc) != "agent_not_found":
+            raise TeamctlError(
+                f"cannot verify original agent {name!r} is absent; refusing --restart: {exc}"
+            ) from exc
+    else:
+        if agent.get("terminal_id") != old_terminal_id or agent.get("agent") != "agy":
+            raise TeamctlError(
+                f"agent name {name!r} is occupied by a different live target; refusing --restart on identity conflict"
+            )
+        raise TeamctlError(
+            f"original agy agent {name!r} is still live; --restart only recovers an absent/closed pane/agent"
+        )
+
+
+def _verify_restarted_agy_agent(
+    session: dict[str, Any],
+    member: dict[str, Any],
+    new_pane: dict[str, Any],
+    expected_native_id: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Boundedly verify the replacement ``agy`` agent's coordinates and native ID."""
+    adapter = _herdr_adapter()
+    name = str(member["name"])
+    new_pane_id = str(new_pane["pane_id"])
+    new_terminal_id = str(new_pane["terminal_id"])
+    deadline = time.monotonic() + BOOTSTRAP_NATIVE_SESSION_WAIT_SECONDS
+    while True:
+        if current_session_identity() != session:
+            raise TeamctlError("Herdr session identity changed during agy restart")
+        try:
+            agent = adapter.get_agent(name)
+            pane = adapter.get_pane(new_pane_id)
+        except (HerdrCommandError, TeamctlError, HerdrError, KeyError, OSError) as exc:
+            if time.monotonic() >= deadline:
+                raise TeamctlError(
+                    f"restarted agy agent {name!r} could not be observed in pane {new_pane_id}: {exc}"
+                ) from exc
+            time.sleep(min(
+                BOOTSTRAP_NATIVE_SESSION_POLL_SECONDS,
+                max(0.0, deadline - time.monotonic()),
+            ))
+            continue
+
+        if (
+            agent.get("name") != name
+            or agent.get("agent") != "agy"
+            or agent.get("pane_id") != new_pane_id
+            or agent.get("terminal_id") != new_terminal_id
+            or pane.get("pane_id") != new_pane_id
+            or pane.get("terminal_id") != new_terminal_id
+        ):
+            raise TeamctlError(
+                "restarted agy pane, terminal, name, or harness drifted; refusing to adopt"
+            )
+        for key in ("tab_id", "workspace_id"):
+            values = {
+                item.get(key) for item in (new_pane, pane, agent)
+                if isinstance(item, dict) and item.get(key)
+            }
+            if len(values) > 1:
+                raise TeamctlError(
+                    f"restarted agy {key} drifted; refusing to adopt"
+                )
+
+        raw_agent_session = agent.get("agent_session")
+        raw_pane_session = pane.get("agent_session")
+        if raw_agent_session is not None:
+            try:
+                clean = _adapter.harness_usage._worker_session_fields(
+                    raw_agent_session, kind="agy",
+                )
+            except ValueError as exc:
+                raise TeamctlError(
+                    "restarted agy reported invalid native session metadata; refusing to adopt"
+                ) from exc
+            if clean.get("value") != expected_native_id:
+                raise TeamctlError(
+                    f"restarted agy reported different native conversation id"
+                    f" {clean.get('value')!r} (expected {expected_native_id!r});"
+                    " refusing to adopt"
+                )
+            if raw_pane_session is not None:
+                try:
+                    pane_clean = _adapter.harness_usage._worker_session_fields(
+                        raw_pane_session, kind="agy",
+                    )
+                except ValueError as exc:
+                    raise TeamctlError(
+                        "restarted agy pane reported invalid native session metadata; refusing to adopt"
+                    ) from exc
+                if pane_clean.get("value") != expected_native_id:
+                    raise TeamctlError(
+                        "restarted agy pane native conversation id disagrees with agent; refusing to adopt"
+                    )
+            return agent, clean
+
+        if time.monotonic() >= deadline:
+            raise TeamctlError(
+                "restarted agy did not report expected native conversation id"
+                " within the bounded verification window"
+            )
+        time.sleep(min(
+            BOOTSTRAP_NATIVE_SESSION_POLL_SECONDS,
+            max(0.0, deadline - time.monotonic()),
+        ))
+
+
+def _restart_agy_member(
+    args: argparse.Namespace,
+    store: StateStore,
+    session: dict[str, Any],
+    state: dict[str, Any],
+    member: dict[str, Any],
+    *,
+    lease: _leader.Lease,
+) -> int:
+    """Explicit opt-in, fail-closed ``agy`` conversation restart into a new pane."""
+    plan = store.prepare_agy_restart(args.name)
+    if plan["prompt_submitted"] and args.prompt_action != "inspect":
+        raise TeamctlError(
+            f"prompt was already submitted for {args.name}; refusing --restart"
+            f" with --prompt-action {args.prompt_action} (use --prompt-action inspect)"
+        )
+    _verify_agy_absent_for_restart(member, session)
+
+    adapter = _herdr_adapter()
+    old_pane_id = str(plan["previous_pane_id"])
+    old_terminal_id = str(plan["previous_terminal_id"])
+    native_id = str(plan["native_session_id"])
+    restart_args = list(plan["restart_args"])
+
+    from_pane = getattr(args, "from_pane", None)
+    parent = resolve_pane(from_pane if from_pane else member.get("from_pane_id"))
+    parent_id = str(parent["pane_id"])
+    layout = adapter.layout(parent_id)
+    width, height = get_target_rect(layout, parent_id)
+    direction = choose_direction(member.get("direction"), width, height)
+
+    split_args = [
+        "pane", "split", "--pane", parent_id, "--direction", direction,
+        "--cwd", plan["cwd"], "--no-focus",
+    ]
+    split_cmd = store.stage_claim(
+        args.name, _adapter.STAGE_SPLIT, lease=lease,
+        payload={
+            "argv": split_args,
+            "direction": direction,
+            "restart": True,
+            "previous_pane_id": old_pane_id,
+            "previous_terminal_id": old_terminal_id,
+        },
+    )
+    _admit_effect(store, split_cmd.id, lease)
+    try:
+        new_pane = adapter.split_pane(parent_id, direction, plan["cwd"])
+    except TeamctlError as exc:
+        store.stage_unknown(
+            split_cmd.id, note=f"agy restart pane split outcome ambiguous: {exc}",
+        )
+        update_member(
+            store, session, args.name, lease=lease,
+            phase="split_ambiguous", error=str(exc),
+        )
+        raise TeamctlError(
+            f"agy restart pane split outcome is ambiguous; inspect the layout before retrying. Cause: {exc}"
+        ) from exc
+
+    new_pane_id = str(new_pane.get("pane_id") or "")
+    new_terminal_id = str(new_pane.get("terminal_id") or "")
+    if not new_pane_id or not new_terminal_id or native_id in (new_pane_id, new_terminal_id):
+        note = "agy restart split returned incomplete or colliding pane/terminal coordinates"
+        store.stage_unknown(split_cmd.id, note=note)
+        update_member(
+            store, session, args.name, lease=lease,
+            phase="split_ambiguous", error=note,
+        )
+        raise TeamctlError(note)
+
+    store.stage_confirm(
+        split_cmd.id, lease=lease,
+        evidence={
+            "pane_id": new_pane_id,
+            "terminal_id": new_terminal_id,
+            "restart": True,
+            "previous_pane_id": old_pane_id,
+            "previous_terminal_id": old_terminal_id,
+            **_worker_layout(member, new_pane),
+        },
+    )
+
+    start_argv = [
+        "agent", "start", args.name, "--kind", "agy", "--pane", new_pane_id,
+        "--timeout", str(member["start_timeout_ms"]), "--", *restart_args,
+    ]
+    start_cmd = store.stage_claim(
+        args.name, _adapter.STAGE_START, lease=lease,
+        payload={
+            "restart_argv": start_argv,
+            "restart": True,
+            "conversation_id": native_id,
+            "previous_pane_id": old_pane_id,
+            "previous_terminal_id": old_terminal_id,
+        },
+    )
+    readiness_deadline = time.monotonic() + min(member["start_timeout_ms"] / 1000, 10)
+    try:
+        while True:
+            _admit_effect(store, start_cmd.id, lease)
+            try:
+                adapter.start_agent(
+                    args.name, "agy", new_pane_id, member["start_timeout_ms"],
+                    restart_args,
+                )
+                break
+            except HerdrCommandError as exc:
+                remaining = readiness_deadline - time.monotonic()
+                if _herdr_error_code(exc) != "agent_pane_busy" or remaining <= 0:
+                    raise
+                time.sleep(min(0.1, remaining))
+                live_pane = adapter.get_pane(new_pane_id)
+                if live_pane.get("terminal_id") != new_terminal_id:
+                    raise TeamctlError(
+                        "replacement terminal changed while waiting for shell"
+                    ) from exc
+                remaining_ms = max(0, int((readiness_deadline - time.monotonic()) * 1000))
+                wait_for_shell_pane(new_pane_id, remaining_ms)
+    except TeamctlError as exc:
+        store.stage_unknown(
+            start_cmd.id, note=f"agy restart agent start outcome ambiguous: {exc}",
+        )
+        update_member(
+            store, session, args.name, lease=lease,
+            phase="start_ambiguous", error=str(exc),
+        )
+        raise TeamctlError(
+            f"agy restart start is ambiguous in replacement pane {new_pane_id};"
+            f" inspect before retrying. Cause: {exc}"
+        ) from exc
+
+    try:
+        agent_info, verified_session = _verify_restarted_agy_agent(
+            session, member, new_pane, native_id,
+        )
+    except TeamctlError as exc:
+        store.stage_unknown(
+            start_cmd.id, note=f"agy restart target unverified: {exc}",
+        )
+        update_member(
+            store, session, args.name, lease=lease,
+            phase="start_ambiguous", error=str(exc),
+        )
+        raise TeamctlError(
+            f"restarted agy target unverified; inspect before sending. Cause: {exc}"
+        ) from exc
+
+    member = store.commit_agy_restart(
+        name=args.name,
+        previous_pane_id=old_pane_id,
+        previous_terminal_id=old_terminal_id,
+        new_pane_id=new_pane_id,
+        new_terminal_id=new_terminal_id,
+        from_pane_id=parent_id,
+        direction=direction,
+        native_session_id=native_id,
+        agent_session=verified_session,
+        live_state=live_state(agent_info),
+        split_command_id=split_cmd.id,
+        start_command_id=start_cmd.id,
+        restart_args=restart_args,
+        prior_phase=str(plan["prior_phase"]),
+        prompt_submitted=bool(plan["prompt_submitted"]),
+        extra_evidence=_worker_layout(member, agent_info),
+        lease=lease,
+    )
+
+    if args.prompt_action == "send":
+        member = prompt_member(
+            member, store, session, wait=args.wait, timeout_ms=args.timeout_ms,
+            lease=lease,
+        )
+        agent_info = None
+    elif args.prompt_action == "skip":
+        member = update_member(
+            store, session, args.name, lease=lease,
+            phase="prompt_skipped", error=None,
+        )
+
+    with store.locked() as latest:
+        assert latest is not None
+        output = member_output(latest, member, agent_info)
+    output["prompt_action"] = args.prompt_action
+    output["restarted"] = True
+    output["previous_pane_id"] = old_pane_id
+    output["previous_terminal_id"] = old_terminal_id
+    output["native_session_id"] = native_id
+    output["restart_args"] = restart_args
+    output["prompt_replayed"] = False
+    if args.prompt_action == "inspect":
+        if plan["prompt_submitted"]:
+            output["next_action_required"] = (
+                "agy conversation restarted in replacement pane; existing prompt was not replayed"
+            )
+        elif member.get("prompt_may_have_been_delivered"):
+            output["next_action_required"] = (
+                "choose --prompt-action send or skip after inspection"
+            )
+        elif member["phase"] not in {"prompt_submitted", "prompt_skipped"}:
+            output["next_action_required"] = (
+                "use --prompt-action send to submit the recorded assignment"
+            )
+    print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 def _resume_operation(args: argparse.Namespace) -> int:
     require_herdr()
     if args.wait and args.timeout_ms <= 0:
         raise TeamctlError("--timeout-ms must be greater than zero")
     root = resolve_project_root(args.cwd)
     store, session, state, member = load_member_for_mutation(root, args.name)
+    if getattr(args, "restart", False) and member["kind"] != "agy":
+        raise TeamctlError(
+            f"--restart is only supported for agy members (got {member['kind']!r})"
+        )
     if member["phase"] in TERMINAL_PHASES and not _managed_native_worker(member):
         raise TeamctlError(f"member {args.name} is already {member['phase']}")
     _worker_core(member.get("role"), member.get("kind"))
@@ -3672,6 +4063,10 @@ def _resume_operation(args: argparse.Namespace) -> int:
             # prompt_member still creates and consumes the one-use challenge
             # immediately around the Herdr delivery and identity recheck.
             store.require_ceo_bootstrap_pending(args.name)
+        if getattr(args, "restart", False):
+            return _restart_agy_member(
+                args, store, session, state, member, lease=lease,
+            )
         if _inspect_cloud_history(store, state, member, lease):
             return 0
         # A durable submitted delivery is never permission to replay the
@@ -7493,6 +7888,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     resume_parser.add_argument(
         "--split-action", choices=("inspect", "retry"), default="inspect"
+    )
+    resume_parser.add_argument(
+        "--restart",
+        action="store_true",
+        help="opt-in agy-only recovery: recreate an absent/closed pane and agent using --conversation <recorded-native-id>",
     )
     resume_parser.add_argument("--wait", action="store_true")
     resume_parser.add_argument("--timeout-ms", type=int, default=120_000)

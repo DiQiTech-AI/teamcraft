@@ -2677,3 +2677,517 @@ def confirm_recovery_action(conn: TeamCraftConnection, command_id: str, *, lease
 
 def unknown_recovery_action(conn: TeamCraftConnection, command_id: str, *, note: str, clock: Any = None) -> command_core.Command:
     return stage_unknown(conn, command_id, note=note, clock=clock)
+
+
+# ---------------------------------------------------------------------------
+# agy operational recovery hardening: explicit, fail-closed conversation restart
+# ---------------------------------------------------------------------------
+
+
+def prepare_agy_restart(
+    conn: TeamCraftConnection,
+    member: str,
+) -> dict[str, Any]:
+    """Validate all durable preconditions for an opt-in ``agy`` restart.
+
+    Pure read-only inspection (no writes, no Herdr I/O).  Refuses non-``agy``
+    members, CEOs, terminal members/Attempts, missing/invalid/conflicting or
+    shared native conversation IDs, unresolved stage commands or prompt
+    deliveries, cloud-reserved Attempts, unclear workspace/ownership bindings,
+    and unsafe/ambiguous ``agent_args``.
+    """
+    view = team_view(conn)
+    if view is None:
+        raise RuntimeAdapterError("no team runtime recorded; refusing --restart")
+    record = view["members"].get(member)
+    if record is None:
+        raise RuntimeAdapterError(f"member {member!r} is not recorded")
+    kind = str(record.get("kind") or "")
+    if kind != harness_usage.HARNESS_AGY:
+        raise RuntimeAdapterError(
+            f"--restart is only supported for agy members (got {kind!r})"
+        )
+    if record.get("role") == "ceo":
+        raise RuntimeAdapterError(
+            "--restart is not supported for CEO members; CEO terminal identity"
+            " is pinned by initialization"
+        )
+    phase = str(record.get("phase") or "")
+    if phase in TERMINAL_PHASES:
+        raise RuntimeAdapterError(
+            f"member {member!r} is already {phase}; refusing --restart"
+        )
+
+    task_id = record.get("task_id")
+    attempt_id = record.get("attempt_id")
+    session_id = record.get("session_id")
+    pane_id = record.get("pane_id")
+    terminal_id = record.get("terminal_id")
+    if not all(isinstance(v, str) and v for v in (
+        task_id, attempt_id, session_id, pane_id, terminal_id,
+    )):
+        raise RuntimeAdapterError(
+            f"member {member!r} has incomplete recorded identity; refusing --restart"
+        )
+
+    project_root = str(view["project_root"])
+    project_id = project_id_for_root(conn, project_root)
+    if project_id is None:
+        raise RuntimeAdapterError(
+            f"runtime project is missing for {project_root!r}; refusing --restart"
+        )
+    task = domain.get_task(conn, task_id)
+    if task.project_id != project_id:
+        raise RuntimeAdapterError(
+            f"member {member!r} Task belongs to another project; refusing --restart"
+        )
+    attempt = domain.get_attempt(conn, attempt_id)
+    if attempt.task_id != task_id:
+        raise RuntimeAdapterError(
+            f"member {member!r} Attempt does not belong to its Task; refusing --restart"
+        )
+    if attempt.status in domain.TERMINAL_ATTEMPT_STATUSES:
+        raise RuntimeAdapterError(
+            f"member {member!r} Attempt is already terminal ({attempt.status});"
+            " refusing --restart"
+        )
+    session = domain.get_session(conn, session_id)
+    if session.attempt_id != attempt_id or session.backend != harness_usage.HARNESS_AGY:
+        raise RuntimeAdapterError(
+            f"member {member!r} Session binding does not match Attempt/agy;"
+            " refusing --restart"
+        )
+    if session.pane_id != pane_id:
+        raise RuntimeAdapterError(
+            f"member {member!r} recorded Session pane_id differs from member pane_id;"
+            " refusing --restart"
+        )
+
+    try:
+        clean_session = harness_usage._worker_session_fields(
+            record.get("agent_session"), kind=harness_usage.HARNESS_AGY,
+        )
+    except ValueError as exc:
+        raise RuntimeAdapterError(
+            f"member {member!r} has no valid recorded agy native conversation id;"
+            " refusing --restart"
+        ) from exc
+    native_id = clean_session.get("value")
+    if (
+        not isinstance(native_id, str)
+        or not harness_usage.valid_native(harness_usage.HARNESS_AGY, native_id)
+        or native_id.startswith("-")
+        or "\x00" in native_id
+        or native_id in (session_id, pane_id, terminal_id)
+    ):
+        raise RuntimeAdapterError(
+            f"member {member!r} native conversation id is invalid; refusing --restart"
+        )
+    if session.native_session_id is not None and session.native_session_id != native_id:
+        raise RuntimeAdapterError(
+            f"member {member!r} native conversation id conflicts with Session"
+            " binding; refusing --restart"
+        )
+
+    if conn.execute(
+        "SELECT 1 FROM events WHERE attempt_id = ? AND kind = 'member.native_conflict' LIMIT 1",
+        (attempt_id,),
+    ).fetchone() is not None:
+        raise RuntimeAdapterError(
+            f"member {member!r} has a recorded native session conflict;"
+            " refusing --restart"
+        )
+    for (raw_payload,) in conn.execute(
+        "SELECT payload_json FROM events WHERE attempt_id = ?"
+        " AND kind = 'member.native_verified'",
+        (attempt_id,),
+    ):
+        try:
+            verified_payload = json.loads(str(raw_payload))
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeAdapterError(
+                f"member {member!r} has malformed native_verified evidence;"
+                " refusing --restart"
+            ) from exc
+        if (
+            not isinstance(verified_payload, dict)
+            or verified_payload.get("native_session_id") != native_id
+        ):
+            raise RuntimeAdapterError(
+                f"member {member!r} native conversation id conflicts with"
+                " verified native evidence; refusing --restart"
+            )
+
+    if harness_usage._shared_native(
+        conn, harness_usage.HARNESS_AGY, native_id, session_id, attempt_id,
+    ):
+        raise RuntimeAdapterError(
+            f"recorded agy native conversation id {native_id!r} is shared with"
+            " another Session or Attempt; refusing --restart"
+        )
+
+    if conn.execute(
+        "SELECT 1 FROM events WHERE attempt_id = ? AND kind = 'scheduler.cloud_reserved' LIMIT 1",
+        (attempt_id,),
+    ).fetchone() is not None:
+        raise RuntimeAdapterError(
+            f"member {member!r} belongs to a reserved cloud Attempt;"
+            " refusing --restart"
+        )
+
+    for stage in (STAGE_SPLIT, STAGE_START, STAGE_PROMPT):
+        latest_cmd = latest_stage_command(conn, member, stage)
+        if latest_cmd is not None and latest_cmd.state in ("running", "unknown"):
+            raise RuntimeAdapterError(
+                f"member {member!r} has an unresolved {stage} command"
+                f" ({latest_cmd.state}); inspect and reconcile before --restart"
+            )
+
+    delivery_states = [
+        str(row[0]) for row in conn.execute(
+            "SELECT state FROM prompt_deliveries WHERE attempt_id = ?",
+            (attempt_id,),
+        ).fetchall()
+    ]
+    if any(state in ("sending", "unknown") for state in delivery_states):
+        raise RuntimeAdapterError(
+            f"member {member!r} has an unresolved prompt delivery;"
+            " inspect and reconcile before --restart"
+        )
+    prompt_submitted = (
+        phase == "prompt_submitted"
+        or any(state in ("submitted", "acknowledged") for state in delivery_states)
+    )
+
+    # Clear workspace and ownership verification.
+    cwd = record.get("cwd")
+    if not isinstance(cwd, str) or not cwd or "\x00" in cwd:
+        raise RuntimeAdapterError(
+            f"member {member!r} has an invalid recorded cwd; refusing --restart"
+        )
+    cwd_path = Path(cwd)
+    if not cwd_path.is_absolute() or ".." in cwd_path.parts or not cwd_path.is_dir():
+        raise RuntimeAdapterError(
+            f"member {member!r} recorded workspace {cwd!r} is unavailable or"
+            " unsafe; refusing --restart"
+        )
+    try:
+        recorded_ownership = json.loads(task.ownership_json)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeAdapterError(
+            f"Task {task_id!r} has invalid ownership_json; refusing --restart"
+        ) from exc
+    desired_ownership = record.get("ownership")
+    for label, claims in (("Task", recorded_ownership), ("member", desired_ownership)):
+        if (
+            not isinstance(claims, list)
+            or any(not isinstance(c, str) or not c for c in claims)
+            or len(set(claims)) != len(claims)
+        ):
+            raise RuntimeAdapterError(
+                f"{label} ownership claims are invalid; refusing --restart"
+            )
+    if set(recorded_ownership) != set(desired_ownership):
+        raise RuntimeAdapterError(
+            f"member {member!r} ownership differs from Task {task_id!r};"
+            " refusing --restart"
+        )
+    if record.get("read_only"):
+        if cwd != project_root:
+            raise RuntimeAdapterError(
+                f"read-only member {member!r} cwd differs from project root;"
+                " refusing --restart"
+            )
+    else:
+        wt_state = worktrees.lifecycle_state(conn, attempt_id)
+        if wt_state is not None:
+            if wt_state == "cleaned":
+                raise RuntimeAdapterError(
+                    f"member {member!r} worktree is already cleaned; refusing --restart"
+                )
+            alloc = worktrees.require_allocation(conn, attempt_id)
+            if alloc.task_id != task_id or alloc.worktree_path != cwd:
+                raise RuntimeAdapterError(
+                    f"member {member!r} cwd does not match its allocated"
+                    " worktree; refusing --restart"
+                )
+        elif cwd != project_root:
+            raise RuntimeAdapterError(
+                f"member {member!r} cwd has no matching worktree allocation"
+                " and differs from project root; refusing --restart"
+            )
+        if attempt.worktree_path is not None and attempt.worktree_path != cwd:
+            raise RuntimeAdapterError(
+                f"member {member!r} cwd does not match recorded Attempt"
+                " worktree_path; refusing --restart"
+            )
+        if cwd != project_root:
+            shared_ws = conn.execute(
+                "SELECT name FROM members WHERE name <> ? AND cwd = ?"
+                " AND phase NOT IN ('completed', 'released') LIMIT 1",
+                (member, cwd),
+            ).fetchone()
+            if shared_ws is not None:
+                raise RuntimeAdapterError(
+                    f"workspace {cwd!r} is shared with active member"
+                    f" {shared_ws[0]!r}; refusing --restart"
+                )
+
+    # Strict argv / model validation derived from recorded launch args.
+    recorded_args = record.get("agent_args", [])
+    if (
+        not isinstance(recorded_args, list)
+        or any(not isinstance(arg, str) or "\x00" in arg for arg in recorded_args)
+    ):
+        raise RuntimeAdapterError(
+            f"member {member!r} has malformed agent_args; refusing --restart"
+        )
+    try:
+        derived_model = harness_usage._agy_model_from_args(recorded_args)
+    except ValueError as exc:
+        raise RuntimeAdapterError(
+            f"member {member!r} recorded agy agent_args are unsafe or"
+            f" ambiguous for --restart: {exc}"
+        ) from exc
+
+    for (raw_route,) in conn.execute(
+        "SELECT payload_json FROM events WHERE attempt_id = ?"
+        " AND kind IN ('route.decided', 'attempt.capability_snapshot',"
+        " 'escalation.cloud_decision')",
+        (attempt_id,),
+    ):
+        try:
+            route_payload = json.loads(str(raw_route))
+            selection = route_payload["selection"]
+        except (TypeError, KeyError, json.JSONDecodeError) as exc:
+            raise RuntimeAdapterError(
+                f"member {member!r} has malformed route evidence; refusing --restart"
+            ) from exc
+        if (
+            not isinstance(selection, dict)
+            or selection.get("harness") != harness_usage.HARNESS_AGY
+            or derived_model != selection.get("model")
+        ):
+            raise RuntimeAdapterError(
+                f"member {member!r} recorded agy model conflicts with frozen"
+                " route selection; refusing --restart"
+            )
+
+    restart_args = ["--conversation", native_id]
+    if derived_model is not None:
+        restart_args.extend(["--model", derived_model])
+    if "--no-server" in recorded_args:
+        restart_args.append("--no-server")
+
+    return {
+        "member": member,
+        "project_id": project_id,
+        "team_id": str(view["team_id"]),
+        "task_id": task_id,
+        "attempt_id": attempt_id,
+        "session_id": session_id,
+        "previous_pane_id": pane_id,
+        "previous_terminal_id": terminal_id,
+        "native_session_id": native_id,
+        "agent_session": clean_session,
+        "model": derived_model,
+        "restart_args": restart_args,
+        "cwd": cwd,
+        "prior_phase": phase,
+        "prompt_submitted": prompt_submitted,
+    }
+
+
+def commit_agy_restart(
+    conn: TeamCraftConnection,
+    *,
+    name: str,
+    previous_pane_id: str,
+    previous_terminal_id: str,
+    new_pane_id: str,
+    new_terminal_id: str,
+    from_pane_id: str | None,
+    direction: str | None,
+    native_session_id: str,
+    agent_session: dict[str, Any],
+    live_state: str,
+    split_command_id: str,
+    start_command_id: str,
+    restart_args: Sequence[str],
+    prior_phase: str,
+    prompt_submitted: bool,
+    extra_evidence: dict[str, Any] | None = None,
+    lease: leader.Lease,
+    clock: Any = None,
+) -> dict[str, Any]:
+    """Atomically commit a verified ``agy`` replacement pane/agent restart.
+
+    Requires a live project leader lease.  Confirms the restart ``agent.start``
+    command, updates ``sessions.pane_id`` / ``native_session_id`` / ``state``
+    and ``members`` pane/terminal/session facts (preserving original
+    ``agent_args_json``), and appends a durable ``member.agy_restarted`` event
+    in ONE ``BEGIN IMMEDIATE`` transaction.
+    """
+    if not isinstance(new_pane_id, str) or not new_pane_id:
+        raise ValidationError("new_pane_id must be a non-empty string")
+    if not isinstance(new_terminal_id, str) or not new_terminal_id:
+        raise ValidationError("new_terminal_id must be a non-empty string")
+    try:
+        clean_session = harness_usage._worker_session_fields(
+            agent_session, kind=harness_usage.HARNESS_AGY,
+        )
+    except ValueError as exc:
+        raise RuntimeAdapterError(
+            "restarted agy agent_session is invalid; refusing to commit"
+        ) from exc
+    if (
+        clean_session.get("value") != native_session_id
+        or not harness_usage.valid_native(harness_usage.HARNESS_AGY, native_session_id)
+    ):
+        raise RuntimeAdapterError(
+            "restarted agy native conversation id does not match recorded identity"
+        )
+
+    with _tx(conn) if conn.in_transaction else storage.transaction(conn, clock=clock):
+        view = team_view(conn)
+        if view is None or name not in view["members"]:
+            raise RuntimeAdapterError(f"member {name!r} disappeared during agy restart")
+        member = view["members"][name]
+        project_id = _project_id_for_member(conn, name, member.get("task_id"))
+        leader.require_project_lease(conn, lease, project_id, clock=clock)
+
+        if member.get("kind") != harness_usage.HARNESS_AGY or member.get("role") == "ceo":
+            raise RuntimeAdapterError(
+                f"member {name!r} is not eligible for agy restart commit"
+            )
+        if str(member.get("phase") or "") in TERMINAL_PHASES:
+            raise RuntimeAdapterError(
+                f"member {name!r} became terminal during agy restart"
+            )
+        task_id = member.get("task_id")
+        attempt_id = member.get("attempt_id")
+        session_id = member.get("session_id")
+        if (
+            not all(isinstance(v, str) and v for v in (task_id, attempt_id, session_id))
+            or member.get("pane_id") != previous_pane_id
+            or member.get("terminal_id") != previous_terminal_id
+        ):
+            raise RuntimeAdapterError(
+                f"member {name!r} identity drifted during agy restart; refusing to commit"
+            )
+        if native_session_id in (session_id, new_pane_id, new_terminal_id):
+            raise RuntimeAdapterError(
+                "restarted agy native conversation id collides with runtime coordinates"
+            )
+        if harness_usage._shared_native(
+            conn, harness_usage.HARNESS_AGY, native_session_id, session_id, attempt_id,
+        ):
+            raise RuntimeAdapterError(
+                "restarted agy native conversation id became shared; refusing to commit"
+            )
+
+        evidence = {
+            "pane_id": new_pane_id,
+            "terminal_id": new_terminal_id,
+            "agent_session": clean_session,
+            "restart": True,
+            "previous_pane_id": previous_pane_id,
+            "previous_terminal_id": previous_terminal_id,
+            **(extra_evidence or {}),
+        }
+        stage_confirm(
+            conn, start_command_id, lease=lease, evidence=evidence, clock=clock,
+        )
+
+        session_state = _LIVE_TO_SESSION.get(str(live_state), "unknown")
+        updated_session = conn.execute(
+            "UPDATE sessions SET pane_id = ?, native_session_id = ?, state = ?,"
+            " last_observed_at = ?"
+            " WHERE id = ? AND attempt_id = ? AND backend = ?"
+            " AND pane_id = ? AND (native_session_id IS NULL OR native_session_id = ?)",
+            (
+                new_pane_id, native_session_id, session_state, _utc_iso(clock),
+                session_id, attempt_id, harness_usage.HARNESS_AGY,
+                previous_pane_id, native_session_id,
+            ),
+        )
+        if updated_session.rowcount != 1:
+            raise RuntimeAdapterError(
+                f"Session {session_id!r} binding changed during agy restart;"
+                " refusing to commit"
+            )
+
+        next_phase = "prompt_submitted" if prompt_submitted else "agent_started"
+        prompt_delivered = 1 if (
+            prompt_submitted or member.get("prompt_may_have_been_delivered")
+        ) else 0
+        now_int = int(time.time())
+        updated_member = conn.execute(
+            "UPDATE members SET pane_id = ?, terminal_id = ?, from_pane_id = ?,"
+            " direction = ?, agent_session_json = ?, phase = ?,"
+            " prompt_may_have_been_delivered = ?, live_state = ?, error = NULL,"
+            " updated_at = ?"
+            " WHERE name = ? AND pane_id = ? AND terminal_id = ?",
+            (
+                new_pane_id, new_terminal_id,
+                from_pane_id if from_pane_id is not None else member.get("from_pane_id"),
+                direction if direction is not None else member.get("direction"),
+                json.dumps(clean_session, sort_keys=True),
+                next_phase, prompt_delivered, live_state, now_int,
+                name, previous_pane_id, previous_terminal_id,
+            ),
+        )
+        if updated_member.rowcount != 1:
+            raise RuntimeAdapterError(
+                f"member {name!r} changed concurrently during agy restart;"
+                " refusing to commit"
+            )
+
+        restart_payload = {
+            "member": name,
+            "harness": harness_usage.HARNESS_AGY,
+            "session_id": session_id,
+            "native_session_id": native_session_id,
+            "previous_pane_id": previous_pane_id,
+            "previous_terminal_id": previous_terminal_id,
+            "pane_id": new_pane_id,
+            "terminal_id": new_terminal_id,
+            "split_command_id": split_command_id,
+            "start_command_id": start_command_id,
+            "restart_args": list(restart_args),
+            "prior_phase": prior_phase,
+            "phase": next_phase,
+            "prompt_replayed": False,
+        }
+        append_event(
+            conn, "member.agy_restarted",
+            project_id=project_id,
+            task_id=task_id,
+            attempt_id=attempt_id,
+            payload_json=json.dumps(
+                restart_payload, ensure_ascii=False, sort_keys=True,
+            ),
+            clock=clock,
+        )
+        append_event(
+            conn, f"member.{next_phase}",
+            project_id=project_id,
+            task_id=task_id,
+            attempt_id=attempt_id,
+            payload_json=json.dumps(
+                {
+                    "member": name,
+                    "phase": next_phase,
+                    "pane_id": new_pane_id,
+                    "terminal_id": new_terminal_id,
+                    "live_state": live_state,
+                    "error": None,
+                    "restarted": True,
+                },
+                ensure_ascii=False, sort_keys=True,
+            ),
+            clock=clock,
+        )
+        refreshed = team_view(conn)
+        assert refreshed is not None
+        return refreshed["members"][name]
