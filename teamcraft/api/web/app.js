@@ -2290,9 +2290,9 @@ function usageCostGapBadges(totals) {
 }
 
 function usageRowsTable(items) {
-  const head = ["role", "harness / model", "locality", "precision", "source",
-    "tokens (null = unavailable)", "cost + currency", "attempt outcome",
-    "trace"];
+  const head = ["role", "harness / model", "locality", "precision",
+    "governance", "source", "tokens (null = unavailable)", "cost + currency",
+    "attempt outcome", "trace"];
   const rows = [el("tr", {}, head.map(function (h) {
     return el("th", { text: h });
   }))];
@@ -2304,15 +2304,27 @@ function usageRowsTable(items) {
         ? q[k].value : "unavailable");
     }).join("  ");
     const outcome = r.attempt_outcome || "unknown";
+    const identityCell = r.non_model
+      ? el("td", {}, badge("non-model local command", "muted"))
+      : el("td", { text: fmt(r.harness) + " / " + fmt(r.model) });
+    const governanceCell = r.non_model
+      ? el("td", {}, badge("non-model verifier/command", "muted"))
+      : r.unavailable_reason
+        ? el("td", {}, badge(r.unavailable_reason, "warn"))
+        : r.precision === "unavailable"
+          ? el("td", {}, para("unavailable (reason unrecorded)", "muted"))
+          : el("td", {}, badge(r.precision,
+            r.precision === "exact" ? "ok" : "warn"));
     rows.push(el("tr", {}, [
       el("td", {}, badge(r.role, "muted")),
-      el("td", { text: fmt(r.harness) + " / " + fmt(r.model) }),
+      identityCell,
       el("td", {}, badge(r.locality_label,
         r.locality === "local" ? "locality-local"
           : r.locality === "cloud" ? "locality-cloud" : "muted")),
       el("td", {}, badge(r.precision,
         r.precision === "exact" ? "ok"
           : r.precision === "estimated" ? "warn" : "bad")),
+      governanceCell,
       el("td", { text: r.source }),
       el("td", { text: qText }),
       el("td", { text: (q.cost_microunits && q.cost_microunits.available
@@ -2328,6 +2340,79 @@ function usageRowsTable(items) {
     ]));
   }
   return el("table", { class: "list" }, rows);
+}
+
+function usageDataQualitySection(dq, estimates) {
+  if (!dq) {
+    return section("Data quality & governance",
+      [para("data quality summary unavailable — not recorded (not zero)",
+        "muted")]);
+  }
+  const counts = dq.counts || {};
+  const et = dq.exact_only_tokens || {};
+  const ub = dq.unavailable_breakdown || {};
+  const byReason = ub.by_reason || {};
+  const reasonKeys = Object.keys(byReason).sort();
+  const ec = estimates && estimates.exact_cloud_cost;
+
+  const exactTokensText = et.records > 0
+    ? ("input=" + (et.input_tokens != null ? et.input_tokens : "unavailable") +
+      "  output=" + (et.output_tokens != null ? et.output_tokens : "unavailable") +
+      "  cache=" + (et.cache_tokens != null ? et.cache_tokens : "unavailable") +
+      "  total=" + (et.total_tokens != null ? et.total_tokens : "unavailable") +
+      "  (" + et.records + " exact record(s))")
+    : "unavailable — no exact usage records (not zero)";
+
+  let exactCloudCell;
+  if (ec && ec.cost_microunits != null) {
+    const unit = ec.currency === "USD"
+      ? " (~$" + (ec.cost_microunits / 1000000).toFixed(4) + " USD)"
+      : ec.currency ? " (" + ec.currency + ")" : "";
+    const excl = ec.excluded_unavailable_cloud_records
+      ? " — excludes " + ec.excluded_unavailable_cloud_records +
+        " unavailable cloud record(s)"
+      : "";
+    exactCloudCell = [
+      badge("estimated", "warn"),
+      para(String(ec.cost_microunits) + " microunits" + unit + " over " +
+        ec.exact_cloud_records + " exact cloud record(s)" + excl +
+        (ec.price_version ? " @ " + ec.price_version : "")),
+    ];
+  } else {
+    exactCloudCell = para((ec && ec.label) ||
+      "unavailable — no exact cloud cost estimate (not zero)", "muted");
+  }
+
+  const reasonCell = reasonKeys.length
+    ? el("div", { class: "formrow" }, reasonKeys.map(function (k) {
+      return badge(k + ": " + byReason[k], "warn");
+    }))
+    : para("none", "muted");
+
+  const summaryBadges = el("div", { class: "formrow" }, [
+    badge("exact: " + fmt(counts.exact), "ok"),
+    badge("estimated: " + fmt(counts.estimated),
+      counts.estimated ? "warn" : "muted"),
+    badge("missing model usage: " + fmt(ub.missing_model_usage),
+      ub.missing_model_usage ? "bad" : "muted"),
+    badge("non-model local commands: " + fmt(ub.non_model_command), "muted"),
+  ]);
+
+  return section("Data quality & governance (exact vs legacy unavailable vs" +
+    " non-model)", [
+    para("Separates verified exact records, legacy unavailable model attempts" +
+      " (missing tokens — never summed as zero), and non-model local" +
+      " verifier/command runs. Strict totals and savings stay unchanged" +
+      " (partial/unavailable remain explicit).", "muted"),
+    summaryBadges,
+    kvTable([
+      ["exact-only tokens (exact rows only — not a strict total)",
+        para(exactTokensText)],
+      ["exact-only cloud cost estimate (estimated — excluded from strict" +
+        " savings)", exactCloudCell],
+      ["unavailable model reasons", reasonCell],
+    ]),
+  ]);
 }
 
 function usageSavingsPanel(s) {
@@ -2405,6 +2490,8 @@ async function viewUsage(m) {
   m.appendChild(section("Totals over the filtered window (partial sums are" +
     " labeled — nulls are never silently added)",
   [kvTable(totalRows)].concat(usageCostGapBadges(totals))));
+
+  m.appendChild(usageDataQualitySection(proj.data_quality, proj.estimates));
 
   m.appendChild(usageSavingsPanel(proj.savings));
 

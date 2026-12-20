@@ -840,3 +840,242 @@ class UnavailableAttemptMetadataTests(unittest.TestCase):
             self.assertEqual(view["savings"]["cloud_records"], 1)
             self.assertEqual(view["savings"]["local_records"], 0)
             self.assertIsNone(view["savings"]["cloud_tokens"]["known_sum"])
+            self.assertIs(item["non_model"], False)
+            self.assertEqual(item["unavailable_reason"], "identity_missing")
+            self.assertEqual(
+                view["data_quality"]["unavailable_breakdown"]["by_reason"],
+                {"identity_missing": 1})
+
+    def test_governance_reasons_non_model_separation_and_exact_cloud_estimate(self):
+        with tempfile.TemporaryDirectory(prefix="tc-usage-gov-") as tmp:
+            root = Path(tmp)
+            db = root / "teamcraft.db"
+            storage.migrate_to_head(db)
+            conn = storage.connect(db)
+            self.addCleanup(conn.close)
+            clock = _Clock()
+            stamp = clock.now().isoformat()
+            project = domain.create_project(
+                conn, "gov", str(root), clock=clock)
+
+            def new_attempt(title: str, member_name: str, kind: str,
+                            args_json: str) -> tuple[domain.Task, domain.Attempt]:
+                task = domain.create_task(conn, project.id, title, clock=clock)
+                task = domain.apply_task_event(
+                    conn, task.id, "dependencies_satisfied",
+                    expected_version=task.version, clock=clock)
+                attempt = domain.create_attempt(
+                    conn, task.id, expected_version=task.version, clock=clock)
+                with storage.transaction(conn):
+                    conn.execute(
+                        "INSERT INTO members (name, role, responsibility, kind,"
+                        " task, cwd, agent_args_json, phase, task_id, attempt_id,"
+                        " created_at, updated_at) VALUES"
+                        " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (member_name, "developer", "", kind, title, str(root),
+                         args_json, "completed", task.id, attempt.id, 1, 1))
+                return task, attempt
+
+            # 1. Exact agy cloud attempt (priced by default catalog).
+            t_exact, a_exact = new_attempt(
+                "exact-agy", "dev_agy_ok", "agy", '["-m", "gemini-4-neon-high"]')
+            exact_rec = usage.UsageRecord(
+                role="worker", source=usage.HARNESS_SESSION_LEDGER_SOURCE,
+                precision="exact", harness="agy", provider="google",
+                model="gemini-4-neon-high", locality="cloud",
+                input_tokens=100_000, output_tokens=20_000,
+                cache_tokens=400_000, total_tokens=120_000,
+                task_id=t_exact.id, attempt_id=a_exact.id, recorded_at=stamp)
+            usage.record_usage(conn, project.id, exact_rec)
+            bind_id = "binding-" + a_exact.id
+            digest = "b" * 64
+            events.append_event(
+                conn, "usage.session_binding", project_id=project.id,
+                task_id=t_exact.id, attempt_id=a_exact.id, event_id=bind_id,
+                payload_json=json.dumps({
+                    "attempt_id": a_exact.id, "native_session_id": "agy-1",
+                    "harness": "agy", "ledger_ref": {"digest": digest},
+                }), clock=clock)
+            events.append_event(
+                conn, "usage.collection_finalized", project_id=project.id,
+                task_id=t_exact.id, attempt_id=a_exact.id,
+                event_id="final-" + a_exact.id,
+                payload_json=json.dumps({
+                    "attempt_id": a_exact.id, "binding_event_id": bind_id,
+                    "native_session_id": "agy-1", "harness": "agy",
+                    "ledger_digest": digest, "usage_id": exact_rec.usage_id,
+                    "status": "exact",
+                }), clock=clock)
+
+            # 2-5. Unavailable model attempts with distinct durable reasons.
+            unavailable_specs = (
+                ("legacy-codex", "dev_codex", "codex",
+                 '["-m", "gpt-6.3-astra"]', "identity_missing"),
+                ("ambig-agy", "dev_agy_ambig", "agy",
+                 '["-m", "gemini-4-neon-high"]', "ambiguous_session"),
+                ("bad-opencode", "dev_oc_bad", "opencode",
+                 '["-m", "qwen4/Qwen4-35B-A3B"]', "ledger_invalid"),
+                ("reader-agy", "dev_agy_reader", "agy",
+                 '["-m", "gemini-4-neon-high"]', "reader_unavailable"),
+            )
+            ambig_task = None
+            for title, member, kind, args_json, reason in unavailable_specs:
+                task, attempt = new_attempt(title, member, kind, args_json)
+                if reason == "ambiguous_session":
+                    ambig_task = (task, attempt)
+                events.append_event(
+                    conn, "usage.collection_requested", project_id=project.id,
+                    task_id=task.id, attempt_id=attempt.id,
+                    payload_json=json.dumps({"attempt_id": attempt.id}),
+                    clock=clock)
+                events.append_event(
+                    conn, "usage.collection_finalized", project_id=project.id,
+                    task_id=task.id, attempt_id=attempt.id,
+                    payload_json=json.dumps({
+                        "attempt_id": attempt.id, "harness": kind,
+                        "status": "unavailable", "reason_code": reason,
+                    }), clock=clock)
+
+            # Attach a non-model verifier command row to the ambiguous_session
+            # attempt to prove non_model stays separate from the worker reason.
+            assert ambig_task is not None
+            usage.record_usage(conn, project.id, usage.UsageRecord(
+                role="verifier", source="worktree_verification_run",
+                precision="unavailable", elapsed_ms=42,
+                task_id=ambig_task[0].id, attempt_id=ambig_task[1].id,
+                recorded_at=stamp))
+
+            # 6. Pending collection (requested without finalized).
+            t_pend, a_pend = new_attempt(
+                "pending-codex", "dev_codex_pend", "codex",
+                '["-m", "gpt-6.3-astra"]')
+            events.append_event(
+                conn, "usage.collection_requested", project_id=project.id,
+                task_id=t_pend.id, attempt_id=a_pend.id,
+                payload_json=json.dumps({"attempt_id": a_pend.id}),
+                clock=clock)
+
+            service = QueryService(db)
+            view = _project_usage_view(
+                service, project.id, role=None, locality=None, precision=None,
+                since=None, until=None, limit=200, offset=0)
+
+            dq = view["data_quality"]
+            self.assertEqual(dq["record_count"], 7)
+            self.assertEqual(dq["counts"],
+                             {"exact": 1, "estimated": 0, "unavailable": 6})
+            self.assertEqual(dq["non_model_records"], 1)
+            self.assertEqual(dq["model_records"], 6)
+            self.assertEqual(dq["exact_only_tokens"]["input_tokens"], 100_000)
+            self.assertEqual(dq["exact_only_tokens"]["output_tokens"], 20_000)
+            self.assertEqual(dq["exact_only_tokens"]["cache_tokens"], 400_000)
+            self.assertEqual(dq["exact_only_tokens"]["total_tokens"], 120_000)
+            ub = dq["unavailable_breakdown"]
+            self.assertEqual(ub["total"], 6)
+            self.assertEqual(ub["missing_model_usage"], 5)
+            self.assertEqual(ub["non_model_command"], 1)
+            self.assertEqual(ub["by_reason"], {
+                "ambiguous_session": 1,
+                "collection_pending": 1,
+                "identity_missing": 1,
+                "ledger_invalid": 1,
+                "reader_unavailable": 1,
+            })
+
+            # Strict savings stay null while exact-only cloud estimate prices
+            # the 1 exact agy record: 1e5*3e6 + 2e4*15e6 + 4e5*150e3 = 660_000.
+            self.assertIsNone(view["savings"]["estimated_cloud_cost_microunits"])
+            self.assertIsNone(view["savings"]["estimated_saved_ratio"])
+            ec = view["estimates"]["exact_cloud_cost"]
+            self.assertEqual(ec["cost_microunits"], 660_000)
+            self.assertIs(ec["estimated"], True)
+            self.assertEqual(ec["currency"], "USD")
+            self.assertEqual(ec["exact_cloud_records"], 1)
+            self.assertEqual(ec["excluded_unavailable_cloud_records"], 4)
+
+            # Task view on the shared attempt separates verifier from worker.
+            tview = _task_usage_view(
+                service, ambig_task[0].id, role=None, locality=None,
+                precision=None, since=None, until=None)
+            self.assertEqual(tview["data_quality"]["unavailable_breakdown"], {
+                "total": 2,
+                "missing_model_usage": 1,
+                "non_model_command": 1,
+                "by_category": {
+                    "missing_model_usage": 1,
+                    "non_model_command": 1,
+                },
+                "by_reason": {"ambiguous_session": 1},
+            })
+            by_role = {item["role"]: item for item in tview["items"]}
+            self.assertIs(by_role["verifier"]["non_model"], True)
+            self.assertIsNone(by_role["verifier"]["unavailable_reason"])
+            self.assertIs(by_role["worker"]["non_model"], False)
+            self.assertEqual(by_role["worker"]["unavailable_reason"],
+                             "ambiguous_session")
+
+            # Paginated project view keeps per-item annotations aligned with
+            # the page slice while data_quality stays full-set.
+            paged = _project_usage_view(
+                service, project.id, role=None, locality=None, precision=None,
+                since=None, until=None, limit=2, offset=1)
+            self.assertEqual(paged["data_quality"]["record_count"], 7)
+            self.assertEqual(
+                [(i["usage_id"], i["non_model"], i["unavailable_reason"])
+                 for i in paged["items"]],
+                [(i["usage_id"], i["non_model"], i["unavailable_reason"])
+                 for i in view["items"][1:3]],
+            )
+
+    def test_corrupt_sealed_record_reports_ledger_invalid_reason(self):
+        with tempfile.TemporaryDirectory(prefix="tc-usage-corrupt-reason-") as tmp:
+            root = Path(tmp)
+            db = root / "teamcraft.db"
+            storage.migrate_to_head(db)
+            conn = storage.connect(db)
+            self.addCleanup(conn.close)
+            clock = _Clock()
+            stamp = clock.now().isoformat()
+            project = domain.create_project(
+                conn, "corrupt-reason", str(root), clock=clock)
+            task = domain.create_task(conn, project.id, "corrupt", clock=clock)
+            task = domain.apply_task_event(
+                conn, task.id, "dependencies_satisfied",
+                expected_version=task.version, clock=clock)
+            attempt = domain.create_attempt(
+                conn, task.id, expected_version=task.version, clock=clock)
+            sealed = usage.UsageRecord(
+                role="worker", source=usage.HARNESS_SESSION_LEDGER_SOURCE,
+                precision="exact", harness="codex", model="gpt-6.3-astra",
+                locality="cloud", input_tokens=10, output_tokens=5,
+                total_tokens=15, task_id=task.id, attempt_id=attempt.id,
+                recorded_at=stamp)
+            with storage.transaction(conn):
+                conn.execute(
+                    "INSERT INTO events (event_id, kind, project_id, task_id,"
+                    " attempt_id, payload_json, occurred_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    ("evt-usage-" + sealed.record_digest[:40], usage.USAGE_EVENT,
+                     project.id, task.id, attempt.id,
+                     json.dumps({"schema_version": 1, "usage_id": sealed.usage_id,
+                                 "record": sealed.payload(),
+                                 "record_digest": "f" * 64}),
+                     stamp))
+            events.append_event(
+                conn, "usage.collection_finalized", project_id=project.id,
+                task_id=task.id, attempt_id=attempt.id,
+                payload_json=json.dumps({
+                    "attempt_id": attempt.id, "binding_event_id": "b-1",
+                    "native_session_id": "s-1", "harness": "codex",
+                    "ledger_digest": "a" * 64, "usage_id": sealed.usage_id,
+                    "status": "exact",
+                }), clock=clock)
+            tview = _task_usage_view(
+                QueryService(db), task.id, role=None, locality=None,
+                precision=None, since=None, until=None)
+            item, = tview["items"]
+            self.assertIs(item["non_model"], False)
+            self.assertEqual(item["unavailable_reason"], "ledger_invalid")
+            self.assertEqual(
+                tview["data_quality"]["unavailable_breakdown"]["by_reason"],
+                {"ledger_invalid": 1})

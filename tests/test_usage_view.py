@@ -580,6 +580,155 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
         self.assertEqual(savings["price_version"], "2026-12")
         self.assertEqual(savings["coverage"]["status"], "complete")
 
+    # -- data governance: data_quality, exact-only sums, separate estimate ----
+
+    def test_data_quality_counts_exact_only_sums_and_non_model_separation(self) -> None:
+        body = self.project_usage("priced")
+        dq = body["data_quality"]
+        self.assertEqual(dq["record_count"], 4)
+        self.assertEqual(dq["counts"], {"exact": 3, "estimated": 0, "unavailable": 1})
+        self.assertEqual(dq["model_records"], 3)
+        self.assertEqual(dq["non_model_records"], 1)
+        exact_tokens = dq["exact_only_tokens"]
+        self.assertEqual(exact_tokens["records"], 3)
+        self.assertEqual(exact_tokens["input_tokens"], 3_500_000)
+        self.assertEqual(exact_tokens["output_tokens"], 350_000)
+        self.assertEqual(exact_tokens["cache_tokens"], 1_000)
+        self.assertEqual(exact_tokens["total_tokens"], 3_851_000)
+        self.assertNotIn("%", exact_tokens["label"])
+        ub = dq["unavailable_breakdown"]
+        self.assertEqual(ub["total"], 1)
+        self.assertEqual(ub["missing_model_usage"], 0)
+        self.assertEqual(ub["non_model_command"], 1)
+        self.assertEqual(ub["by_category"],
+                         {"missing_model_usage": 0, "non_model_command": 1})
+        self.assertEqual(ub["by_reason"], {})
+        non_model_items = [item for item in body["items"] if item["non_model"]]
+        self.assertEqual(len(non_model_items), 1)
+        self.assertEqual(non_model_items[0]["role"], "verifier")
+        self.assertIsNone(non_model_items[0]["unavailable_reason"])
+        for item in body["items"]:
+            if not item["non_model"]:
+                self.assertIs(item["non_model"], False)
+                self.assertIsNone(item["unavailable_reason"])
+
+        # Empty ledger: exact-only sums stay NULL (unavailable, never zero).
+        empty = self.project_usage("empty")
+        empty_dq = empty["data_quality"]
+        self.assertEqual(empty_dq["counts"],
+                         {"exact": 0, "estimated": 0, "unavailable": 0})
+        for dim in ("input_tokens", "output_tokens", "cache_tokens", "total_tokens"):
+            self.assertIsNone(empty_dq["exact_only_tokens"][dim])
+            self.assertNotEqual(empty_dq["exact_only_tokens"][dim], 0)
+        self.assertIsNone(empty["estimates"]["exact_cloud_cost"]["cost_microunits"])
+        self.assertIsNone(empty["estimates"]["exact_cloud_cost"]["estimated"])
+
+        # Task-level usage carries the same data_quality + estimates projection.
+        task_body = self.ok(f"/api/v1/tasks/{self.fx['task_id']}/usage")
+        self.assertEqual(task_body["data_quality"]["counts"],
+                         {"exact": 1, "estimated": 0, "unavailable": 0})
+        self.assertEqual(task_body["data_quality"]["exact_only_tokens"]["total_tokens"],
+                         11_000)
+        self.assertIn("exact_cloud_cost", task_body["estimates"])
+
+    def test_exact_only_sums_exclude_estimated_and_separate_non_model(self) -> None:
+        pid = self._project("governance-mix")
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="opencode", model="Qwen4-35B-A3B", locality="local",
+            input_tokens=1_000, output_tokens=200, cache_tokens=50,
+            total_tokens=1_200, recorded_at=STAMP))
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="estimated",
+            harness="opencode", model="Qwen4-35B-A3B", locality="local",
+            input_tokens=9_000, output_tokens=800, cache_tokens=100,
+            total_tokens=9_800, recorded_at="2026-12-01T09:00:05+00:00"))
+        self._record(pid, usage.UsageRecord(
+            role="verifier", source="worktree_verification_run",
+            precision="unavailable", elapsed_ms=120,
+            recorded_at="2026-12-01T09:00:06+00:00"))
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="unavailable",
+            harness="codex", model="gpt-6.3-astra", locality="cloud",
+            recorded_at="2026-12-01T09:00:07+00:00"))
+
+        body = self.ok(f"/api/v1/projects/{pid}/usage")
+        dq = body["data_quality"]
+        self.assertEqual(dq["counts"], {"exact": 1, "estimated": 1, "unavailable": 2})
+        self.assertEqual(dq["non_model_records"], 1)
+        self.assertEqual(dq["model_records"], 3)
+        # Exact-only sums MUST exclude the estimated record's 9_800 tokens.
+        et = dq["exact_only_tokens"]
+        self.assertEqual(et["records"], 1)
+        self.assertEqual(et["input_tokens"], 1_000)
+        self.assertEqual(et["output_tokens"], 200)
+        self.assertEqual(et["cache_tokens"], 50)
+        self.assertEqual(et["total_tokens"], 1_200)
+        ub = dq["unavailable_breakdown"]
+        self.assertEqual(ub["total"], 2)
+        self.assertEqual(ub["non_model_command"], 1)
+        self.assertEqual(ub["missing_model_usage"], 1)
+        self.assertEqual(ub["by_reason"], {"unspecified": 1})
+        by_src = {item["source"] + ":" + item["precision"]: item
+                  for item in body["items"]}
+        self.assertIs(by_src["worktree_verification_run:unavailable"]["non_model"], True)
+        self.assertIsNone(
+            by_src["worktree_verification_run:unavailable"]["unavailable_reason"])
+        self.assertIs(by_src["usage_api:unavailable"]["non_model"], False)
+        self.assertIsNone(by_src["usage_api:unavailable"]["unavailable_reason"])
+
+    def test_exact_cloud_cost_estimate_is_separate_and_strict_savings_unchanged(
+            self) -> None:
+        pid = self._project("exact-cloud-sep")
+        # Exact cloud record priced by default catalog (gemini-4-neon-high:
+        # input 3e6, output 15e6, cache 150e3 per M):
+        # 1e6*3e6 + 1e5*15e6 + 2e5*150e3 = 4.53e12 -> 4_530_000 microunits.
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="agy", model="gemini-4-neon-high", locality="cloud",
+            input_tokens=1_000_000, output_tokens=100_000, cache_tokens=200_000,
+            total_tokens=1_100_000, recorded_at=STAMP))
+        # Legacy unavailable cloud record keeps strict cloud cost NULL.
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="unavailable",
+            harness="codex", model="gpt-6.3-astra", locality="cloud",
+            recorded_at="2026-12-01T09:00:05+00:00"))
+        # Complete local record keeps strict avoided cost intact (96_000).
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="opencode", model="Qwen4-35B-A3B", locality="local",
+            input_tokens=1_000_000, output_tokens=100_000, cache_tokens=0,
+            total_tokens=1_100_000, recorded_at="2026-12-01T09:00:06+00:00"))
+
+        body = self.ok(f"/api/v1/projects/{pid}/usage")
+        self.assertNotIn("%", json.dumps(body))
+        # Strict savings semantics are completely preserved.
+        savings = body["savings"]
+        self.assertEqual(savings["avoided_cloud_cost_microunits"], 96_000)
+        self.assertIsNone(savings["estimated_cloud_cost_microunits"])
+        self.assertIsNone(savings["estimated_saved_ratio"])
+        self.assertEqual(savings["cloud_tokens"]["completeness"], "partial")
+        self.assertIsNone(savings["cloud_tokens"]["strict_total"])
+        # Separate exact-only cloud estimate is explicitly labelled estimated.
+        ec = body["estimates"]["exact_cloud_cost"]
+        self.assertEqual(ec["cost_microunits"], 4_530_000)
+        self.assertIs(ec["estimated"], True)
+        self.assertEqual(ec["currency"], "USD")
+        self.assertEqual(ec["price_version"], "openrouter-2026-12-18")
+        self.assertEqual(ec["exact_cloud_records"], 1)
+        self.assertEqual(ec["priced_records"], 1)
+        self.assertEqual(ec["excluded_unavailable_cloud_records"], 1)
+        self.assertIn("estimated", ec["label"])
+        self.assertIn("never mixed into strict savings", ec["label"])
+
+        # Bad override config fails closed for exact_cloud_cost too.
+        bad_ec = self.project_usage("badcfg")["estimates"]["exact_cloud_cost"]
+        self.assertIsNone(bad_ec["cost_microunits"])
+        self.assertIsNone(bad_ec["estimated"])
+        self.assertTrue(any("model_prices.json" in reason
+                            for reason in bad_ec["reasons"]),
+                        bad_ec["reasons"])
+
 
 class NextUsageAssetTests(unittest.TestCase):
     """The web/next usage view is safe by construction and never fakes it."""
@@ -649,6 +798,43 @@ class NextUsageAssetTests(unittest.TestCase):
         # and the console still contains no dynamic sink
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, js)
+
+    def test_data_quality_governance_ui_assets_next_and_classic(self) -> None:
+        next_js = self.read("app.js")
+        for token in (
+            "usageDataQualityCard",
+            "数据质量与口径说明",
+            "data_quality",
+            "exact_only_tokens",
+            "unavailable_breakdown",
+            "exact_cloud_cost",
+            "non_model",
+            "unavailable_reason",
+            "非模型本地校验/命令",
+            "exact-only 云端费用预估（estimated，不计入严格节省）",
+        ):
+            self.assertIn(token, next_js, f"next/app.js missing {token!r}")
+        for sink in FORBIDDEN_SINKS:
+            self.assertNotIn(sink, next_js)
+
+        classic_path = NEXT_DIR.parent / "app.js"
+        self.assertTrue(classic_path.is_file(), "missing classic web/app.js")
+        classic_js = classic_path.read_text(encoding="utf-8")
+        for token in (
+            "usageDataQualitySection",
+            "Data quality & governance",
+            "data_quality",
+            "exact_only_tokens",
+            "unavailable_breakdown",
+            "exact_cloud_cost",
+            "non_model",
+            "unavailable_reason",
+            "non-model verifier/command",
+            "exact-only cloud cost estimate",
+        ):
+            self.assertIn(token, classic_js, f"classic app.js missing {token!r}")
+        for sink in FORBIDDEN_SINKS:
+            self.assertNotIn(sink, classic_js)
 
 
 if __name__ == "__main__":

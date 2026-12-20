@@ -65,6 +65,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -546,6 +547,15 @@ def _delivery_page_params(
 #: refuses partial usage outright).
 _ESTIMATE_TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_tokens")
 
+#: Controlled safe reason code syntax (never echo raw free text over the wire).
+_SAFE_REASON_CODE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+#: Sources representing local command / verification runs that do not invoke a model.
+_NON_MODEL_SOURCES = frozenset({"worktree_verification_run"})
+#: Token fields reported in ``data_quality.exact_only_tokens``.
+_EXACT_TOKEN_FIELDS = (
+    "input_tokens", "output_tokens", "cache_tokens", "total_tokens",
+)
+
 
 def _usage_group_label(value: str | None) -> str:
     """One group key for a nullable identity field (NULL stays visible)."""
@@ -857,15 +867,309 @@ def _usage_grouping_dto(
         for bucket, group in buckets.items()}
 
 
+def _is_non_model_record(record: usage_core.UsageRecord) -> bool:
+    """True for local verifier/command records that do not invoke a model.
+
+    Separates local verification command executions (``worktree_verification_run``
+    or a ``verifier`` row with null ``model``/``harness`` and ``unavailable``
+    precision) from missing model-invocation usage records.
+    """
+
+    if record.source in _NON_MODEL_SOURCES:
+        return True
+    return (
+        record.role == "verifier"
+        and record.model is None
+        and record.harness is None
+        and record.precision == "unavailable"
+    )
+
+
+def _collection_reasons_by_attempt(
+    conn: sqlite3.Connection,
+    project_id: str,
+    attempt_ids: Iterable[str],
+) -> dict[str, str]:
+    """Read-only derivation of per-Attempt unavailable reason codes.
+
+    Inspects durable ``usage.collection_requested``,
+    ``usage.collection_finalized``, and ``usage.collection_reconciled`` events
+    for the target Attempts.  Only controlled reason codes matching
+    :data:`_SAFE_REASON_CODE` ever ride the wire.
+    """
+
+    wanted = {aid for aid in attempt_ids if aid}
+    if not wanted:
+        return {}
+    rows = conn.execute(
+        "SELECT attempt_id, kind, payload_json FROM events"
+        " WHERE project_id = ? AND attempt_id IS NOT NULL"
+        " AND kind IN ('usage.collection_requested',"
+        " 'usage.collection_finalized', 'usage.collection_reconciled')"
+        " ORDER BY seq ASC",
+        (project_id,),
+    ).fetchall()
+    requested: set[str] = set()
+    finalized: dict[str, dict[str, Any]] = {}
+    reconciled: dict[str, dict[str, Any]] = {}
+    for aid, kind, raw in rows:
+        attempt_id = str(aid)
+        if attempt_id not in wanted:
+            continue
+        if kind == "usage.collection_requested":
+            requested.add(attempt_id)
+            continue
+        try:
+            payload = json.loads(str(raw))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if kind == "usage.collection_finalized":
+            finalized[attempt_id] = payload
+        elif kind == "usage.collection_reconciled":
+            reconciled[attempt_id] = payload
+
+    reasons: dict[str, str] = {}
+    for attempt_id in sorted(wanted):
+        marker = finalized.get(attempt_id)
+        rec_marker = reconciled.get(attempt_id)
+        if marker is not None:
+            status = marker.get("status")
+            reconciled_exact = (
+                rec_marker is not None and rec_marker.get("status") == "exact"
+            )
+            if status == "unavailable" and not reconciled_exact:
+                raw_code = marker.get("reason_code")
+                if isinstance(raw_code, str) and _SAFE_REASON_CODE.fullmatch(raw_code):
+                    reasons[attempt_id] = raw_code
+                else:
+                    reasons[attempt_id] = "unspecified"
+            elif status == "exact" or reconciled_exact:
+                # Marker declared exact yet projected record degraded to
+                # unavailable -> stored ledger event failed decoding/digest.
+                reasons[attempt_id] = "ledger_invalid"
+            elif status == "not_applicable":
+                raw_code = marker.get("reason_code")
+                if isinstance(raw_code, str) and _SAFE_REASON_CODE.fullmatch(raw_code):
+                    reasons[attempt_id] = raw_code
+                else:
+                    reasons[attempt_id] = "not_applicable"
+        elif attempt_id in requested:
+            reasons[attempt_id] = "collection_pending"
+    return reasons
+
+
+def _record_unavailable_reason(
+    record: usage_core.UsageRecord,
+    reasons_by_attempt: dict[str, str],
+) -> str | None:
+    """Derivable unavailable reason for one model usage record, else ``None``."""
+
+    if record.precision != "unavailable" or _is_non_model_record(record):
+        return None
+    if record.attempt_id and record.attempt_id in reasons_by_attempt:
+        return reasons_by_attempt[record.attempt_id]
+    return None
+
+
+def _usage_data_quality_dto(
+    records: list[usage_core.UsageRecord],
+    reasons_by_attempt: dict[str, str],
+) -> dict[str, Any]:
+    """Top-level data-governance summary over the whole filtered record set.
+
+    Separates verified ``exact`` records, ``estimated`` records, missing model
+    usage (with durable collection reasons), and non-model local verifier /
+    command rows.  Exact-only sums cover ``precision == "exact"`` records ONLY
+    and stay NULL (never zero) when no exact record reported that dimension.
+    """
+
+    exact_records = [r for r in records if r.precision == "exact"]
+    estimated_count = sum(1 for r in records if r.precision == "estimated")
+    unavailable_records = [r for r in records if r.precision == "unavailable"]
+    non_model_total = sum(1 for r in records if _is_non_model_record(r))
+
+    non_model_unavailable = 0
+    missing_model_unavailable = 0
+    by_reason: dict[str, int] = {}
+    for record in unavailable_records:
+        if _is_non_model_record(record):
+            non_model_unavailable += 1
+            continue
+        missing_model_unavailable += 1
+        reason = _record_unavailable_reason(record, reasons_by_attempt) or "unspecified"
+        by_reason[reason] = by_reason.get(reason, 0) + 1
+
+    exact_totals = usage_core.UsageTotals.compute(exact_records)
+    exact_dims = exact_totals.dimensions
+    exact_token_sums = {
+        name: exact_dims[name].known_sum for name in _EXACT_TOKEN_FIELDS
+    }
+    exact_unknown_counts = {
+        name: exact_dims[name].unknown_count for name in _EXACT_TOKEN_FIELDS
+    }
+    if not exact_records:
+        exact_label = "unavailable — no exact usage records in scope (not zero)"
+    else:
+        exact_label = (
+            "exact-only known sums over " + str(len(exact_records))
+            + " exact record(s) — excludes unavailable/estimated records;"
+            " not a strict total"
+        )
+
+    return {
+        "record_count": len(records),
+        "counts": {
+            "exact": len(exact_records),
+            "estimated": estimated_count,
+            "unavailable": len(unavailable_records),
+        },
+        "model_records": len(records) - non_model_total,
+        "non_model_records": non_model_total,
+        "exact_only_tokens": {
+            "records": len(exact_records),
+            "input_tokens": exact_token_sums["input_tokens"],
+            "output_tokens": exact_token_sums["output_tokens"],
+            "cache_tokens": exact_token_sums["cache_tokens"],
+            "total_tokens": exact_token_sums["total_tokens"],
+            "unknown_counts": exact_unknown_counts,
+            "label": exact_label,
+        },
+        "unavailable_breakdown": {
+            "total": len(unavailable_records),
+            "missing_model_usage": missing_model_unavailable,
+            "non_model_command": non_model_unavailable,
+            "by_category": {
+                "missing_model_usage": missing_model_unavailable,
+                "non_model_command": non_model_unavailable,
+            },
+            "by_reason": dict(sorted(by_reason.items())),
+        },
+    }
+
+
+def _exact_cloud_cost_estimate_dto(
+    records: list[usage_core.UsageRecord],
+    snapshots: dict[str, usage_core.PriceSnapshot],
+    snapshot_error: str | None,
+) -> dict[str, Any]:
+    """Explicitly separate ESTIMATE of cloud cost over EXACT cloud records only.
+
+    Computed strictly through :func:`teamcraft.usage.estimate_cost_microunits`
+    and the effective price table.  Always labelled ``estimated``, states how
+    many unavailable/estimated cloud records were excluded, fails closed on
+    any unpriced or incomplete exact cloud record or price-authority error,
+    and is NEVER mixed into strict totals or strict ``savings``.
+    """
+
+    cloud = [r for r in records if r.locality == "cloud"]
+    exact_cloud = [r for r in cloud if r.precision == "exact"]
+    excluded_unavailable = sum(1 for r in cloud if r.precision == "unavailable")
+    excluded_estimated = sum(1 for r in cloud if r.precision == "estimated")
+    if not exact_cloud:
+        reasons = [snapshot_error] if snapshot_error is not None else []
+        reasons.append("no exact cloud usage records in scope")
+        return {
+            "cost_microunits": None,
+            "estimated": None,
+            "currency": None,
+            "price_version": None,
+            "price_versions": [],
+            "exact_cloud_records": 0,
+            "priced_records": 0,
+            "missing_token_records": 0,
+            "unpriced_records": 0,
+            "excluded_unavailable_cloud_records": excluded_unavailable,
+            "excluded_estimated_cloud_records": excluded_estimated,
+            "reasons": reasons,
+            "label": "unavailable — " + "; ".join(reasons),
+        }
+
+    effective_prices = snapshots if snapshot_error is None else {}
+    estimate = _estimate_usage_side(exact_cloud, effective_prices, "exact cloud")
+    reasons = [snapshot_error] if snapshot_error is not None else []
+    reasons.extend(estimate.reasons)
+    cost_microunits = estimate.total if snapshot_error is None else None
+    priced_records = (
+        len(exact_cloud) - estimate.missing_tokens - estimate.unpriced
+        if snapshot_error is None else 0
+    )
+    versions = estimate.versions if cost_microunits is not None else []
+    currency = estimate.currency if cost_microunits is not None else None
+    if cost_microunits is not None:
+        excluded_parts: list[str] = []
+        if excluded_unavailable:
+            excluded_parts.append(
+                str(excluded_unavailable) + " unavailable cloud record(s)")
+        if excluded_estimated:
+            excluded_parts.append(
+                str(excluded_estimated) + " estimated cloud record(s)")
+        if excluded_parts:
+            label = (
+                "estimated — derived from the effective price table over exact"
+                " cloud records only (excludes " + ", ".join(excluded_parts)
+                + "; never mixed into strict savings)"
+            )
+        else:
+            label = (
+                "estimated — derived from the effective price table over exact"
+                " cloud records (never mixed into strict totals)"
+            )
+    else:
+        label = "unavailable — " + "; ".join(reasons)
+    return {
+        "cost_microunits": cost_microunits,
+        "estimated": True if cost_microunits is not None else None,
+        "currency": currency,
+        "price_version": versions[0] if len(versions) == 1 else None,
+        "price_versions": versions,
+        "exact_cloud_records": len(exact_cloud),
+        "priced_records": priced_records,
+        "missing_token_records": estimate.missing_tokens,
+        "unpriced_records": estimate.unpriced,
+        "excluded_unavailable_cloud_records": excluded_unavailable,
+        "excluded_estimated_cloud_records": excluded_estimated,
+        "reasons": reasons,
+        "label": label,
+    }
+
+
+def _annotate_usage_items(
+    items: list[dict[str, Any]],
+    page_records: list[usage_core.UsageRecord],
+    reasons_by_attempt: dict[str, str],
+) -> None:
+    """Attach derivable ``non_model`` and ``unavailable_reason`` per row."""
+
+    for item, record in zip(items, page_records):
+        item["non_model"] = _is_non_model_record(record)
+        item["unavailable_reason"] = _record_unavailable_reason(
+            record, reasons_by_attempt)
+
+
 def _usage_enrichment(
     service: QueryService, project_id: str, records: list[usage_core.UsageRecord],
 ) -> dict[str, Any]:
     """Use the exact unpaginated projection that produced the response totals."""
+    unavailable_attempts = [
+        r.attempt_id for r in records
+        if r.attempt_id and r.precision == "unavailable"
+        and not _is_non_model_record(r)
+    ]
     with _ro_channel(service) as conn:
         snapshots, snapshot_error = _price_snapshots_by_model(conn, project_id)
+        reasons_by_attempt = _collection_reasons_by_attempt(
+            conn, project_id, unavailable_attempts)
     return {
         "breakdown": _usage_grouping_dto(records),
         "savings": _usage_savings_dto(records, snapshots, snapshot_error),
+        "data_quality": _usage_data_quality_dto(records, reasons_by_attempt),
+        "estimates": {
+            "exact_cloud_cost": _exact_cloud_cost_estimate_dto(
+                records, snapshots, snapshot_error),
+        },
+        "reasons_by_attempt": reasons_by_attempt,
         "notes": [
             "by_harness/by_model/by_harness_model group the WHOLE filtered"
             " ledger set (pagination narrows items only); NULL harness/model"
@@ -883,6 +1187,14 @@ def _usage_enrichment(
             " local-model tokens as an explicit token-savings figure;"
             " null unless the local side is fully known (never 0), never a"
             " percentage, never a price",
+            "data_quality separates exact model records, missing model usage"
+            " (with durable collection reasons), and non-model local verifier"
+            " command runs; exact_only_tokens sums exact records only and is"
+            " never presented as a strict total",
+            "estimates.exact_cloud_cost is an explicitly separate estimate"
+            " computed from exact cloud records only via the effective price"
+            " catalog; it excludes unavailable cloud records and is never"
+            " mixed into strict savings",
         ],
     }
 
@@ -900,6 +1212,15 @@ def _project_usage_view(
     enrichment = _usage_enrichment(service, project_id, records)
     payload.setdefault("breakdown", {}).update(enrichment["breakdown"])
     payload["savings"] = enrichment["savings"]
+    payload["data_quality"] = enrichment["data_quality"]
+    payload["estimates"] = enrichment["estimates"]
+    page_offset = int(payload.get("offset", 0))
+    items = payload.get("items", [])
+    _annotate_usage_items(
+        items,
+        records[page_offset:page_offset + len(items)],
+        enrichment["reasons_by_attempt"],
+    )
     payload["notes"] = [*payload.get("notes", []), *enrichment["notes"]]
     return payload
 
@@ -916,6 +1237,10 @@ def _task_usage_view(
     enrichment = _usage_enrichment(service, str(payload["project_id"]), records)
     payload.setdefault("breakdown", {}).update(enrichment["breakdown"])
     payload["savings"] = enrichment["savings"]
+    payload["data_quality"] = enrichment["data_quality"]
+    payload["estimates"] = enrichment["estimates"]
+    _annotate_usage_items(
+        payload.get("items", []), records, enrichment["reasons_by_attempt"])
     payload["notes"] = [*payload.get("notes", []), *enrichment["notes"]]
     return payload
 

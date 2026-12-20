@@ -277,16 +277,78 @@ function usageGroupTable(bucket) {
         usageDimText(t.dimensions.total_tokens), usageCostText(t)];
     }));
 }
+function usageExactVal(v) {
+  return v == null ? "unavailable（未上报，非 0）" : String(v);
+}
+function usageDataQualityCard(dq, estimates) {
+  if (!dq) return card("数据质量与口径说明", el("p", "暂无数据质量汇总", "empty"));
+  const c = dq.counts || {};
+  const et = dq.exact_only_tokens || {};
+  const ub = dq.unavailable_breakdown || {};
+  const byReason = ub.by_reason || {};
+  const reasonKeys = Object.keys(byReason).sort();
+  const ec = estimates && estimates.exact_cloud_cost;
+
+  const exactTokensText = et.records > 0
+    ? ("输入 " + usageExactVal(et.input_tokens)
+      + " · 输出 " + usageExactVal(et.output_tokens)
+      + " · 缓存 " + usageExactVal(et.cache_tokens)
+      + " · 总计 " + usageExactVal(et.total_tokens)
+      + "（" + et.records + " 条 exact）")
+    : "unavailable（无 exact 记录，非 0）";
+
+  let exactCloudCostText = "unavailable（无可用 exact 云端预估，非 0）";
+  if (ec && ec.cost_microunits != null) {
+    const unit = ec.currency === "USD"
+      ? " (≈ $" + (ec.cost_microunits / 1000000).toFixed(4) + " USD)"
+      : ec.currency ? " (" + ec.currency + ")" : "";
+    const excl = ec.excluded_unavailable_cloud_records
+      ? "，不含 " + ec.excluded_unavailable_cloud_records + " 条 unavailable 云端记录"
+      : "";
+    exactCloudCostText = String(ec.cost_microunits) + " microunits" + unit
+      + " · estimated（仅 " + ec.exact_cloud_records + " 条 exact 云端记录" + excl + "）";
+  }
+
+  const reasonText = reasonKeys.length
+    ? reasonKeys.map(k => k + ": " + byReason[k]).join(" · ")
+    : "无缺失模型用量记录";
+
+  const body = el("div", null, "block");
+  body.append(
+    el("p",
+      "数据按来源严格区分：exact 为源上报可核验记录；历史 unavailable 为模型调用未能采集到用量（绝不按 0 计入）；"
+      + "非模型本地校验/命令记录为本地命令执行（不调用模型）。严格总计与节省面板维持 partial/unavailable 口径，不混入部分和。",
+      "muted"),
+    fields([
+      ["记录分类",
+        "exact " + (c.exact ?? 0) + " · estimated " + (c.estimated ?? 0)
+        + " · 缺失模型用量 " + (ub.missing_model_usage ?? 0)
+        + " · 非模型本地命令 " + (ub.non_model_command ?? 0)],
+      ["exact-only tokens（仅 exact 已知和，非严格总计）", exactTokensText],
+      ["exact-only 云端费用预估（estimated，不计入严格节省）", exactCloudCostText],
+      ["缺失模型用量原因分布", reasonText]
+    ])
+  );
+  return card("数据质量与口径说明", body);
+}
 function usageRowsTable(items) {
   const rows = (items || []).map(r => {
     const q = r.quantities || {};
+    const detailCell = r.non_model
+      ? el("span", "非模型本地校验/命令", "tag muted")
+      : r.unavailable_reason
+        ? el("span", r.unavailable_reason, "tag warn")
+        : r.precision === "unavailable"
+          ? el("span", "unavailable（未记录原因）", "muted")
+          : el("span", r.precision === "exact" ? "exact 源上报" : "estimated 推导", "muted");
     return [
       el("span", r.role || "—", "tag muted"),
-      el("code", r.harness || "未上报"),
-      el("code", r.model || "未上报"),
+      el("code", r.non_model ? "非模型本地命令" : (r.harness || "未上报")),
+      el("code", r.non_model ? (r.source || "non-model") : (r.model || "未上报")),
       el("span", r.locality_label || "未上报",
         "tag " + (r.locality === "local" ? "locality-local" : r.locality === "cloud" ? "locality-cloud" : "muted")),
       el("span", r.precision || "—", "tag " + (r.precision === "exact" ? "ok" : r.precision === "estimated" ? "warn" : "bad")),
+      detailCell,
       usageQtyText(q.input_tokens), usageQtyText(q.output_tokens), usageQtyText(q.total_tokens),
       (q.cost_microunits && q.cost_microunits.available
         ? q.cost_microunits.value + " [" + (r.currency_label || "—") + "]"
@@ -294,7 +356,7 @@ function usageRowsTable(items) {
       el("span", r.attempt_outcome || "unknown", "tag muted")
     ];
   });
-  return table(["角色", "harness", "model", "本地性", "精度", "输入", "输出", "总计", "成本", "尝试结果"], rows);
+  return table(["角色", "harness", "model", "本地性", "精度", "数据说明", "输入", "输出", "总计", "成本", "尝试结果"], rows);
 }
 function usageSavingsPanel(s) {
   if (!s) return card("节省面板（estimated）", el("p", "暂无可用数据", "empty"));
@@ -340,7 +402,8 @@ function usageView() {
   }
   const overall = el("p", "整体口径：" + (totals.total_label || "未上报") +
     (u.corrupt_records ? " · " + u.corrupt_records + " 条损坏记录已跳过" : ""), "muted");
-  return [metrics, overall, usageSavingsPanel(u.savings),
+  return [metrics, overall, usageDataQualityCard(u.data_quality, u.estimates),
+    usageSavingsPanel(u.savings),
     card("按 harness 分组", usageGroupTable(bd.by_harness)),
     card("按 model 分组", usageGroupTable(bd.by_model)),
     card("按 harness / model 分组", usageGroupTable(bd.by_harness_model)),
