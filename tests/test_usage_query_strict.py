@@ -12,7 +12,12 @@ from fastapi.testclient import TestClient
 from teamcraft import domain, events, experiment, scheduler, storage, usage
 from teamcraft.api import create_app
 from teamcraft.api.errors import CONFLICT
-from teamcraft.api.query import _project_usage_view, _task_usage_view, _usage_savings_dto
+from teamcraft.api.query import (
+    _exact_savings_estimate_dto,
+    _project_usage_view,
+    _task_usage_view,
+    _usage_savings_dto,
+)
 from teamcraft.errors import ConflictError
 from teamcraft.query import QueryService
 
@@ -55,6 +60,71 @@ class SavingsRatioTests(unittest.TestCase):
                 self.assertEqual(savings["estimated_cloud_cost_microunits"], cost)
                 self.assertIsNone(savings["estimated_saved_ratio"])
                 self.assertIn(reason, " ".join(savings["reasons"]))
+
+    def test_exact_savings_excludes_unavailable_and_refuses_incomplete_exact(self):
+        prices = {
+            model: usage.PriceSnapshot(
+                model=model, currency=model, price_version="v1",
+                rates=dict.fromkeys(("input", "output", "cache"), 1_000_000),
+                source="provider_pricing_page",
+                observed_at="2026-11-30T00:00:00+00:00")
+            for model in ("USD", "EUR")
+        }
+
+        def row(side, model="USD", tokens=1, precision="exact", partial=False):
+            if partial:
+                return usage.UsageRecord(
+                    role="worker", source="usage_api", precision=precision,
+                    locality=side, model=model, input_tokens=tokens,
+                    output_tokens=None, cache_tokens=None, total_tokens=None,
+                    recorded_at="2026-12-01T09:00:00+00:00")
+            return usage.UsageRecord(
+                role="worker", source="usage_api", precision=precision,
+                locality=side, model=model, input_tokens=tokens,
+                output_tokens=0 if tokens is not None else None,
+                cache_tokens=0 if tokens is not None else None,
+                total_tokens=tokens,
+                recorded_at="2026-12-01T09:00:00+00:00")
+
+        # Unavailable & estimated records keep strict savings NULL while
+        # exact_savings computes ratio strictly over exact records.
+        mixed = [
+            row("local", tokens=2),
+            row("local", tokens=None, precision="unavailable"),
+            row("local", tokens=99, precision="estimated"),
+            row("cloud", tokens=6),
+            row("cloud", tokens=None, precision="unavailable"),
+        ]
+        strict = _usage_savings_dto(mixed, prices, None)
+        self.assertIsNone(strict["avoided_cloud_cost_microunits"])
+        self.assertIsNone(strict["estimated_cloud_cost_microunits"])
+        self.assertIsNone(strict["estimated_saved_ratio"])
+
+        exact_only = _exact_savings_estimate_dto(mixed, prices, None)
+        self.assertEqual(exact_only["avoided_cloud_cost_microunits"], 2)
+        self.assertEqual(exact_only["estimated_cloud_cost_microunits"], 6)
+        self.assertEqual(exact_only["estimated_saved_ratio"], 0.25)
+        self.assertIs(exact_only["estimated"], True)
+        self.assertEqual(exact_only["currency"], "USD")
+        self.assertEqual(exact_only["excluded_unavailable_records"], 2)
+        self.assertEqual(exact_only["excluded_estimated_records"], 1)
+
+        # Refusal cases on exact records: missing tokens, unpriced, currency
+        # mismatch, and zero combined cost all keep estimated_saved_ratio NULL.
+        for records, reason in (
+            ([row("local"), row("cloud"), row("cloud", partial=True)],
+             "exact cloud record(s) missing token"),
+            ([row("local", "unknown"), row("cloud")],
+             "no PriceSnapshot for exact local"),
+            ([row("local", "USD"), row("cloud", "EUR")],
+             "multiple currencies"),
+            ([row("local", tokens=0), row("cloud", tokens=0)],
+             "zero combined exact-only"),
+        ):
+            with self.subTest(reason=reason):
+                res = _exact_savings_estimate_dto(records, prices, None)
+                self.assertIsNone(res["estimated_saved_ratio"])
+                self.assertIn(reason, " ".join(res["reasons"]))
 
 
 class StrictUsageQueryTests(unittest.TestCase):

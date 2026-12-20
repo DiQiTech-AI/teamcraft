@@ -187,7 +187,8 @@ _DEFAULT_RATES: Mapping[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {
                              ("deepseek/deepseek-v4-pro-0813",)),
     # -- qwen -----------------------------------------------------------
     "Qwen4-35B-A3B": ((60_000, 360_000, 3_000),
-                      ("qwen4/Qwen4-35B-A3B",
+                      ("Qwen4-35B-A3B-oQ8e-mtp",
+                       "qwen4/Qwen4-35B-A3B",
                        "qwen/qwen4-35b-a3b",
                        "qwen4-35b-a3b")),
     "Qwen4-Max": ((1_425_000, 4_275_000, 71_250),

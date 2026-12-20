@@ -1135,6 +1135,163 @@ def _exact_cloud_cost_estimate_dto(
     }
 
 
+def _exact_savings_estimate_dto(
+    records: list[usage_core.UsageRecord],
+    snapshots: dict[str, usage_core.PriceSnapshot],
+    snapshot_error: str | None,
+) -> dict[str, Any]:
+    """Explicitly separate exact-only savings ESTIMATE over ``precision == 'exact'`` records.
+
+    Computed strictly over exact local and exact cloud records with complete
+    tokens and effective price snapshots (reusing :func:`_estimate_usage_side`
+    so the cloud side aligns with ``estimates.exact_cloud_cost``).  Legacy
+    unavailable or estimated records are explicitly counted as excluded and
+    never mixed in; strict ``savings`` remains completely unchanged.
+    """
+
+    local = [r for r in records if r.locality == "local"]
+    cloud = [r for r in records if r.locality == "cloud"]
+    unknown_locality = sum(1 for r in records if r.locality is None)
+
+    exact_local = [r for r in local if r.precision == "exact"]
+    exact_cloud = [r for r in cloud if r.precision == "exact"]
+
+    excluded_unavailable_local = sum(
+        1 for r in local if r.precision == "unavailable")
+    excluded_estimated_local = sum(
+        1 for r in local if r.precision == "estimated")
+    excluded_unavailable_cloud = sum(
+        1 for r in cloud if r.precision == "unavailable")
+    excluded_estimated_cloud = sum(
+        1 for r in cloud if r.precision == "estimated")
+    excluded_unavailable_total = sum(
+        1 for r in records if r.precision == "unavailable")
+    excluded_estimated_total = sum(
+        1 for r in records if r.precision == "estimated")
+
+    local_tokens = _usage_token_side_dto(
+        exact_local,
+        empty_label="unavailable — no exact local usage records (not zero)")
+    cloud_tokens = _usage_token_side_dto(
+        exact_cloud,
+        empty_label="unavailable — no exact cloud usage records (not zero)")
+
+    effective_prices = snapshots if snapshot_error is None else {}
+    local_cost = _estimate_usage_side(exact_local, effective_prices, "exact local")
+    cloud_cost = _estimate_usage_side(exact_cloud, effective_prices, "exact cloud")
+    avoided = local_cost.total if snapshot_error is None else None
+    estimated_cloud = cloud_cost.total if snapshot_error is None else None
+
+    reasons = [snapshot_error] if snapshot_error is not None else []
+    reasons.extend(local_cost.reasons)
+    reasons.extend(cloud_cost.reasons)
+
+    ratio = None
+    if avoided is not None and estimated_cloud is not None:
+        if local_cost.currency != cloud_cost.currency:
+            reasons.append(
+                "exact local and exact cloud estimates span multiple currencies")
+        elif avoided + estimated_cloud > 0:
+            ratio = round(avoided / (avoided + estimated_cloud), 6)
+        else:
+            reasons.append(
+                "zero combined exact-only estimated cost — savings ratio unavailable")
+
+    currencies = {
+        c for c, val in (
+            (local_cost.currency, avoided),
+            (cloud_cost.currency, estimated_cloud),
+        )
+        if val is not None and c is not None
+    }
+    currency = next(iter(currencies)) if len(currencies) == 1 else None
+    versions = sorted({
+        v
+        for vers, val in (
+            (local_cost.versions, avoided),
+            (cloud_cost.versions, estimated_cloud),
+        )
+        if val is not None
+        for v in vers
+    })
+    has_estimate = avoided is not None or estimated_cloud is not None
+
+    if has_estimate:
+        excluded_parts: list[str] = []
+        if excluded_unavailable_total:
+            excluded_parts.append(
+                str(excluded_unavailable_total) + " unavailable record(s)")
+        if excluded_estimated_total:
+            excluded_parts.append(
+                str(excluded_estimated_total) + " estimated record(s)")
+        if excluded_parts:
+            label = (
+                "estimated — exact-only savings estimate derived from the"
+                " effective price table over exact records only (excludes "
+                + ", ".join(excluded_parts)
+                + "; strict totals remain separate)"
+            )
+        else:
+            label = (
+                "estimated — exact-only savings estimate derived from the"
+                " effective price table over exact records"
+                " (strict totals remain separate)"
+            )
+    else:
+        label = "unavailable — " + "; ".join(reasons)
+
+    return {
+        "exact_local_records": len(exact_local),
+        "exact_cloud_records": len(exact_cloud),
+        "locality_unknown_records": unknown_locality,
+        "local_tokens": local_tokens,
+        "cloud_tokens": cloud_tokens,
+        "avoided_cloud_cost_microunits": avoided,
+        "estimated_cloud_cost_microunits": estimated_cloud,
+        "estimated_saved_ratio": ratio,
+        "estimated": True if has_estimate else None,
+        "currency": currency,
+        "price_version": versions[0] if len(versions) == 1 else None,
+        "price_versions": versions,
+        "coverage": {
+            "local": {
+                "status": ("unavailable" if not exact_local
+                           else "partial" if local_cost.missing_tokens
+                           else "complete"),
+                "exact_records": len(exact_local),
+                "priced_records": (
+                    len(exact_local) - local_cost.missing_tokens - local_cost.unpriced
+                    if snapshot_error is None else 0
+                ),
+                "missing_token_records": local_cost.missing_tokens,
+                "unpriced_records": local_cost.unpriced,
+                "excluded_unavailable_records": excluded_unavailable_local,
+                "excluded_estimated_records": excluded_estimated_local,
+            },
+            "cloud": {
+                "status": ("unavailable" if not exact_cloud
+                           else "partial" if cloud_cost.missing_tokens
+                           else "complete"),
+                "exact_records": len(exact_cloud),
+                "priced_records": (
+                    len(exact_cloud) - cloud_cost.missing_tokens - cloud_cost.unpriced
+                    if snapshot_error is None else 0
+                ),
+                "missing_token_records": cloud_cost.missing_tokens,
+                "unpriced_records": cloud_cost.unpriced,
+                "excluded_unavailable_records": excluded_unavailable_cloud,
+                "excluded_estimated_records": excluded_estimated_cloud,
+            },
+        },
+        "excluded_unavailable_records": excluded_unavailable_total,
+        "excluded_unavailable_local_records": excluded_unavailable_local,
+        "excluded_unavailable_cloud_records": excluded_unavailable_cloud,
+        "excluded_estimated_records": excluded_estimated_total,
+        "reasons": reasons,
+        "label": label,
+    }
+
+
 def _annotate_usage_items(
     items: list[dict[str, Any]],
     page_records: list[usage_core.UsageRecord],
@@ -1168,6 +1325,8 @@ def _usage_enrichment(
         "estimates": {
             "exact_cloud_cost": _exact_cloud_cost_estimate_dto(
                 records, snapshots, snapshot_error),
+            "exact_savings": _exact_savings_estimate_dto(
+                records, snapshots, snapshot_error),
         },
         "reasons_by_attempt": reasons_by_attempt,
         "notes": [
@@ -1195,6 +1354,11 @@ def _usage_enrichment(
             " computed from exact cloud records only via the effective price"
             " catalog; it excludes unavailable cloud records and is never"
             " mixed into strict savings",
+            "estimates.exact_savings is an explicitly separate exact-only"
+            " savings estimate computed strictly over precision=exact records"
+            " with complete tokens and effective price snapshots; it excludes"
+            " unavailable and estimated records and leaves strict savings"
+            " unchanged",
         ],
     }
 

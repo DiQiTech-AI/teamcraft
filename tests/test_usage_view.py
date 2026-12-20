@@ -729,6 +729,113 @@ class UsageGroupingSavingsApiTests(unittest.TestCase):
                             for reason in bad_ec["reasons"]),
                         bad_ec["reasons"])
 
+    def test_exact_savings_estimate_with_unavailable_records_and_qwen_mtp_alias(
+            self) -> None:
+        pid = self._project("exact-savings-mtp")
+        # Exact local Qwen4-35B-A3B-oQ8e-mtp (priced via default alias:
+        # 1M*60k + 100k*360k + 0 = 96_000 microunits).
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="opencode", model="Qwen4-35B-A3B-oQ8e-mtp",
+            locality="local", input_tokens=1_000_000, output_tokens=100_000,
+            cache_tokens=0, total_tokens=1_100_000, recorded_at=STAMP))
+        # Legacy unavailable local record keeps strict avoided cost NULL.
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="unavailable",
+            harness="opencode", model="Qwen4-35B-A3B-oQ8e-mtp",
+            locality="local", recorded_at="2026-12-01T09:00:01+00:00"))
+        # Exact cloud gemini-4-neon-high (4_530_000 microunits).
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="exact",
+            harness="agy", model="gemini-4-neon-high", locality="cloud",
+            input_tokens=1_000_000, output_tokens=100_000,
+            cache_tokens=200_000, total_tokens=1_100_000,
+            recorded_at="2026-12-01T09:00:02+00:00"))
+        # Legacy unavailable cloud record keeps strict cloud cost NULL.
+        self._record(pid, usage.UsageRecord(
+            role="worker", source="usage_api", precision="unavailable",
+            harness="codex", model="gpt-6.3-astra", locality="cloud",
+            recorded_at="2026-12-01T09:00:03+00:00"))
+
+        body = self.ok(f"/api/v1/projects/{pid}/usage")
+        self.assertNotIn("%", json.dumps(body))
+
+        # Strict savings MUST remain NULL when unavailable records exist.
+        savings = body["savings"]
+        self.assertIsNone(savings["avoided_cloud_cost_microunits"])
+        self.assertIsNone(savings["estimated_cloud_cost_microunits"])
+        self.assertIsNone(savings["estimated_saved_ratio"])
+        self.assertIsNone(savings["estimated"])
+        self.assertIsNone(savings["local_tokens"]["strict_total"])
+        self.assertIsNone(savings["cloud_tokens"]["strict_total"])
+
+        # Separate exact-only savings estimate computes values & ratio.
+        es = body["estimates"]["exact_savings"]
+        ec = body["estimates"]["exact_cloud_cost"]
+        self.assertEqual(es["exact_local_records"], 1)
+        self.assertEqual(es["exact_cloud_records"], 1)
+        self.assertEqual(es["excluded_unavailable_records"], 2)
+        self.assertEqual(es["excluded_unavailable_local_records"], 1)
+        self.assertEqual(es["excluded_unavailable_cloud_records"], 1)
+        self.assertEqual(es["excluded_estimated_records"], 0)
+        self.assertEqual(es["local_tokens"]["strict_total"], 1_100_000)
+        self.assertEqual(es["cloud_tokens"]["strict_total"], 1_100_000)
+        self.assertEqual(es["avoided_cloud_cost_microunits"], 96_000)
+        self.assertEqual(es["estimated_cloud_cost_microunits"], 4_530_000)
+        self.assertEqual(es["estimated_cloud_cost_microunits"],
+                         ec["cost_microunits"])
+        expected_ratio = round(96_000 / (96_000 + 4_530_000), 6)
+        self.assertEqual(es["estimated_saved_ratio"], expected_ratio)
+        self.assertIs(es["estimated"], True)
+        self.assertEqual(es["currency"], "USD")
+        self.assertEqual(es["price_version"], "openrouter-2026-12-18")
+        self.assertEqual(es["price_versions"], ["openrouter-2026-12-18"])
+        self.assertEqual(es["coverage"]["local"]["status"], "complete")
+        self.assertEqual(es["coverage"]["local"]["excluded_unavailable_records"], 1)
+        self.assertEqual(es["coverage"]["cloud"]["status"], "complete")
+        self.assertEqual(es["coverage"]["cloud"]["excluded_unavailable_records"], 1)
+        self.assertEqual(es["reasons"], [])
+        self.assertIn("estimated", es["label"])
+        self.assertIn("excludes 2 unavailable record(s)", es["label"])
+        self.assertTrue(any("exact_savings" in note for note in body["notes"]))
+
+    def test_exact_savings_refuses_unpriced_missing_tokens_and_bad_override(
+            self) -> None:
+        # Unpriced exact local model -> refused with explicit reason.
+        unpriced_es = self.project_usage("unpriced")["estimates"]["exact_savings"]
+        self.assertIsNone(unpriced_es["avoided_cloud_cost_microunits"])
+        self.assertIsNone(unpriced_es["estimated_saved_ratio"])
+        self.assertIsNone(unpriced_es["estimated"])
+        self.assertEqual(unpriced_es["coverage"]["local"]["unpriced_records"], 1)
+        self.assertTrue(any("PriceSnapshot" in r for r in unpriced_es["reasons"]),
+                        unpriced_es["reasons"])
+
+        # Missing tokens on an exact local record -> refused, never partial sum.
+        partial_es = self.project_usage("partial")["estimates"]["exact_savings"]
+        self.assertIsNone(partial_es["avoided_cloud_cost_microunits"])
+        self.assertIsNone(partial_es["estimated_saved_ratio"])
+        self.assertEqual(partial_es["coverage"]["local"]["missing_token_records"], 1)
+        self.assertTrue(any("missing token" in r for r in partial_es["reasons"]),
+                        partial_es["reasons"])
+
+        # Corrupt override file -> fails closed for exact_savings too.
+        bad_es = self.project_usage("badcfg")["estimates"]["exact_savings"]
+        self.assertIsNone(bad_es["avoided_cloud_cost_microunits"])
+        self.assertIsNone(bad_es["estimated_cloud_cost_microunits"])
+        self.assertIsNone(bad_es["estimated_saved_ratio"])
+        self.assertIsNone(bad_es["estimated"])
+        self.assertTrue(any("model_prices.json" in r for r in bad_es["reasons"]),
+                        bad_es["reasons"])
+
+        # Empty ledger -> all exact_savings figures stay NULL, never 0.
+        empty_es = self.project_usage("empty")["estimates"]["exact_savings"]
+        self.assertIsNone(empty_es["avoided_cloud_cost_microunits"])
+        self.assertIsNone(empty_es["estimated_cloud_cost_microunits"])
+        self.assertIsNone(empty_es["estimated_saved_ratio"])
+        self.assertIsNone(empty_es["estimated"])
+        self.assertIsNone(empty_es["local_tokens"]["known_sum"])
+        self.assertIsNone(empty_es["cloud_tokens"]["known_sum"])
+
 
 class NextUsageAssetTests(unittest.TestCase):
     """The web/next usage view is safe by construction and never fakes it."""
@@ -831,6 +938,34 @@ class NextUsageAssetTests(unittest.TestCase):
             "unavailable_reason",
             "non-model verifier/command",
             "exact-only cloud cost estimate",
+        ):
+            self.assertIn(token, classic_js, f"classic app.js missing {token!r}")
+        for sink in FORBIDDEN_SINKS:
+            self.assertNotIn(sink, classic_js)
+
+    def test_savings_panel_exact_only_ui_assets_next_and_classic(self) -> None:
+        next_js = self.read("app.js")
+        for token in (
+            "usageSavingsPanel(u.savings, u.estimates)",
+            "exact_savings",
+            "estimated_cloud_cost_microunits",
+            "excluded_unavailable_records",
+            "exact-only · estimated",
+            "云端预估费用",
+        ):
+            self.assertIn(token, next_js, f"next/app.js missing {token!r}")
+        for sink in FORBIDDEN_SINKS:
+            self.assertNotIn(sink, next_js)
+
+        classic_path = NEXT_DIR.parent / "app.js"
+        classic_js = classic_path.read_text(encoding="utf-8")
+        for token in (
+            "usageSavingsPanel(proj.savings, proj.estimates)",
+            "exact_savings",
+            "estimated_cloud_cost_microunits",
+            "excluded_unavailable_records",
+            "exact-only · estimated",
+            "strict totals exclude",
         ):
             self.assertIn(token, classic_js, f"classic app.js missing {token!r}")
         for sink in FORBIDDEN_SINKS:

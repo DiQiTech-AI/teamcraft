@@ -358,9 +358,31 @@ function usageRowsTable(items) {
   });
   return table(["角色", "harness", "model", "本地性", "精度", "数据说明", "输入", "输出", "总计", "成本", "尝试结果"], rows);
 }
-function usageSavingsPanel(s) {
+function usageMicrounitsText(amount, currency) {
+  const unit = currency === "USD"
+    ? " (≈ $" + (amount / 1000000).toFixed(4) + " USD)"
+    : currency ? " (" + currency + ")" : "";
+  return String(amount) + " microunits" + unit;
+}
+function usageSavingsPanel(s, estimates) {
   if (!s) return card("节省面板（estimated）", el("p", "暂无可用数据", "empty"));
-  const cost = s.avoided_cloud_cost_microunits;
+  const es = estimates && estimates.exact_savings;
+  const strictCost = s.avoided_cloud_cost_microunits;
+  const strictCloud = s.estimated_cloud_cost_microunits;
+  const strictRatio = s.estimated_saved_ratio;
+  const useExactOnly = strictRatio == null && es && (
+    es.estimated_saved_ratio != null ||
+    es.avoided_cloud_cost_microunits != null ||
+    es.estimated_cloud_cost_microunits != null
+  );
+  const cost = strictCost != null ? strictCost : (useExactOnly ? es.avoided_cloud_cost_microunits : null);
+  const cloudCost = strictCloud != null ? strictCloud : (useExactOnly ? es.estimated_cloud_cost_microunits : null);
+  const currency = strictCost != null ? s.currency : (useExactOnly ? es.currency : s.currency);
+  const ratio = strictRatio != null ? strictRatio : (useExactOnly ? es.estimated_saved_ratio : null);
+  const isExactOnlyCost = strictCost == null && useExactOnly && es.avoided_cloud_cost_microunits != null;
+  const isExactOnlyCloud = strictCloud == null && useExactOnly && es.estimated_cloud_cost_microunits != null;
+  const isExactOnlyRatio = strictRatio == null && useExactOnly && es.estimated_saved_ratio != null;
+
   const rows = [];
   if (s.local_tokens && s.local_tokens.known_count > 0) {
     rows.push(["本地 tokens", String(s.local_tokens.known_sum)]);
@@ -369,17 +391,38 @@ function usageSavingsPanel(s) {
     rows.push(["云端 tokens", String(s.cloud_tokens.known_sum)]);
   }
   if (cost != null) {
-    rows.push(["节省预估费用", String(cost) + " microunits" + (s.currency ? " (" + s.currency + ")" : "")]);
+    rows.push([
+      isExactOnlyCost ? "节省预估费用（exact-only · estimated）" : "节省预估费用",
+      usageMicrounitsText(cost, currency)
+    ]);
+  }
+  if (cloudCost != null) {
+    rows.push([
+      isExactOnlyCloud ? "云端预估费用（exact-only · estimated）" : "云端预估费用（estimated）",
+      usageMicrounitsText(cloudCost, currency)
+    ]);
   }
   const body = el("div", null, "block");
   if (rows.length) body.append(fields(rows));
-  if (s.estimated_saved_ratio != null) {
-    const pct = (s.estimated_saved_ratio * 100).toFixed(1) + "%";
+  if (ratio != null) {
+    const pct = (ratio * 100).toFixed(1) + "%";
     const ratioLine = el("div", null, "row");
-    ratioLine.append(el("span", "预估节省比例"), el("strong", pct, "savings-ratio"));
+    ratioLine.append(
+      el("span", isExactOnlyRatio ? "预估节省比例（exact-only · estimated）" : "预估节省比例"),
+      el("strong", pct, "savings-ratio")
+    );
     body.append(ratioLine);
   }
-  if (!rows.length && s.estimated_saved_ratio == null) {
+  if (useExactOnly) {
+    const excl = es.excluded_unavailable_records || 0;
+    const note = excl > 0
+      ? "exact-only estimated：基于 " + (es.exact_local_records || 0) + " 条 exact 本地与 "
+        + (es.exact_cloud_records || 0) + " 条 exact 云端记录估算（严格总计不含 "
+        + excl + " 条 unavailable 记录，仍保持 null）。"
+      : "exact-only estimated：基于 exact 记录估算，严格总计独立保留。";
+    body.append(el("p", note, "muted"));
+  }
+  if (!rows.length && ratio == null) {
     body.append(el("p", "暂无可用数据", "muted"));
   }
   return card("节省面板（estimated）", body);
@@ -403,7 +446,7 @@ function usageView() {
   const overall = el("p", "整体口径：" + (totals.total_label || "未上报") +
     (u.corrupt_records ? " · " + u.corrupt_records + " 条损坏记录已跳过" : ""), "muted");
   return [metrics, overall, usageDataQualityCard(u.data_quality, u.estimates),
-    usageSavingsPanel(u.savings),
+    usageSavingsPanel(u.savings, u.estimates),
     card("按 harness 分组", usageGroupTable(bd.by_harness)),
     card("按 model 分组", usageGroupTable(bd.by_model)),
     card("按 harness / model 分组", usageGroupTable(bd.by_harness_model)),

@@ -65,7 +65,8 @@ class DefaultCatalogTests(unittest.TestCase):
 
     def test_every_canonical_model_and_alias_is_present(self) -> None:
         expected_aliases = {
-            "Qwen4-35B-A3B": ("qwen4/Qwen4-35B-A3B", "qwen/qwen4-35b-a3b",
+            "Qwen4-35B-A3B": ("Qwen4-35B-A3B-oQ8e-mtp",
+                              "qwen4/Qwen4-35B-A3B", "qwen/qwen4-35b-a3b",
                               "qwen4-35b-a3b"),
             "deepseek-flash": ("deepseek/deepseek-flash",
                                "deepseek-v4.1-flash-1214",
@@ -91,8 +92,8 @@ class DefaultCatalogTests(unittest.TestCase):
                         model_prices.DEFAULT_PRICE_VERSION)
 
     def test_catalog_shape(self) -> None:
-        # 37 canonical models; 115 names including every alias.
-        self.assertEqual(len(self.catalog), 115)
+        # 37 canonical models; 116 names including every alias.
+        self.assertEqual(len(self.catalog), 116)
         self.assertTrue(all(
             isinstance(s, usage.PriceSnapshot) for s in self.catalog.values()))
         # The lookup helper agrees with the table and never invents a price.
@@ -131,8 +132,8 @@ class DefaultCatalogTests(unittest.TestCase):
                      "grok-4.7", "Qwen4-Max", "qwen/qwen4-max"):
             self.assertIn(name, cloud)
         # The local Qwen4 family is optional-local, not in the default cloud list.
-        for name in ("Qwen4-35B-A3B", "qwen4/Qwen4-35B-A3B",
-                     "qwen/qwen4-35b-a3b"):
+        for name in ("Qwen4-35B-A3B", "Qwen4-35B-A3B-oQ8e-mtp",
+                     "qwen4/Qwen4-35B-A3B", "qwen/qwen4-35b-a3b"):
             self.assertNotIn(name, cloud)
         for harness in ("codex", "claude", "agy"):
             self.assertIn(harness, model_prices.CLOUD_HARNESSES)
@@ -198,6 +199,9 @@ class DefaultCatalogTests(unittest.TestCase):
                 self.assertIsNone(model_prices.default_price_snapshot(unpriced))
         self.assertFalse(model_prices.is_cloud_model(
             "Qwen4-35B-A3B", harness="opencode"))
+        self.assertFalse(model_prices.is_cloud_model(
+            "Qwen4-35B-A3B-oQ8e-mtp", harness="opencode"))
+        self.assertFalse(model_prices.is_cloud_model("Qwen4-35B-A3B-oQ8e-mtp"))
         self.assertFalse(model_prices.is_cloud_model("unknown-model"))
 
 

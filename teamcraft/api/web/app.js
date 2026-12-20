@@ -2415,9 +2415,40 @@ function usageDataQualitySection(dq, estimates) {
   ]);
 }
 
-function usageSavingsPanel(s) {
+function usageMicrounitsText(amount, currency) {
+  const unit = currency === "USD"
+    ? " (~$" + (amount / 1000000).toFixed(4) + " USD)"
+    : currency ? " (" + currency + ")" : "";
+  return String(amount) + " microunits" + unit;
+}
+
+function usageSavingsPanel(s, estimates) {
   if (!s) return section("节省面板（estimated）",
     [para("暂无可用数据", "muted")]);
+  const es = estimates && estimates.exact_savings;
+  const strictCost = s.avoided_cloud_cost_microunits;
+  const strictCloud = s.estimated_cloud_cost_microunits;
+  const strictRatio = s.estimated_saved_ratio;
+  const useExactOnly = strictRatio == null && es && (
+    es.estimated_saved_ratio != null ||
+    es.avoided_cloud_cost_microunits != null ||
+    es.estimated_cloud_cost_microunits != null
+  );
+  const cost = strictCost != null ? strictCost
+    : (useExactOnly ? es.avoided_cloud_cost_microunits : null);
+  const cloudCost = strictCloud != null ? strictCloud
+    : (useExactOnly ? es.estimated_cloud_cost_microunits : null);
+  const currency = strictCost != null ? s.currency
+    : (useExactOnly ? es.currency : s.currency);
+  const ratio = strictRatio != null ? strictRatio
+    : (useExactOnly ? es.estimated_saved_ratio : null);
+  const isExactOnlyCost = strictCost == null && useExactOnly &&
+    es.avoided_cloud_cost_microunits != null;
+  const isExactOnlyCloud = strictCloud == null && useExactOnly &&
+    es.estimated_cloud_cost_microunits != null;
+  const isExactOnlyRatio = strictRatio == null && useExactOnly &&
+    es.estimated_saved_ratio != null;
+
   const rows = [];
   if (s.local_tokens && s.local_tokens.known_count > 0) {
     rows.push(["本地 tokens", String(s.local_tokens.known_sum)]);
@@ -2425,19 +2456,41 @@ function usageSavingsPanel(s) {
   if (s.cloud_tokens && s.cloud_tokens.known_count > 0) {
     rows.push(["云端 tokens", String(s.cloud_tokens.known_sum)]);
   }
-  if (s.avoided_cloud_cost_microunits != null) {
-    rows.push(["节省预估费用",
-      String(s.avoided_cloud_cost_microunits) + " microunits" +
-      (s.currency ? " (" + s.currency + ")" : "")]);
+  if (cost != null) {
+    rows.push([
+      isExactOnlyCost ? "节省预估费用（exact-only · estimated）" : "节省预估费用",
+      usageMicrounitsText(cost, currency),
+    ]);
+  }
+  if (cloudCost != null) {
+    rows.push([
+      isExactOnlyCloud ? "云端预估费用（exact-only · estimated）"
+        : "云端预估费用（estimated）",
+      usageMicrounitsText(cloudCost, currency),
+    ]);
   }
   const children = [];
   if (rows.length) children.push(kvTable(rows));
-  if (s.estimated_saved_ratio != null) {
-    const pct = (s.estimated_saved_ratio * 100).toFixed(1) + "%";
+  if (ratio != null) {
+    const pct = (ratio * 100).toFixed(1) + "%";
     children.push(el("p", { class: "savings-ratio-row" }, [
-      el("span", { text: "预估节省比例  " }),
+      el("span", {
+        text: (isExactOnlyRatio
+          ? "预估节省比例（exact-only · estimated）  "
+          : "预估节省比例  "),
+      }),
       el("strong", { class: "savings-ratio", text: pct }),
     ]));
+  }
+  if (useExactOnly) {
+    const excl = es.excluded_unavailable_records || 0;
+    const note = excl > 0
+      ? "exact-only estimated: computed from " + (es.exact_local_records || 0) +
+        " exact local and " + (es.exact_cloud_records || 0) +
+        " exact cloud record(s) (strict totals exclude " + excl +
+        " unavailable record(s) and remain null)."
+      : "exact-only estimated: computed from exact records only; strict totals remain separate.";
+    children.push(para(note, "muted"));
   }
   if (!children.length) children.push(para("暂无可用数据", "muted"));
   return section("节省面板（estimated）", children);
@@ -2493,7 +2546,7 @@ async function viewUsage(m) {
 
   m.appendChild(usageDataQualitySection(proj.data_quality, proj.estimates));
 
-  m.appendChild(usageSavingsPanel(proj.savings));
+  m.appendChild(usageSavingsPanel(proj.savings, proj.estimates));
 
   if (ceo) {
     const wu = ceo.wake_usage || {};
