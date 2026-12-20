@@ -943,6 +943,30 @@ class NextUsageAssetTests(unittest.TestCase):
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, classic_js)
 
+        # Data quality & governance card/section must render at the bottom
+        # of the Usage & Cost page (after savings and usage detail rows).
+        next_usage_start = next_js.index("function usageView()")
+        next_usage_end = next_js.index("function paint()", next_usage_start)
+        next_usage_body = next_js[next_usage_start:next_usage_end]
+        next_savings_pos = next_usage_body.index("usageSavingsPanel(u.savings, u.estimates)")
+        next_detail_pos = next_usage_body.index("usageRowsTable(u.items)")
+        next_dq_pos = next_usage_body.index("usageDataQualityCard(u.data_quality, u.estimates)")
+        self.assertLess(next_savings_pos, next_detail_pos)
+        self.assertLess(next_detail_pos, next_dq_pos)
+
+        classic_usage_start = classic_js.index("async function viewUsage(m)")
+        classic_usage_end = classic_js.index("async function viewApprovals(m)", classic_usage_start)
+        classic_usage_body = classic_js[classic_usage_start:classic_usage_end]
+        classic_totals_pos = classic_usage_body.index("Totals over the filtered window")
+        classic_savings_pos = classic_usage_body.index("usageSavingsPanel(proj.savings, proj.estimates)")
+        classic_detail_pos = classic_usage_body.index("Ledger records (traceable to usage_id + event)")
+        classic_notes_pos = classic_usage_body.index("How to read these numbers")
+        classic_dq_pos = classic_usage_body.index("usageDataQualitySection(proj.data_quality, proj.estimates)")
+        self.assertLess(classic_totals_pos, classic_savings_pos)
+        self.assertLess(classic_savings_pos, classic_detail_pos)
+        self.assertLess(classic_detail_pos, classic_dq_pos)
+        self.assertLess(classic_notes_pos, classic_dq_pos)
+
     def test_savings_panel_exact_only_ui_assets_next_and_classic(self) -> None:
         next_js = self.read("app.js")
         for token in (

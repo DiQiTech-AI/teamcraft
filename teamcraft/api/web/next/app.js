@@ -445,13 +445,14 @@ function usageView() {
   }
   const overall = el("p", "整体口径：" + (totals.total_label || "未上报") +
     (u.corrupt_records ? " · " + u.corrupt_records + " 条损坏记录已跳过" : ""), "muted");
-  return [metrics, overall, usageDataQualityCard(u.data_quality, u.estimates),
+  return [metrics, overall,
     usageSavingsPanel(u.savings, u.estimates),
     card("按 harness 分组", usageGroupTable(bd.by_harness)),
     card("按 model 分组", usageGroupTable(bd.by_model)),
     card("按 harness / model 分组", usageGroupTable(bd.by_harness_model)),
     card("用量明细" + (u.has_more ? "（仅第一页；分组与节省聚合覆盖全部筛选记录）" : ""),
-      usageRowsTable(u.items))];
+      usageRowsTable(u.items)),
+    usageDataQualityCard(u.data_quality, u.estimates)];
 }
 function paint() {
   if (!data) return;

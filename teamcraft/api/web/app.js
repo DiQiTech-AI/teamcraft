@@ -2544,8 +2544,6 @@ async function viewUsage(m) {
     " labeled — nulls are never silently added)",
   [kvTable(totalRows)].concat(usageCostGapBadges(totals))));
 
-  m.appendChild(usageDataQualitySection(proj.data_quality, proj.estimates));
-
   m.appendChild(usageSavingsPanel(proj.savings, proj.estimates));
 
   if (ceo) {
@@ -2617,6 +2615,7 @@ async function viewUsage(m) {
       : [emptyNote("usage record for this filter")]));
   m.appendChild(section("How to read these numbers",
     (proj.notes || []).map(function (n) { return para(n, "muted"); })));
+  m.appendChild(usageDataQualitySection(proj.data_quality, proj.estimates));
 }
 
 /* ------------------------------------------------------------------ *
