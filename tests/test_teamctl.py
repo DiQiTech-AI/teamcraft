@@ -2709,5 +2709,206 @@ class AgyRestartCoreTests(unittest.TestCase):
             conn.close()
 
 
+class LaunchBriefTemplateDeliveryTests(unittest.TestCase):
+    """M6-04 repeatable Fake-Herdr delivery, immutability, replay, and fail-closed tests."""
+
+    _TEMPLATE_DOC = {
+        "schema_version": 1,
+        "templates": [
+            {
+                "id": "m604_e2e_readonly",
+                "name": "M6-04 Read-Only Verification",
+                "description": "Isolated template for Fake-Herdr delivery verification.",
+                "sections": [
+                    {
+                        "heading": "Objective",
+                        "body": "Verify delivery for {{target_scope}} with token {{verify_token}}.",
+                    },
+                    {
+                        "heading": "Deliverable",
+                        "body": "Return acknowledgement for {{deliverable}} without editing files.",
+                    },
+                ],
+            }
+        ],
+        "preferences": {
+            "brief": {
+                "default_template_id": "m604_e2e_readonly",
+                "max_preview_chars": 2000,
+            }
+        },
+    }
+
+    def _setup_project_with_template(self):
+        from test_b3_cloud_transport import FakeHerdr, PollClock
+        from teamcraft import templates as m604_templates
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        fresh_start.initialize_project_root(str(root))
+        doc_path = root / "m604_doc.json"
+        doc_path.write_text(json.dumps(self._TEMPLATE_DOC), encoding="utf-8")
+        store_dir = root / ".teamcraft" / "templates"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = m604_templates.main([
+                "import", str(doc_path),
+                "--store", str(store_dir),
+                "--imported-at", "2026-12-20T17:30:00Z",
+            ])
+        self.assertEqual(rc, 0)
+        fake = FakeHerdr()
+        timer = PollClock()
+
+        def _started() -> None:
+            for agent in fake.agents.values():
+                if agent.get("agent") == "agy":
+                    agent["interactive_ready"] = True
+                    agent["agent_session"] = {
+                        "agent": "agy",
+                        "kind": "id",
+                        "source": "herdr:antigravity_cli",
+                        "value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    }
+
+        fake.after["start"] = _started
+        for patch in (
+            mock.patch.object(TEAMCTL, "_herdr_adapter", return_value=fake),
+            mock.patch.object(TEAMCTL, "time", timer),
+            mock.patch.object(TEAMCTL, "require_herdr"),
+            mock.patch.object(TEAMCTL, "set_member_pane_label"),
+            mock.patch.object(TEAMCTL, "preflight_kind"),
+            mock.patch.object(TEAMCTL.StateStore, "require_ceo_initialized"),
+            mock.patch.object(TEAMCTL, "current_session_identity", return_value={"socket_path": "/fake"}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return root, fake
+
+    def test_launch_agy_with_brief_template_delivers_rendered_text_and_binds_digest(self) -> None:
+        from teamcraft import briefs
+
+        root, fake = self._setup_project_with_template()
+        args = [
+            "launch", "--role", "developer", "--kind", "agy", "--name", "dev_tpl",
+            "--read-only", "--task", "Verify brief template delivery",
+            "--cwd", str(root),
+            "--brief-template", "m604_e2e_readonly",
+            "--brief-value", "target_scope=teamcraft/templates.py",
+            "--brief-value", "verify_token=TOK-M604-FAKE",
+            "--brief-value", "deliverable=ACK-M604",
+        ]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(TEAMCTL.main(args), 0, err.getvalue())
+
+        self.assertEqual(fake.effects, ["split", "start", "prompt"])
+        self.assertIn("Verify delivery for teamcraft/templates.py with token TOK-M604-FAKE.", fake.prompt)
+        self.assertIn("Return acknowledgement for ACK-M604 without editing files.", fake.prompt)
+        self.assertNotIn("{{", fake.prompt)
+        self.assertNotRegex(fake.prompt, r"\{\{[^}]*\}\}")
+
+        conn = storage.connect(root / ".teamcraft" / "teamcraft.db")
+        self.addCleanup(conn.close)
+        member = runtime_adapter.team_view(conn)["members"]["dev_tpl"]
+        brief = briefs.get_attempt_brief(conn, member["attempt_id"])
+        content_obj = json.loads(brief.content)
+        self.assertIn("brief_text", content_obj)
+        self.assertIn("TOK-M604-FAKE", content_obj["brief_text"])
+        self.assertNotIn("{{", content_obj["brief_text"])
+        self.assertNotIn("}}", content_obj["brief_text"])
+        recomputed = briefs.brief_digest(
+            brief.content,
+            task_id=brief.task_id,
+            attempt_id=brief.attempt_id,
+            task_version=brief.task_version,
+            brief_version=brief.brief_version,
+            deadline_at=brief.deadline_at,
+            no_progress_timeout_seconds=brief.no_progress_timeout_seconds,
+            poll_interval_seconds=brief.poll_interval_seconds,
+        )
+        self.assertEqual(recomputed, brief.brief_digest)
+        self.assertIn(f"- Brief digest: {brief.brief_digest}", fake.prompt)
+
+        # Immutability: re-preparing with different template values returns the frozen brief.
+        replayed_brief = runtime_adapter.prepare_attempt_brief(
+            conn, "dev_tpl",
+            brief_template="m604_e2e_readonly",
+            brief_values={
+                "target_scope": "OTHER",
+                "verify_token": "OTHER",
+                "deliverable": "OTHER",
+            },
+            brief_store_dir=root / ".teamcraft" / "templates",
+        )
+        self.assertEqual(replayed_brief.brief_digest, brief.brief_digest)
+        self.assertEqual(replayed_brief.content, brief.content)
+
+        # Replay safety: resume inspects without sending a duplicate prompt.
+        resume_out, resume_err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(resume_out), contextlib.redirect_stderr(resume_err):
+            self.assertEqual(TEAMCTL.main(["resume", "dev_tpl", "--cwd", str(root)]), 0, resume_err.getvalue())
+        self.assertEqual(fake.effects.count("prompt"), 1)
+        self.assertEqual(json.loads(resume_out.getvalue())["prompt_action"], "inspect")
+
+    def test_launch_without_brief_template_keeps_default_brief_unchanged(self) -> None:
+        from teamcraft import briefs
+
+        root, fake = self._setup_project_with_template()
+        args = [
+            "launch", "--role", "developer", "--kind", "agy", "--name", "dev_plain",
+            "--read-only", "--task", "Default no-template launch",
+            "--cwd", str(root),
+        ]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(TEAMCTL.main(args), 0, err.getvalue())
+
+        conn = storage.connect(root / ".teamcraft" / "teamcraft.db")
+        self.addCleanup(conn.close)
+        member = runtime_adapter.team_view(conn)["members"]["dev_plain"]
+        brief = briefs.get_attempt_brief(conn, member["attempt_id"])
+        content_obj = json.loads(brief.content)
+        self.assertNotIn("brief_text", content_obj)
+        self.assertNotIn("brief_text", fake.prompt)
+
+    def test_launch_brief_template_fail_closed_leaves_zero_herdr_or_member_effects(self) -> None:
+        cases = (
+            ("unknown_template", ["--brief-template", "does_not_exist"], "is not in the active config"),
+            ("missing_value", ["--brief-template", "m604_e2e_readonly", "--brief-value", "target_scope=a"], "missing placeholders"),
+            ("malformed_value", ["--brief-template", "m604_e2e_readonly", "--brief-value", "no_equals"], "expects KEY=VALUE"),
+            (
+                "brace_injection",
+                [
+                    "--brief-template", "m604_e2e_readonly",
+                    "--brief-value", "target_scope={{bad}}",
+                    "--brief-value", "verify_token=t1",
+                    "--brief-value", "deliverable=d1",
+                ],
+                "contains brace characters",
+            ),
+            ("orphan_value", ["--brief-value", "target_scope=a"], "requires --brief-template"),
+        )
+        for label, extra, expected_err in cases:
+            with self.subTest(case=label):
+                root, fake = self._setup_project_with_template()
+                args = [
+                    "launch", "--role", "developer", "--kind", "agy", "--name", f"fail_{label}",
+                    "--read-only", "--task", "Fail-closed check",
+                    "--cwd", str(root), *extra,
+                ]
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = TEAMCTL.main(args)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(expected_err, err.getvalue())
+                self.assertEqual(fake.effects, [])
+                conn = storage.connect(root / ".teamcraft" / "teamcraft.db")
+                try:
+                    self.assertIsNone(runtime_adapter.team_view(conn))
+                finally:
+                    conn.close()
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
