@@ -137,7 +137,12 @@ def _iso(value: datetime) -> str:
 
 def _parse_time(value: str, field_name: str) -> datetime:
     try:
-        parsed = datetime.fromisoformat(value)
+        normalized = (
+            value[:-1] + "+00:00"
+            if isinstance(value, str) and value.endswith("Z")
+            else value
+        )
+        parsed = datetime.fromisoformat(normalized)
     except (TypeError, ValueError) as exc:
         raise ValidationError(f"{field_name} must be a valid ISO-8601 timestamp") from exc
     if parsed.tzinfo is None:
