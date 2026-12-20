@@ -34,18 +34,21 @@
 - install/协议层面已登记：`.claude/skills/` 受管副本 + 薄受管 `CLAUDE.md`；范围与验收边界登记于 [doc/M6_07_CLAUDE_ADAPTER.md](doc/M6_07_CLAUDE_ADAPTER.md)（该文件为 2026-11-27 的 docs-only 登记快照）。
 - 真实 local-only 腿登记为通过（M0 评审 §12.47/§12.48，2026-11-28）：Claude Code 2.1.332 + 本地 oMLX Claude API（非云端）；边界：`prompt_ack=unknown`、无 host-trusted receipt、DONE 需 human accept。
 - 运行时兼容门保持关闭：`CLAUDE_COMPATIBLE_VERSIONS` 为空集合，未注入 runner 的探测保持 `unsupported/adapter_pending`；Claude 云端侧（attestation C1 为待核实假设、真实云调用、账单对账）仍 PENDING（§12.70/§12.73，A4）。
+- **当前策略（2026-12-20）：DEFERRED** — 本机 Claude Code 无登录凭据（`no_credential` / `Not logged in · Please run /login`），真实 E2–E6 暂缓；安装/协议准备与 `runtime_adapter` session lineage 修复已保留，待登录后重启。
 
 ## 云端与真实样本
 
 - 真实云端 transport：Codex `gpt-6.3-astra` 与 OpenCode `deepseek/deepseek-flash` 已有登记的真实通过样本，与原生账本一致（§12.72/§12.73）；Claude 云端 PENDING（真实格式超出 C1，`ledger_unattributed`，门禁关闭）。
-- 独立供应商账单对账：BLOCKED（A5，待脱敏账单或 billing API 授权）。
+- 独立供应商账单对账：**DEFERRED / ACCEPTED LIMITATION**（2026-12-20 确认暂不做；无脱敏账单或 billing API 授权，仅保留 harness 账本 ↔ TeamCraft `usage.recorded` 对账；成本只标注 estimated）。
+- M5-06 真实本地 2-bit vs 云端实验：**DEFERRED（未授权未执行）** — reducer 与离线测试完成；本机缺少 `mlx-community/DeepSeek-V4.1-Flash-1017-oQ2e-mtp`（oMLX 仅有 Qwen 模型），无测量结果，不宣称结论。
 - 经 TeamCraft transport 的正式 cloud-vs-mixed 对照：PENDING。
 - M6-04 Brief 模板真实 Herdr 投递（2026-12-20）：在 `.teamcraft/templates` 导入隔离 `schema_version=1` 配置（`v1`，digest `f1477a0b…d4a6`）后，经 `teamctl launch --kind agy --read-only --from-pane w5:p3 --agent-arg=--model --agent-arg=gemini-4-neon-medium --brief-template m604_e2e_readonly --brief-value ...` 启动只读 `agy` worker `m604_tpl_e2e_ro`（`w5:p25` / `term_6630d5dc6e4aa45`，Task `ec000944-e15b-49c6-a41d-486ad9f460a7` v2，Attempt `91c6892c-7156-44ec-a77a-08342d66dc1e`，Prompt command `2954e08f-af17-421f-8f5b-ad1f11414baf`，Brief digest `278686bb2ffa14f1f92c5f840425a90cd8f7efdce53dd9cc06db9b1a9615e489`）。实测 pane 包含完整渲染 `brief_text`、无未解析占位符且 digest 精确一致；无模板对照（`dev_m604_template`）不含 `brief_text`；`teamctl resume` 未重复投递；forbidden 字段导入与 5 项 fail-closed 启动拒绝均零副作用；临时 pane `w5:p25` 已清理。边界：单次本地只读 `agy` 样本（N=1），不声称云端或 Verifier 投递，已写入的 Attempt brief 保持不可变。
 
 ## 尚未验证及边界（PENDING 摘要）
 
 - GAP-7（M6-05 远程/多机 RFC 的人类第二方安全评审）OPEN；实施状态 No change。
-- CEO ack 未发生；真实 Herdr 重启恢复未单列验证；auto-start 保持关闭。
+- 已明确延后/接受限制：M6-07 Claude 真实测试（等登录）、M5-06 真实本地 2-bit 对照（等指定模型与授权）、独立 provider 账单对账（等脱敏账单/API 授权）。
+- CEO ack 未发生；auto-start 保持关闭；M6-04 模板真实 Herdr 投递与 agy `resume --restart` 真实恢复已登记。
 - 真实 GitHub PR、非 Chromium 浏览器、长时运维数据等维持既有未验证状态，逐条见验收摘要 §3。
 - ownership 是协调约束，不是文件访问隔离；`--force` 只释放记录中的责任范围，不会停止 Agent。
 

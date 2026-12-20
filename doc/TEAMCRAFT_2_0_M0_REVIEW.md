@@ -2308,10 +2308,10 @@ GAP-7 仍 **OPEN**。M2–M6 **34/34** 与 Lane A–E 状态不变，无新增�
 - 当前 `read_session_ledger('claude', real_file, sessions_root=...)` 返回 `ledger_unattributed`；`probe_attested_provider('claude','anthropic',...)` 返回 unknown/ledger_unattributed、models=()。
 - 决定：不启用 CLAUDE_COMPATIBLE_VERSIONS / Claude harness gate；真实 Claude 云端 attestation/E2E 仍 PENDING（需要单独真实格式 reader 规格、usage/cache 语义与安全评审）。未改代码/测试/协议/CI，未输出消息正文/凭据。
 
-#### A5 独立供应商账单对账（BLOCKED，未完成）
+#### A5 独立供应商账单对账（DEFERRED / ACCEPTED LIMITATION，未完成）
 
 - 本轮没有 OpenAI/DeepSeek/Anthropic 官方账单导出或 billing API 授权；禁止读取凭据文件。未伪造账单对账结果。
-- 当前仅完成 harness 账本 ↔ TeamCraft `usage.recorded` 对账（Codex/OpenCode，Claude 仅核查格式）；独立 provider 账单对账仍 PENDING/需要用户提供脱敏账单或授权 billing API 访问。
+- 2026-12-20 用户确认该项暂不做，登记为 **DEFERRED / ACCEPTED LIMITATION**；当前仅完成 harness 账本 ↔ TeamCraft `usage.recorded` 对账（Codex/OpenCode，Claude 仅核查格式），成本只标注 estimated，不宣称与供应商账单逐 token 一致。恢复条件：用户提供脱敏账单或授权 billing API 访问。
 
 #### A7 真实云端 needs-human / 人工接管（部分）
 

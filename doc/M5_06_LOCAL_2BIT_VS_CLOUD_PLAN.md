@@ -2,11 +2,11 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | **方案草案。没有跑过任何一局，本文不含任何测量结果。** |
+| 状态 | **DEFERRED（2026-12-20）：方案草案/代码已支持 `local_only`，但真实实验未授权、未执行，本文不含任何测量结果。** |
 | 目标问题 | DeepSeek V4.1 Flash 在 512GB Mac Studio 上以 2-bit 运行时，相对云端官方权重，质量/速度/工具可靠性/成本的实际差距 |
 | 上游依据 | `doc/TEAMCRAFT_2_0_PLAN.md` §7.3；`doc/TEAMCRAFT_2_0_M0_REVIEW.md` §12.29；`teamcraft/experiment.py` |
 | 现任工具边界 | `teamcraft/experiment.py` 现已支持 `("cloud_only", "local_only")`（轨道 A）与 `("cloud_only", "mixed")`（轨道 B）两组对照臂，强制 `local_only` 仅含 `local` locality 并拒绝云端用量；**真实实验尚未授权也未执行** |
-| 授权状态 | 未授权执行。真实运行涉及云端费用与长时间占用机器，须先获得明确同意 |
+| 授权状态 | **DEFERRED（未授权未执行）**。真实运行涉及云端费用与长时间占用机器，且本机缺少锁定本地模型 `mlx-community/DeepSeek-V4.1-Flash-1017-oQ2e-mtp`；恢复前需用户重新确认模型与预算 |
 | 模型版本 | 本地 `mlx-community/DeepSeek-V4.1-Flash-1017-oQ2e-mtp`；云端 `deepseek/deepseek-v4.1-flash-1017`（或 OpenCode `opencode/deepseek-v4.1-flash`） |
 
 ---

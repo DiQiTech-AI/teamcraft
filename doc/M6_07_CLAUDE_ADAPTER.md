@@ -4,7 +4,7 @@
 |---|---|
 | 状态 | **`in progress`；Phase 0/1 准备登记。本文件不构成 M6-07 验收，真实 Claude leg 尚未通过。** |
 | 路线图条目 | M0 review §9.6 M6-06（Claude 行已转 M6-07，§12.46）；依赖 M1-08、M2-09、M3-06、M4-04、M5-03 |
-| 真实 Claude leg | **`blocked`（E1 已记录；Claude Code 窗格当前提示 `"Not logged in · run /login"`，E2–E6 真实云端 leg 待操作者登录；见第 4、5 节）** |
+| 真实 Claude leg | **`DEFERRED`（2026-12-20 用户确认暂不做；本机 Claude Code `no_credential` / `"Not logged in · run /login"`，E2–E6 真实云端 leg 待操作者登录后重启；见第 4、5 节）** |
 | 协议 | `protocol_version=1.1.0`，`sha256=256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451` |
 | 记录基线 | `main` @ `b32330f`（历史初始登记：`1b52ea2` / 2026-11-27）；更新时间 2026-12-20 |
 | 相关历史文档 | `doc/M6_06_HARNESS_READINESS.md`（M6-06 就绪计划，作为前序证据保留，不改写） |
