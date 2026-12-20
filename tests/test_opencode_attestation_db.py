@@ -333,7 +333,7 @@ class ProbeTests(unittest.TestCase):
         # Sparse files pin st_size at the configured bound without consuming
         # disk: a main database exactly at the limit is accepted, one byte
         # beyond is rejected. The WAL/SHM bounds stay tight and independent.
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             db = Path(directory).resolve() / "opencode.db"
             for suffix, size in (("", ou.MAX_DB_FILE_BYTES), ("-wal", 32),
                                  ("-shm", 32768)):
