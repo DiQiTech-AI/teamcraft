@@ -128,7 +128,7 @@
 - `read_agy_session` 按已校验 ID 和第 3.1 节固定路径定位，不扫描或猜测其他文件。`read_agy_attestation` 从显式 `transcript_path` 提取 ID。接入时须与绑定 ID 核对，若有 `agent_session_path` 也须指向同一规范路径，冲突则拒绝。
 - reader 必须把解析后的路径限制在当前用户的 `~/.gemini/antigravity-cli/brain` 根目录内，并要求结尾为 `.system_generated/logs/transcript.jsonl`。
 - 符号链接、硬链接、非普通文件、越界路径、文件变化和超限读取一律 fail-closed。
-- 2026-12-19 direct worker 实机验证后，`agy` 已加入 `NATIVE_SESSION_REPORTING_KINDS`，使用 source `herdr:antigravity_cli` 与安全 opaque ID 策略，并要求有界 readiness 屏障。CEO bootstrap 已由 E3 验证；`agent_session_path` 绑定仍未验证；恢复路径已通过原始 Herdr `--conversation` 同 ID 验证，但尚未作为 teamctl 自动重连路径验收。
+- 2026-12-19 direct worker 实机验证后，`agy` 已加入 `NATIVE_SESSION_REPORTING_KINDS`，使用 source `herdr:antigravity_cli` 与安全 opaque ID 策略，并要求有界 readiness 屏障。CEO bootstrap 已由 E3 验证；`agent_session_path` 绑定仍未验证；opt-in 恢复路径 `teamctl resume <name> --restart` 已于 2026-12-20 完成真实 Herdr E2E 验收（fail-closed 前置检查、零 Prompt 重发、替换 pane/terminal 持久化、`member.agy_restarted` 事件及原 conversation ID 同会话续接）。
 
 ## 3. Transcript 契约
 
@@ -225,7 +225,7 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 - CEO/调度/router allowlist 增加 `agy`，不改变既有 Harness 行为。
 - routed args 只生成 `--model <selection.model>`，拒绝非空用户原生参数。
 - `agy` 加入 `CLOUD_HARNESSES`，未知价格保持 NULL。
-- 初始 Phase 1 的 native-session 强门禁保持关闭；2026-12-19 Phase 3 direct worker 验证后，worker native-session 绑定已开启，CEO/recovery 与独立验收仍待完成。
+- 初始 Phase 1 的 native-session 强门禁保持关闭；2026-12-19 Phase 3 direct worker 验证后，worker native-session 绑定已开启，CEO bootstrap（E3）、独立验收（E7/E8）与 opt-in `teamctl resume --restart` 恢复（2026-12-20）均已实机完成。
 
 ### Phase 2 — 隔离 reader
 
@@ -262,7 +262,7 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 - `agent get` 的 `agent_session.source` / opaque value / `interactive_ready`：已验证；可选 `agent_session_path` 未上报/未验证。
 - Prompt 活动与 settled 状态：worker direct launch 已验证 `working → done`；修复后 `--wait` 不再产生 `agent_prompt_stalled`/`prompt_ambiguous`。
 - 权限请求 blocked 映射：folder-trust 与工具权限请求均已实测为 `blocked`；本机默认 Auto mode 仍会自动批准编辑与安全命令。
-- 恢复后保持同一 conversation identity：`teamctl resume` inspect 与 `agy --conversation` 新 pane 恢复均已实测。
+- 恢复后保持同一 conversation identity：`teamctl resume` inspect、原始 `agy --conversation` 与 opt-in `teamctl resume <name> --restart` 均已实机验证（零 Prompt 重发，原 conversation ID 持久化与续接）。
 - E6 真实链路已完成：`teamctl launch --delivery local_only` 在 Attempt/Brief 创建前设置 policy；agy 自己输出 digest-bound final WorkerReport；verifier、commit、ship、local_only accept、Task done 均完成。
 
 **2026-12-19 E4 `--wait` 修复验证。** 修复前 `teamctl launch --wait` 因 Herdr `agent_prompt_stalled` 将成员记为 `prompt_ambiguous`（Prompt 实际已送达并完成）。修复后 `teamctl` 对 agy 只通过 readiness 屏障后以 `wait=False` 提交 Prompt 并使用既有 post-submit native reconcile；重新执行 `teamctl launch --role tester --kind agy --wait --timeout-ms 30000` 返回 `prompt_submitted`（非 ambiguous），agent 完成并返回 OK，`teamctl complete` 成功。
@@ -282,6 +282,29 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 **2026-12-19 E4 conversation 恢复验证。** 在 worktree 新 pane 启动 `herdr agent start agy_recover_trial --kind agy -- --model gemini-4-neon-high --conversation 852d8037-e0cf-4ea0-9504-4f1a978a86da`；Prompt 后 Herdr `agent_session.value` 仍为 `852d8037-e0cf-4ea0-9504-4f1a978a86da`（source `herdr:antigravity_cli`），并成功响应 `RECOVERED`。`agent_session_path` 仍未上报/未作为稳定 API 验证。
 
 **2026-12-19 E4 原始证据摘要（持久记录）。** 工具权限测试使用 `herdr agent start agy_perm_trial --kind agy --pane w5:p17 -- --model gemini-4-neon-high --mode accept-edits`，Prompt 后 `agent get` 返回 `agent_status=blocked`；pane 显示 `Requesting permission for: echo hi > .teamcraft/perm_trial.txt`，关闭 pane 后目标文件不存在。恢复测试使用 `herdr agent start agy_recover_trial --kind agy --pane w5:p18 -- --model gemini-4-neon-high --conversation 852d8037-e0cf-4ea0-9504-4f1a978a86da`，Prompt 后 `agent_session.source=herdr:antigravity_cli`、`value=852d8037-e0cf-4ea0-9504-4f1a978a86da`，pane 输出 `RECOVERED`。这些均为原始 Herdr 实时观察，未写入单独 API 事件。
+
+**2026-12-20 `teamctl resume <name> --restart` 真实 Herdr E2E 验收与缺陷修复。** 在当前项目（全程保持 CEO `w5:p3` / `term_662f3f7a03c0c3` 不变）中完成 opt-in agy 恢复端到端实测：
+
+- **首轮实测与真机缺陷定位（`m604_restart_ro`）：**
+  - 启动命令：`python3 .agents/skills/teamcraft/scripts/teamctl.py launch --role tester --kind agy --name m604_restart_ro --read-only --from-pane w5:p26 --agent-arg=--model --agent-arg=gemini-4-neon-medium --task "Read-only E2E verification for agy restart. Do not modify any files or run any commands. Reply with the exact token M604_RESTART_E2E_TOKEN_20261220 and stop."`
+  - 基线记录：pane `w5:p27` / terminal `term_6630dca5bb46247`，native conversation ID `f8346813-2a09-4cbc-97f4-320fe082981a`（`herdr:antigravity_cli`），Task `932c8b84-743e-4f31-8f87-47a26e100401`（v2），Attempt `264adba4-4f2a-4855-81bd-4bf114d3d487`，Session `c56f8957-cc5f-47ed-b211-3c84dddf482c`，Brief v1 digest `384fd16dd704d78962313cabd3b1befa259ea4a122dac0a019eb38daa0c0a8b3`，prompt command `99871dba-961c-4d1c-ba8b-f036862fe8ef`（`confirmed` / delivery `submitted`，`prompt_sha256=5e2d164f8a58f0f8f754a3a4f95c7a85e5b9d2a918e48599c2e2e97d2885904a`）；worker 输出 `M604_RESTART_E2E_TOKEN_20261220` 并进入 `idle`。
+  - **Fail-closed 门禁实测：**
+    - 在原 pane 仍存活时执行 `teamctl resume m604_restart_ro --restart` → 退出 1：`original agy pane w5:p27 is still present; --restart only recovers an absent/closed pane/agent`；
+    - 对已提交 prompt 执行 `teamctl resume m604_restart_ro --restart --prompt-action send` → 退出 1：`prompt was already submitted for m604_restart_ro; refusing --restart with --prompt-action send (use --prompt-action inspect)`；
+    - 对非 agy CEO 执行 `teamctl resume ceo --restart` → 退出 1：`--restart is only supported for agy members (got 'opencode')`（未触碰 `w5:p3`）；
+    - 对终态 agy 成员执行 `teamctl resume m604_tpl_e2e_ro --restart` → 退出 1：`member 'm604_tpl_e2e_ro' is already completed; refusing --restart`。
+  - **默认 `resume` 行为不变实测：** 通过 `herdr pane close w5:p27` 关闭 pane（不完成成员），确认 `pane_not_found` / `agent_not_found` 后运行默认 `teamctl resume m604_restart_ro` → 退出 0，`prompt_action="inspect"`、`prompt_command_id="99871dba-961c-4d1c-ba8b-f036862fe8ef"`、`next_action_required="submitted prompt inspected without resending"`，未重建 pane、未重发 Prompt。
+  - **发现并修复的真机缺陷：** 首轮执行 `teamctl resume m604_restart_ro --restart` 成功在 `w5:p28` 启动 `agy --conversation f8346813-2a09-4cbc-97f4-320fe082981a --model gemini-4-neon-medium` 并加载原会话历史，但因 Herdr Antigravity CLI v3 hook 仅注册于 `herdr.PreInvocation`（空闲启动且不重发 Prompt 时不触发 hook），`herdr agent get` 不返回 `agent_session`，导致 `_verify_restarted_agy_agent` 超时失败。随后在 `.agents/skills/teamcraft/scripts/teamctl.py` 补充最小 fail-closed 验证：仍优先严格核验 Herdr 上报的 `agent_session`/`pane.agent_session`（冲突即拒）；若 `interactive_ready=true` 且经过短暂宽限期后仍未触发 `PreInvocation`，则通过 `herdr pane process-info` 严格核验唯一前台 `agy` 进程、精确 `cwd` 及完整 `argv[1:] == restart_args`（含 `--conversation <expected-id>`），记录 `identity_verification="process_argv_pre_invocation"`，任一不匹配仍 fail-closed。清理首轮 `w5:p28` 并 `teamctl release m604_restart_ro`。
+- **修复后全链路实机通过（`m604_restart_ro2`）：**
+  - 启动命令：`python3 .agents/skills/teamcraft/scripts/teamctl.py launch --role tester --kind agy --name m604_restart_ro2 --read-only --from-pane w5:p26 --agent-arg=--model --agent-arg=gemini-4-neon-medium --task "Read-only E2E verification #2 for agy restart. Do not modify any files or run any commands. Reply with the exact token M604_RESTART_E2E_V2_20261220 and stop."`
+  - 基线记录：pane `w5:p29` / terminal `term_6630dfd7a737449`，native conversation ID `4c19ad3f-a93c-466c-a139-e8774966bd8f`（`herdr:antigravity_cli`），Task `9cccbfd2-23d5-4c49-8bee-603bbfce0b7e`（v2），Attempt `e67e4d8f-3015-46c4-b41c-d6a46edc3726`，Session `0e8e77b3-4190-4d85-ae39-195462ee2ffa`，Brief v1 digest `d69f60573e0abf6ee9f9dac38d510b0b400424cafbbf9c395bb34c6f05afe835`，prompt command `88d47b82-c688-4bee-94a9-e75b6964a0ef`（`confirmed` / delivery `submitted`）；worker 回复 `M604_RESTART_E2E_V2_20261220` 并进入 `idle`。
+  - 执行 `herdr pane close w5:p29` 后运行 `python3 .agents/skills/teamcraft/scripts/teamctl.py resume m604_restart_ro2 --restart` → 退出 0：
+    - 替换 pane/terminal：`w5:p2A` / `term_6630e03940be54a`（split command `94c147d0-50a6-4670-86cd-d6dce133c4cc`，start command `8f7c258d-1fb6-4b84-8b22-a8257ae1633a`，均 `confirmed`）；
+    - `herdr pane process-info --pane w5:p2A` 确认前台进程 `pid=7835`，`argv=["agy","--conversation","4c19ad3f-a93c-466c-a139-e8774966bd8f","--model","gemini-4-neon-medium"]`、`cwd="/Users/blade/GitHub/teamcraft"`；
+    - 输出 `restarted=true`、`prompt_replayed=false`、`identity_verification="process_argv_pre_invocation"`、`native_session_id="4c19ad3f-a93c-466c-a139-e8774966bd8f"`；
+    - DB 持久化核对：`members.pane_id="w5:p2A"`、`members.terminal_id="term_6630e03940be54a"`、`sessions.pane_id="w5:p2A"`、`sessions.native_session_id="4c19ad3f-a93c-466c-a139-e8774966bd8f"`、`events` 写入 `member.agy_restarted`（`seq=18730`，`prompt_replayed=false`）；`agent.prompt` command 与 `prompt_deliveries` 始终保持 1 条（无重复提交、无盲重发）；
+    - 触发后续只读 turn `herdr agent prompt m604_restart_ro2 "Reply with RESTART_FOLLOWUP_OK and stop."` 后，`PreInvocation` 上报 `herdr agent get m604_restart_ro2` 的 live `agent_session.value="4c19ad3f-a93c-466c-a139-e8774966bd8f"`（与原 conversation ID 完全一致，source `herdr:antigravity_cli`），pane 输出 `RESTART_FOLLOWUP_OK` 且保留首轮历史；
+    - 清理：`teamctl release m604_restart_ro2` + `herdr pane close w5:p2A`；`herdr agent list` 确认 CEO `w5:p3` 全程完好。
 
 **2026-12-19 E6 真实验证与交付（已关闭）。** 通过 `teamctl launch --delivery local_only` 在 `reserve_member` 之后、Attempt/Brief 创建之前设置 Task policy，避免 Brief 过期：
 - Task `46df474a-d0d0-44aa-961a-f919d229421f`，policy `delivery=local_only`，Task version 3；
@@ -321,7 +344,7 @@ reader 只消费 Attempt 时间窗口内的 `PLANNER_RESPONSE` / `MODEL` 记录�
 | 启动后 prompt readiness 和活动 gate | direct teamctl launch + `--wait` 修复 + `--no-server` 双 worker + 工具权限 blocked + `--conversation` 恢复均已实测 | 保持有界等待/不清除 `agent_session_path` 未上报风险 |
 | 权限 prompt 的 blocked 检测 | folder-trust 与 `--mode accept-edits` 工具权限请求均已验证为 blocked；默认 `auto` 仍会自动批准编辑与安全命令 | 严格审批环境使用显式非 auto 模式并暂停自动派工 |
 | E5 真实 Wake 投递 | 已在隔离项目用 `--target-ceo-name agy_ceo_wake` 完成 submitted → acknowledged → processed | 保留默认 target `ceo` 兼容并提供非默认 CEO 名称支持 |
-| 完整会话恢复 | 新 pane `agy --conversation <id>` 已恢复同一 conversation id 并响应 `RECOVERED`；`agent_session_path` 未上报 | 恢复路径使用显式 conversation id/fail-closed，不盲重发 |
+| 完整会话恢复 | opt-in `teamctl resume <name> --restart` 已于 2026-12-20 实机验收（含 `PreInvocation` 前 `process_argv_pre_invocation` 核验与后续 turn `agent_session.value` 一致性）；`agent_session_path` 未上报 | 恢复路径显式 opt-in、fail-closed、零 Prompt 重发；继续不猜测 `agent_session_path` |
 | `input_tokens` 与 cache 的包含关系 | 已由官方 `agy` CLI usage 对账确认：input 不含 cache_read，total=input+output；reader 已按此投影并回填 16 个 agy Attempt | DONE-only 窗口采集 exact；保持官方 CLI 对账测试 |
 | ERROR/RUNNING token 是否计费 | 实测 ERROR 行携带 token（54 条）、RUNNING GENERIC 无 token；无官方计费依据 | 含 ERROR/RUNNING PLANNER_RESPONSE 的窗口保持 unavailable（`ledger_invalid`） |
 | conversation 内多模型 | 已观测 | Attempt 窗口内多模型 fail-closed |
@@ -369,7 +392,7 @@ E1–E8 已完成独立复核：`agy_e7_final` 给出 **PASS**，并确认 E6 �
 | E1 版本/hash | `agy 1.6.0`, `9889c696…a74a4f` | — | 本文 Phase 0 |
 | E2 Skill/rules | `.agents/skills` registry、协议引用、`AGENTS.md`/`GEMINI.md` 自动加载实测；`.agents/rules` 未自动加载 | 单元/离线测试 | 本文 E2 + `.teamcraft/e2-rules` |
 | E3 CEO 初始化 | agy CEO `agy_ceo_e3` 初始化 native session | — | 本文 E3 |
-| E4 teamctl launch/`--wait`/`--no-server`/blocked/recovery | DB/agent 记录、双 worker、原始 Herdr blocked 与 `--conversation` | 单元测试 mock | 本文 E4 + `.teamcraft` 临时 DB |
+| E4 teamctl launch/`--wait`/`--no-server`/blocked/recovery | DB/agent 记录、双 worker、原始 Herdr blocked 与 `--conversation`、2026-12-20 `teamctl resume <name> --restart` 全链路 E2E（`m604_restart_ro` / `m604_restart_ro2`） | 单元测试 mock（含 `process_argv_pre_invocation` 正反例） | 本文 E4 + `.teamcraft/teamcraft.db` |
 | E5 Wake | `agy_ceo_wake` submitted → acknowledged → processed | mock wake tests | `.teamcraft/agy-wake-e5c` + 本文 E5 |
 | E6 verify/deliver | `teamctl launch --delivery local_only`；真实 agy worktree 编辑；agy 输出 final WorkerReport；teamctl verifier/commit/ship/accept | 早期 `.teamcraft/agy-e6-live2` 的 Hybrid 尝试作为历史脚本证据保留，不作为真实 E6 验收 | 当前 DB + 本文 E6 |
 | E7/E8 | E8 canonical/vendored/受管副本协议 hash 全部 MATCH；E7 证据与 E6 真实链路复核通过 | 独立 tester `agy_e7_final` 最终报告 **PASS**（此前 ISSUES 项已修复） | 本文 + tester report |

@@ -3729,18 +3729,87 @@ def _verify_agy_absent_for_restart(
         )
 
 
+AGY_RESTART_PRE_INVOCATION_GRACE_SECONDS = 1.0
+
+
+def _verify_restarted_agy_process_argv(
+    adapter: HerdrAdapter,
+    new_pane_id: str,
+    expected_cwd: str,
+    expected_native_id: str,
+    restart_args: Sequence[str],
+) -> dict[str, Any] | None:
+    """Fail-closed foreground process attestation when ``agy`` has not invoked a turn yet.
+
+    Herdr's Antigravity CLI hook (v3) is registered on ``herdr.PreInvocation`` and
+    only reports ``agent_session`` once a turn is invoked.  On an idle
+    ``--conversation <id>`` restart (where TeamCraft must never replay the prompt),
+    verify the exact live foreground ``agy`` process argv and cwd in ``new_pane_id``.
+    """
+    try:
+        response = adapter.process_info(new_pane_id)
+        info = response["result"]["process_info"]
+        foreground = info["foreground_processes"]
+    except (HerdrCommandError, TeamctlError, HerdrError, KeyError, TypeError, OSError):
+        return None
+    if not isinstance(foreground, list):
+        return None
+    candidates = [item for item in foreground if isinstance(item, dict)]
+    if len(candidates) != 1:
+        return None
+    process = candidates[0]
+    argv = process.get("argv")
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+        return None
+    process_name = str(process.get("name") or "")
+    argv0 = Path(str(process.get("argv0") or argv[0])).name
+    if process_name != "agy" or argv0 != "agy":
+        return None
+    raw_cwd = str(process.get("cwd") or "")
+    if not raw_cwd:
+        return None
+    try:
+        if str(Path(raw_cwd).resolve()) != str(Path(expected_cwd).resolve()):
+            return None
+    except OSError:
+        return None
+    expected_tail = list(restart_args)
+    if argv[1:] != expected_tail:
+        return None
+    conv_found = False
+    for idx in range(len(expected_tail) - 1):
+        if expected_tail[idx] == "--conversation" and expected_tail[idx + 1] == expected_native_id:
+            conv_found = True
+            break
+    if not conv_found:
+        return None
+    return {
+        "identity_verification": "process_argv_pre_invocation",
+        "verified_pid": process.get("pid"),
+        "verified_argv": list(argv),
+    }
+
+
 def _verify_restarted_agy_agent(
     session: dict[str, Any],
     member: dict[str, Any],
     new_pane: dict[str, Any],
     expected_native_id: str,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+    *,
+    expected_cwd: str,
+    restart_args: Sequence[str],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Boundedly verify the replacement ``agy`` agent's coordinates and native ID."""
     adapter = _herdr_adapter()
     name = str(member["name"])
     new_pane_id = str(new_pane["pane_id"])
     new_terminal_id = str(new_pane["terminal_id"])
     deadline = time.monotonic() + BOOTSTRAP_NATIVE_SESSION_WAIT_SECONDS
+    ready_since: float | None = None
+    grace_seconds = min(
+        AGY_RESTART_PRE_INVOCATION_GRACE_SECONDS,
+        BOOTSTRAP_NATIVE_SESSION_WAIT_SECONDS,
+    )
     while True:
         if current_session_identity() != session:
             raise TeamctlError("Herdr session identity changed during agy restart")
@@ -3809,16 +3878,52 @@ def _verify_restarted_agy_agent(
                     raise TeamctlError(
                         "restarted agy pane native conversation id disagrees with agent; refusing to adopt"
                     )
-            return agent, clean
+            return agent, clean, {"identity_verification": "herdr_native_session"}
 
-        if time.monotonic() >= deadline:
+        if raw_pane_session is not None:
+            try:
+                pane_clean = _adapter.harness_usage._worker_session_fields(
+                    raw_pane_session, kind="agy",
+                )
+            except ValueError as exc:
+                raise TeamctlError(
+                    "restarted agy pane reported invalid native session metadata; refusing to adopt"
+                ) from exc
+            if pane_clean.get("value") != expected_native_id:
+                raise TeamctlError(
+                    f"restarted agy pane reported different native conversation id"
+                    f" {pane_clean.get('value')!r} (expected {expected_native_id!r});"
+                    " refusing to adopt"
+                )
+
+        now = time.monotonic()
+        if agent.get("interactive_ready") is True:
+            if ready_since is None:
+                ready_since = now
+            if now - ready_since >= grace_seconds:
+                proc_evidence = _verify_restarted_agy_process_argv(
+                    adapter, new_pane_id, expected_cwd, expected_native_id, restart_args,
+                )
+                if proc_evidence is not None:
+                    attested_session = _adapter.harness_usage._worker_session_fields(
+                        {
+                            "agent": "agy",
+                            "kind": "id",
+                            "source": "herdr:antigravity_cli",
+                            "value": expected_native_id,
+                        },
+                        kind="agy",
+                    )
+                    return agent, attested_session, proc_evidence
+
+        if now >= deadline:
             raise TeamctlError(
                 "restarted agy did not report expected native conversation id"
                 " within the bounded verification window"
             )
         time.sleep(min(
             BOOTSTRAP_NATIVE_SESSION_POLL_SECONDS,
-            max(0.0, deadline - time.monotonic()),
+            max(0.0, deadline - now),
         ))
 
 
@@ -3955,8 +4060,13 @@ def _restart_agy_member(
         ) from exc
 
     try:
-        agent_info, verified_session = _verify_restarted_agy_agent(
-            session, member, new_pane, native_id,
+        agent_info, verified_session, verification_evidence = _verify_restarted_agy_agent(
+            session,
+            member,
+            new_pane,
+            native_id,
+            expected_cwd=plan["cwd"],
+            restart_args=restart_args,
         )
     except TeamctlError as exc:
         store.stage_unknown(
@@ -3970,6 +4080,10 @@ def _restart_agy_member(
             f"restarted agy target unverified; inspect before sending. Cause: {exc}"
         ) from exc
 
+    commit_evidence = {
+        **_worker_layout(member, agent_info),
+        **verification_evidence,
+    }
     member = store.commit_agy_restart(
         name=args.name,
         previous_pane_id=old_pane_id,
@@ -3986,7 +4100,7 @@ def _restart_agy_member(
         restart_args=restart_args,
         prior_phase=str(plan["prior_phase"]),
         prompt_submitted=bool(plan["prompt_submitted"]),
-        extra_evidence=_worker_layout(member, agent_info),
+        extra_evidence=commit_evidence,
         lease=lease,
     )
 
@@ -4012,6 +4126,8 @@ def _restart_agy_member(
     output["native_session_id"] = native_id
     output["restart_args"] = restart_args
     output["prompt_replayed"] = False
+    if verification_evidence.get("identity_verification"):
+        output["identity_verification"] = verification_evidence["identity_verification"]
     if args.prompt_action == "inspect":
         if plan["prompt_submitted"]:
             output["next_action_required"] = (

@@ -1437,8 +1437,12 @@ class SqliteRuntimeTests(unittest.TestCase):
                 self.agent_override = None
                 self.pane_error = None
                 self.restart_session_override = None
+                self.restart_session_missing = False
+                self.process_info_override = None
 
             def agent_session(self):
+                if self.split_count > 1 and self.restart_session_missing:
+                    return None
                 if self.split_count > 1 and self.restart_session_override is not None:
                     return self.restart_session_override
                 return {
@@ -1507,6 +1511,13 @@ class SqliteRuntimeTests(unittest.TestCase):
                     return {"ok": True, "result": {"pane": {
                         "pane_id": args[2], "label": args[3],
                     }}}
+                if head == ("pane", "process-info"):
+                    if self.process_info_override is not None:
+                        return self.process_info_override
+                    raise teamctl.HerdrCommandError(
+                        ["herdr", *args], 1,
+                        json.dumps({"error": {"code": "process_info_unavailable"}}),
+                    )
                 if head == ("agent", "start"):
                     self.agent_absent = False
                     return {"ok": True, "result": {"started": True}}
@@ -1810,6 +1821,105 @@ class SqliteRuntimeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("shared with another Session or Attempt", err)
         self.assertEqual(agy_double.calls, [])
+
+    def test_agy_resume_restart_verifies_via_process_argv_before_pre_invocation(self):
+        """Real agy 1.6.0 hook fires on PreInvocation; idle restart verifies live argv/cwd."""
+        double = self._make_restartable_agy_herdr(
+            name="dev_preinv", conv_id="conv_preinv_e2e.01",
+        )
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, _out, err = self.run_main([
+                "launch", "--role", "tester", "--kind", "agy",
+                "--name", "dev_preinv", "--read-only",
+                "--agent-arg=--model", "--agent-arg=gemini-4-neon-medium",
+                "--task", "Read-only restart check.",
+                "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 0, err)
+        double.close_pane()
+        double.calls.clear()
+        double.restart_session_missing = True
+        double.process_info_override = {
+            "ok": True,
+            "result": {
+                "process_info": {
+                    "pane_id": "w1:p92",
+                    "foreground_processes": [{
+                        "pid": 42424,
+                        "name": "agy",
+                        "argv0": "agy",
+                        "argv": [
+                            "agy", "--conversation", "conv_preinv_e2e.01",
+                            "--model", "gemini-4-neon-medium",
+                        ],
+                        "cwd": str(self.root_resolved),
+                    }],
+                },
+            },
+        }
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl, "AGY_RESTART_PRE_INVOCATION_GRACE_SECONDS", 0.0), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, out, err = self.run_main([
+                "resume", "dev_preinv", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["restarted"])
+        self.assertFalse(payload["prompt_replayed"])
+        self.assertEqual(payload["identity_verification"], "process_argv_pre_invocation")
+        self.assertEqual(payload["native_session_id"], "conv_preinv_e2e.01")
+        self.assertEqual(payload["pane_id"], "w1:p92")
+        self.assertFalse(any(c[:2] == ["agent", "prompt"] for c in double.calls))
+        after = self.store.read_unlocked()["members"]["dev_preinv"]
+        self.assertEqual(after["pane_id"], "w1:p92")
+        self.assertEqual(after["agent_session"]["value"], "conv_preinv_e2e.01")
+
+    def test_agy_resume_restart_process_argv_fallback_fails_closed_on_mismatch(self):
+        double = self._make_restartable_agy_herdr(
+            name="dev_preinv_bad", conv_id="conv_preinv_bad.01",
+        )
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl.time, "sleep"):
+            code, _out, err = self.run_main([
+                "launch", "--role", "tester", "--kind", "agy",
+                "--name", "dev_preinv_bad", "--read-only",
+                "--task", "Read-only restart mismatch check.",
+                "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 0, err)
+        double.close_pane()
+        double.calls.clear()
+        double.restart_session_missing = True
+        double.process_info_override = {
+            "ok": True,
+            "result": {
+                "process_info": {
+                    "pane_id": "w1:p92",
+                    "foreground_processes": [{
+                        "pid": 42425,
+                        "name": "agy",
+                        "argv0": "agy",
+                        "argv": ["agy", "--conversation", "conv_other_hijack.99"],
+                        "cwd": str(self.root_resolved),
+                    }],
+                },
+            },
+        }
+        with mock.patch.object(teamctl, "run_herdr", side_effect=double), \
+                mock.patch.object(teamctl, "BOOTSTRAP_NATIVE_SESSION_WAIT_SECONDS", 0.05), \
+                mock.patch.object(teamctl, "BOOTSTRAP_NATIVE_SESSION_POLL_SECONDS", 0.01), \
+                mock.patch.object(teamctl, "AGY_RESTART_PRE_INVOCATION_GRACE_SECONDS", 0.0):
+            code, _out, err = self.run_main([
+                "resume", "dev_preinv_bad", "--restart", "--cwd", str(self.root_resolved),
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("did not report expected native conversation id", err)
+        self.assertEqual(
+            self.store.read_unlocked()["members"]["dev_preinv_bad"]["phase"],
+            "start_ambiguous",
+        )
 
 
 if __name__ == "__main__":
