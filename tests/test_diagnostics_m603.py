@@ -1159,5 +1159,58 @@ class DiagnosticsCredentialScrubTests(unittest.TestCase):
         self.assertIsNone(preview.scan())
 
 
+class EntrypointParityTests(unittest.TestCase):
+    """CLI and HTTP diagnostics entrypoints preserve the core M6-03 contract."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve() / "repo"
+        self.root.mkdir()
+        self.db_path = self.root / ".teamcraft" / "teamcraft.db"
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        storage.migrate_to_head(self.db_path)
+        self.conn = storage.connect(self.db_path)
+        self.addCleanup(self.conn.close)
+        self.project = domain.create_project(
+            self.conn, name="parity", repo_path=str(self.root)
+        )
+        events.append_event(
+            self.conn,
+            "task.created",
+            project_id=self.project.id,
+            payload_json=json.dumps({"secret": "ghp_1234567890abcdef1234567890"}),
+        )
+
+    def test_http_preview_matches_core_build_preview_digest(self) -> None:
+        try:
+            from fastapi.testclient import TestClient
+            from teamcraft.api.app import create_app
+            from teamcraft.query import QueryService
+        except ImportError:  # pragma: no cover - optional web deps
+            self.skipTest("FastAPI / TestClient not installed")
+
+        app = create_app(query_service=QueryService(self.db_path))
+        token = app.state.token_store.ensure()
+        core_preview = diagnostics.build_preview(
+            self.conn,
+            sections=("version", "schema", "health", "events"),
+            project_id=self.project.id,
+            secrets=(token,),
+        )
+        client = TestClient(app)
+        resp = client.get(
+            f"/api/v1/projects/{self.project.id}/diagnostics",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["manifest"]["policy"]["secrets_registered"], 1)
+        self.assertEqual(body["manifest_digest"], core_preview.manifest_digest)
+        self.assertEqual(body["sections"], core_preview.section_payloads())
+        self.assertNotIn("ghp_1234567890abcdef1234567890", resp.text)
+        self.assertNotIn(token, resp.text)
+
+
 if __name__ == "__main__":
     unittest.main()

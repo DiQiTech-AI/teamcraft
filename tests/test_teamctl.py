@@ -2278,5 +2278,231 @@ class LaunchDeliveryPolicyTests(WorkerLaunchMixin, unittest.TestCase):
         prompt.assert_not_called()
 
 
+class TeamctlDiagnosticsTests(unittest.TestCase):
+    """M6-03 CLI coverage for ``teamctl diagnostics`` preview and export."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve() / "proj"
+        self.root.mkdir()
+        self.db_path = self.root / ".teamcraft" / "teamcraft.db"
+
+    def _seed_db(self) -> str:
+        from teamcraft import domain, events, storage
+
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        storage.migrate_to_head(self.db_path)
+        conn = storage.connect(self.db_path)
+        self.addCleanup(conn.close)
+        project = domain.create_project(
+            conn, name="diag-proj", repo_path=str(self.root)
+        )
+        events.append_event(
+            conn,
+            "task.created",
+            project_id=project.id,
+            payload_json=json.dumps(
+                {
+                    "secret": "AKIAIOSFODNN7EXAMPLE",
+                    "token": "Bearer supersecret-jwt-token-value",
+                    "path": "/Users/alice/.ssh/id_rsa",
+                }
+            ),
+        )
+        return project.id
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = TEAMCTL.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_preview_default_is_sanitized_deterministic_and_readonly(self) -> None:
+        from teamcraft import diagnostics
+
+        self._seed_db()
+        before_bytes = self.db_path.read_bytes()
+        code1, stdout1, stderr1 = self._run_cli(
+            ["diagnostics", "--cwd", str(self.root)]
+        )
+        code2, stdout2, stderr2 = self._run_cli(
+            ["diagnostics", "--cwd", str(self.root)]
+        )
+        self.assertEqual(code1, 0, stderr1)
+        self.assertEqual(code2, 0, stderr2)
+        self.assertEqual(stdout1, stdout2)
+        data = json.loads(stdout1)
+        self.assertEqual(data["mode"], "preview")
+        self.assertEqual(
+            data["diagnostics_schema"], diagnostics.DIAGNOSTICS_SCHEMA
+        )
+        self.assertEqual(
+            data["selected_sections"], list(diagnostics.DEFAULT_SECTIONS)
+        )
+        self.assertEqual(
+            data["manifest_digest"], data["manifest"]["manifest_digest"]
+        )
+        self.assertEqual(
+            set(data["sections"].keys()), set(diagnostics.DEFAULT_SECTIONS)
+        )
+        self.assertIs(data["sections"]["events"]["payloads_included"], False)
+        for secret in (
+            "AKIAIOSFODNN7EXAMPLE",
+            "supersecret-jwt-token-value",
+            "/Users/alice/.ssh/id_rsa",
+            str(self.root),
+        ):
+            self.assertNotIn(secret, stdout1)
+        self.assertEqual(self.db_path.read_bytes(), before_bytes)
+
+    def test_preview_repeatable_section_selection(self) -> None:
+        self._seed_db()
+        code, stdout, stderr = self._run_cli(
+            [
+                "diagnostics",
+                "--cwd",
+                str(self.root),
+                "--section",
+                "version",
+                "--section",
+                "health",
+            ]
+        )
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertEqual(data["selected_sections"], ["version", "health"])
+        self.assertEqual(set(data["sections"].keys()), {"version", "health"})
+
+    def test_export_writes_verified_bundle_and_refuses_overwrite(self) -> None:
+        from teamcraft import diagnostics
+
+        self._seed_db()
+        out_dir = Path(self._tmp.name).resolve() / "bundle-out"
+        code, stdout, stderr = self._run_cli(
+            [
+                "diagnostics",
+                "--cwd",
+                str(self.root),
+                "--section",
+                "version",
+                "--section",
+                "events",
+                "--output",
+                str(out_dir),
+            ]
+        )
+        self.assertEqual(code, 0, stderr)
+        data = json.loads(stdout)
+        self.assertEqual(data["mode"], "export")
+        self.assertEqual(data["export"]["file_count"], 3)
+        self.assertTrue((out_dir / diagnostics.MANIFEST_FILENAME).is_file())
+        self.assertTrue((out_dir / "sections" / "version.json").is_file())
+        self.assertTrue((out_dir / "sections" / "events.json").is_file())
+        exported_blob = b"".join(
+            p.read_bytes() for p in out_dir.rglob("*") if p.is_file()
+        )
+        self.assertNotIn(b"AKIAIOSFODNN7EXAMPLE", exported_blob)
+        self.assertNotIn(b"supersecret-jwt-token-value", exported_blob)
+        self.assertNotIn(str(self.root).encode(), exported_blob)
+        self.assertNotIn(str(out_dir), stdout)
+
+        # Replay onto the same non-empty directory fails closed without overwrite.
+        before_manifest = (out_dir / diagnostics.MANIFEST_FILENAME).read_bytes()
+        code2, stdout2, stderr2 = self._run_cli(
+            [
+                "diagnostics",
+                "--cwd",
+                str(self.root),
+                "--section",
+                "version",
+                "--output",
+                str(out_dir),
+            ]
+        )
+        self.assertEqual(code2, 1)
+        self.assertEqual(stdout2, "")
+        self.assertIn("refusing to overwrite", stderr2)
+        self.assertEqual(
+            (out_dir / diagnostics.MANIFEST_FILENAME).read_bytes(),
+            before_manifest,
+        )
+
+    def test_bad_sections_and_duplicates_fail_closed_with_no_writes(self) -> None:
+        self._seed_db()
+        out_dir = Path(self._tmp.name).resolve() / "never-created"
+        for extra in (
+            ["--section", "not-a-section"],
+            ["--section", "version", "--section", "version"],
+            ["--section", ""],
+        ):
+            with self.subTest(extra=extra):
+                code, stdout, stderr = self._run_cli(
+                    [
+                        "diagnostics",
+                        "--cwd",
+                        str(self.root),
+                        "--output",
+                        str(out_dir),
+                        *extra,
+                    ]
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout, "")
+                self.assertIn("teamctl:", stderr)
+                self.assertFalse(out_dir.exists())
+
+    def test_missing_db_fails_closed_without_creating_files(self) -> None:
+        out_dir = Path(self._tmp.name).resolve() / "missing-db-out"
+        code, stdout, stderr = self._run_cli(
+            [
+                "diagnostics",
+                "--cwd",
+                str(self.root),
+                "--output",
+                str(out_dir),
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("no TeamCraft runtime database found", stderr)
+        self.assertFalse((self.root / ".teamcraft").exists())
+        self.assertFalse(out_dir.exists())
+
+    def test_unsafe_output_targets_fail_closed_with_no_partial_writes(self) -> None:
+        self._seed_db()
+        base = Path(self._tmp.name).resolve()
+
+        existing_file = base / "existing.txt"
+        existing_file.write_text("keep-me", encoding="utf-8")
+        code, stdout, stderr = self._run_cli(
+            ["diagnostics", "--cwd", str(self.root), "--output", str(existing_file)]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(existing_file.read_text(encoding="utf-8"), "keep-me")
+
+        link_target = base / "real-empty"
+        link_target.mkdir()
+        symlink_out = base / "symlink-out"
+        symlink_out.symlink_to(link_target)
+        code, stdout, stderr = self._run_cli(
+            ["diagnostics", "--cwd", str(self.root), "--output", str(symlink_out)]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(list(link_target.iterdir()), [])
+
+        code, stdout, stderr = self._run_cli(
+            ["diagnostics", "--cwd", str(self.root), "--output", "   "]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

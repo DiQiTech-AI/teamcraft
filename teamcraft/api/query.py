@@ -72,9 +72,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from .. import delivery as delivery_core
+from .. import diagnostics as diagnostics_core
 from .. import domain as domain_core
 from .. import model_prices
 from .. import storage
@@ -1410,6 +1411,68 @@ def _task_usage_view(
 
 
 # ---------------------------------------------------------------------------
+# Sanitized diagnostics preview (M6-03)
+# ---------------------------------------------------------------------------
+
+
+def _parse_diagnostics_sections(
+    sections: list[str] | None,
+) -> tuple[str, ...] | None:
+    """Parse optional comma/repeatable ``sections`` query parameter.
+
+    Fail closed on empty values, trailing commas, or over-allowlist counts;
+    allowlist membership and duplicate checks stay delegated to
+    :func:`teamcraft.diagnostics._validate_selection` / ``build_preview``.
+    """
+
+    if sections is None:
+        return None
+    parsed: list[str] = []
+    max_allowed = len(diagnostics_core.SECTION_ALLOWLIST)
+    for item in sections:
+        if not isinstance(item, str):
+            raise ValidationError("sections must be strings")
+        for raw_part in item.split(","):
+            part = raw_part.strip()
+            if not part:
+                raise ValidationError("sections contains an empty section name")
+            parsed.append(part)
+            if len(parsed) > max_allowed:
+                raise ValidationError("too many sections requested")
+    if not parsed:
+        raise ValidationError("sections must not be empty")
+    return tuple(parsed)
+
+
+def _project_diagnostics(
+    service: QueryService,
+    project_id: str,
+    *,
+    sections: list[str] | None,
+    secrets: tuple[str, ...],
+) -> dict[str, Any]:
+    """Read-only sanitized diagnostics preview for one existing project."""
+
+    selected = _parse_diagnostics_sections(sections)
+    if selected is not None:
+        diagnostics_core._validate_selection(selected)
+    with _ro_channel(service) as conn:
+        project = domain_core.get_project(conn, project_id)
+        preview = diagnostics_core.build_preview(
+            conn,
+            sections=selected,
+            project_id=project.id,
+            secrets=secrets,
+        )
+    return {
+        "project_id": project.id,
+        "manifest": preview.manifest,
+        "manifest_digest": preview.manifest_digest,
+        "sections": preview.section_payloads(),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Router
 # ---------------------------------------------------------------------------
 
@@ -1500,6 +1563,27 @@ def build_query_router(
     @router.get("/projects/{project_id}/capabilities")
     def get_project_capabilities(project_id: str) -> Any:
         return _run(lambda: service.get_project_capabilities(project_id))
+
+    # -- Sanitized diagnostics preview (M6-03) ----------------------------------
+    #
+    # Read-only sanitized diagnostics preview scoped to one existing project.
+    # Never writes to the filesystem, never exposes raw secrets/paths/env/logs,
+    # and delegates all allowlist/redaction/size bounds to
+    # :mod:`teamcraft.diagnostics`.
+
+    @router.get("/projects/{project_id}/diagnostics")
+    def get_project_diagnostics(
+        project_id: str,
+        sections: list[str] | None = Query(default=None),
+    ) -> Any:
+        return _run(
+            lambda: _project_diagnostics(
+                service,
+                project_id,
+                sections=sections,
+                secrets=_secrets(),
+            )
+        )
 
     # -- Dependency DAG (M6-01) -------------------------------------------------
     #

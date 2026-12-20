@@ -78,6 +78,7 @@ DB_FRAGMENTS = ("teamcraft.db", "/.teamcraft/")
 #: Canonical query endpoints with no path parameters (auth sweep list).
 _SIMPLE_PATHS = (
     "/api/v1/projects",
+    "/api/v1/projects/proj_missing/diagnostics",
     "/api/v1/tasks/t_missing/attempts",
     "/api/v1/attempts/a_missing",
     "/api/v1/sessions/s_missing",
@@ -606,6 +607,7 @@ class RouteSurfaceTests(M302Fixture):
             "/api/v1/projects/{project_id}/snapshot",
             "/api/v1/projects/{project_id}/tasks",
             "/api/v1/projects/{project_id}/ceo",
+            "/api/v1/projects/{project_id}/diagnostics",
             "/api/v1/tasks/{task_id}",
             "/api/v1/tasks/{task_id}/attempts",
             "/api/v1/tasks/{task_id}/dependencies",
@@ -685,6 +687,7 @@ class EmptyStateTests(M302Fixture):
             "/api/v1/projects/proj_missing/snapshot",
             "/api/v1/projects/proj_missing/tasks",
             "/api/v1/projects/proj_missing/ceo",
+            "/api/v1/projects/proj_missing/diagnostics",
             "/api/v1/tasks/task_missing",
             "/api/v1/tasks/task_missing/attempts",
             "/api/v1/tasks/task_missing/dependencies",
@@ -1298,6 +1301,7 @@ class TruncationRedactionTests(PopulatedM302Fixture):
             "/api/v1/members",
             f"/api/v1/projects/{self.fixture['project'].id}/ceo",
             f"/api/v1/projects/{self.fixture['project'].id}/snapshot",
+            f"/api/v1/projects/{self.fixture['project'].id}/diagnostics",
             "/api/v1/wakes?project_id=" + self.fixture["project"].id,
             "/api/v1/recovery-actions",
         ]
@@ -1336,6 +1340,7 @@ class TruncationRedactionTests(PopulatedM302Fixture):
             f"/api/v1/projects/{self.fixture['project'].id}",
             f"/api/v1/projects/{self.fixture['project'].id}/snapshot",
             f"/api/v1/projects/{self.fixture['project'].id}/ceo",
+            f"/api/v1/projects/{self.fixture['project'].id}/diagnostics",
             f"/api/v1/tasks/{self.fixture['task_ship'].id}",
             f"/api/v1/attempts/{self.fixture['attempt_ship'].id}",
             "/api/v1/verifications/ver_1",
@@ -1384,6 +1389,9 @@ class NoMutationInvariantTests(PopulatedM302Fixture):
             f"/api/v1/projects/{project_id}/tasks",
             f"/api/v1/projects/{project_id}/tasks?status=ready",
             f"/api/v1/projects/{project_id}/ceo",
+            f"/api/v1/projects/{project_id}/diagnostics",
+            f"/api/v1/projects/{project_id}/diagnostics?sections=version,health",
+            f"/api/v1/projects/{project_id}/diagnostics?sections=bogus",
             f"/api/v1/tasks/{task_id}",
             f"/api/v1/tasks/{task_id}/attempts",
             f"/api/v1/tasks/{task_id}/dependencies",
@@ -1455,6 +1463,133 @@ class NoMutationInvariantTests(PopulatedM302Fixture):
             conn.close()
         self.assertEqual(pending_before, pending_after)
         self.assertEqual(running_before, running_after)
+
+
+# ---------------------------------------------------------------------------
+# M6-03 sanitized diagnostics preview route
+# ---------------------------------------------------------------------------
+
+
+@requires_web
+class ProjectDiagnosticsApiTests(PopulatedM302Fixture):
+    def test_requires_authentication_and_refuses_writes(self) -> None:
+        project_id = self.fixture["project"].id
+        path = f"/api/v1/projects/{project_id}/diagnostics"
+        unauth = self.client.get(path)
+        self.assertEqual(unauth.status_code, 401)
+        self.assertEqual(unauth.json()["code"], "UNAUTHENTICATED")
+        bad = self.client.get(path, headers=self.auth("not-the-token"))
+        self.assertEqual(bad.status_code, 401)
+        self.assertEqual(bad.json()["code"], "UNAUTHENTICATED")
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            refused = self.client.request(method, path, headers=self.auth())
+            self.assertIn(refused.status_code, (403, 405), method)
+
+    def test_default_preview_shape_and_determinism(self) -> None:
+        from teamcraft import diagnostics
+
+        project_id = self.fixture["project"].id
+        path = f"/api/v1/projects/{project_id}/diagnostics"
+        first = self.assert_ok(self.get(path))
+        second = self.assert_ok(self.get(path))
+        self.assertEqual(first, second)
+        self.assertEqual(first["project_id"], project_id)
+        self.assertEqual(
+            first["manifest"]["sections"], list(diagnostics.DEFAULT_SECTIONS)
+        )
+        self.assertEqual(
+            first["manifest"]["diagnostics_schema"], diagnostics.DIAGNOSTICS_SCHEMA
+        )
+        self.assertEqual(
+            first["manifest_digest"], first["manifest"]["manifest_digest"]
+        )
+        self.assertEqual(
+            set(first["sections"].keys()), set(diagnostics.DEFAULT_SECTIONS)
+        )
+        self.assertNotIn("failures", first["sections"])
+        self.assertIs(first["sections"]["events"]["payloads_included"], False)
+        self.assertIs(
+            first["sections"]["health"]["probe_details_included"], False
+        )
+        self.assertIs(first["manifest"]["policy"]["raw"]["environment"], False)
+        self.assertIs(first["manifest"]["policy"]["raw"]["credentials"], False)
+
+    def test_sections_comma_and_repeatable_selection(self) -> None:
+        project_id = self.fixture["project"].id
+        path = f"/api/v1/projects/{project_id}/diagnostics"
+        comma = self.assert_ok(
+            self.client.get(f"{path}?sections=version,health", headers=self.auth())
+        )
+        repeated = self.assert_ok(
+            self.client.get(
+                f"{path}?sections=version&sections=health", headers=self.auth()
+            )
+        )
+        self.assertEqual(comma, repeated)
+        self.assertEqual(comma["manifest"]["sections"], ["version", "health"])
+        self.assertEqual(set(comma["sections"].keys()), {"version", "health"})
+
+        combined = self.assert_ok(
+            self.client.get(
+                f"{path}?sections=version,schema&sections=failures",
+                headers=self.auth(),
+            )
+        )
+        self.assertEqual(
+            combined["manifest"]["sections"], ["version", "schema", "failures"]
+        )
+        self.assertEqual(
+            combined["sections"]["failures"]["raw_logs_included"], False
+        )
+
+    def test_invalid_sections_fail_closed_422(self) -> None:
+        project_id = self.fixture["project"].id
+        path = f"/api/v1/projects/{project_id}/diagnostics"
+        for query in (
+            "sections=bogus",
+            "sections=",
+            "sections=version,",
+            "sections=,version",
+            "sections=version,version",
+            "sections=version&sections=version",
+            "sections=../../etc/passwd",
+            "sections=version,schema,health,events,failures,extra",
+        ):
+            with self.subTest(query=query):
+                resp = self.client.get(f"{path}?{query}", headers=self.auth())
+                self.assert_uniform_error(resp, 422, VALIDATION_FAILED)
+                self.assertNotIn("bogus", resp.text)
+                self.assertNotIn("passwd", resp.text)
+
+    def test_unknown_project_and_path_traversal_fail_closed(self) -> None:
+        for bad_id in ("proj_does_not_exist", "..%2F..%2Fetc%2Fpasswd"):
+            with self.subTest(bad_id=bad_id):
+                resp = self.client.get(
+                    f"/api/v1/projects/{bad_id}/diagnostics",
+                    headers=self.auth(),
+                )
+                self.assertIn(resp.status_code, (404, 422))
+                self.assertNotIn(self.db_path, resp.text)
+                self.assertNotIn("etc/passwd", resp.text)
+        missing = self.get("/api/v1/projects/proj_missing_diag/diagnostics")
+        self.assert_uniform_error(missing, 404, NOT_FOUND)
+        self.assertNotIn("proj_missing_diag", missing.text)
+
+    def test_no_secret_or_path_leakage_across_token_rotation(self) -> None:
+        project_id = self.fixture["project"].id
+        path = f"/api/v1/projects/{project_id}/diagnostics?sections=version,schema,health,events,failures"
+        old_token = self.token
+        new_token = self.app.state.rotate_session_token()
+        resp = self.client.get(path, headers=self.auth(new_token))
+        self.assertEqual(resp.status_code, 200)
+        for forbidden in (
+            old_token,
+            new_token,
+            self.db_path,
+            *DB_FRAGMENTS,
+            SOCKET_FRAGMENT,
+        ):
+            self.assertNotIn(forbidden, resp.text)
 
 
 if __name__ == "__main__":  # pragma: no cover

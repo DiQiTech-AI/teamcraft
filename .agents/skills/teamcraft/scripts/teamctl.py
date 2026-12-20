@@ -256,6 +256,11 @@ try:  # M5-02 dispatch wiring; a stale bundled core has no route path.
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _dispatch_routing = None
 
+try:  # M6-03 sanitized diagnostics bundle; kept optional for a stale core.
+    from teamcraft import diagnostics as _diagnostics  # noqa: E402
+except ImportError:  # pragma: no cover - only with a stale bundled core
+    _diagnostics = None
+
 
 STATE_VERSION = 1
 RUNTIME_DIRECTORY_NAME = ".teamcraft"
@@ -7204,6 +7209,144 @@ def pr_reconcile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _require_m603_core() -> None:
+    """Fail fast, with a fix hint, when the resolved Core predates M6-03."""
+
+    missing = sorted(
+        name
+        for name in (
+            "SECTION_ALLOWLIST",
+            "DEFAULT_SECTIONS",
+            "build_preview",
+            "export_bundle",
+            "build_and_export",
+        )
+        if _diagnostics is None or not hasattr(_diagnostics, name)
+    )
+    if missing:
+        raise TeamctlError(
+            "the bundled TeamCraft core predates M6-03 diagnostics"
+            f" (missing: {', '.join(missing)}); refresh it with"
+            f" `{CORE_REFRESH_COMMAND}`"
+        )
+
+
+def _open_readonly_diagnostics_db(store: StateStore) -> sqlite3.Connection:
+    """Open an existing runtime DB strictly read-only; never create one."""
+
+    db_path = store.db_path
+    if db_path.is_symlink():
+        raise TeamctlError(
+            "runtime database must not be a symbolic link; nothing was written"
+        )
+    if not db_path.is_file():
+        raise TeamctlError(
+            "no TeamCraft runtime database found under this project; "
+            "nothing was created or written"
+        )
+    uri = db_path.as_uri() + "?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+    except sqlite3.Error as exc:
+        raise TeamctlError(
+            f"cannot open TeamCraft runtime database read-only: {exc}"
+        ) from exc
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error as exc:
+        conn.close()
+        raise TeamctlError(
+            f"cannot configure read-only database connection: {exc}"
+        ) from exc
+    return conn
+
+
+def diagnostics_cmd(args: argparse.Namespace) -> int:
+    """Preview or atomically export a sanitized M6-03 diagnostics bundle.
+
+    Strictly read-only against the SQLite store (never creates a missing DB)
+    and delegates all allowlist, redaction, size-limit, and atomic-export
+    enforcement to :mod:`teamcraft.diagnostics`.
+    """
+
+    _require_m603_core()
+    output_dir = getattr(args, "output", None)
+    if output_dir is not None:
+        if (
+            not isinstance(output_dir, str)
+            or not output_dir.strip()
+            or "\x00" in output_dir
+        ):
+            raise TeamctlError(
+                "invalid diagnostics output directory; nothing was written"
+            )
+    sections = getattr(args, "sections", None)
+    project_id = getattr(args, "project_id", None)
+    store = StateStore(resolve_project_root(args.cwd))
+    conn = _open_readonly_diagnostics_db(store)
+    try:
+        try:
+            if output_dir is None:
+                preview = _diagnostics.build_preview(
+                    conn,
+                    sections=sections,
+                    project_id=project_id,
+                )
+                manifest = preview.manifest
+                result: dict[str, Any] = {
+                    "mode": "preview",
+                    "bundle": manifest["bundle"],
+                    "format": manifest["format"],
+                    "diagnostics_schema": manifest["diagnostics_schema"],
+                    "app_version": manifest["app_version"],
+                    "database_schema_version": manifest["database_schema_version"],
+                    "manifest_digest": preview.manifest_digest,
+                    "selected_sections": list(preview.selected),
+                    "manifest": manifest,
+                    "sections": preview.section_payloads(),
+                }
+            else:
+                preview, exported = _diagnostics.build_and_export(
+                    conn,
+                    output_dir,
+                    sections=sections,
+                    project_id=project_id,
+                )
+                manifest = preview.manifest
+                result = {
+                    "mode": "export",
+                    "bundle": manifest["bundle"],
+                    "format": manifest["format"],
+                    "diagnostics_schema": manifest["diagnostics_schema"],
+                    "app_version": manifest["app_version"],
+                    "database_schema_version": manifest["database_schema_version"],
+                    "manifest_digest": exported.manifest_digest,
+                    "selected_sections": list(preview.selected),
+                    "manifest": manifest,
+                    "export": {
+                        "files": [
+                            {
+                                "name": entry.name,
+                                "bytes": entry.bytes,
+                                "sha256": entry.sha256,
+                            }
+                            for entry in exported.files
+                        ],
+                        "file_count": len(exported.files),
+                        "manifest_digest": exported.manifest_digest,
+                        "total_bytes": exported.total_bytes,
+                    },
+                }
+        except _CoreError as exc:
+            raise _core_refusal(exc) from exc
+        except sqlite3.Error as exc:
+            raise TeamctlError(f"diagnostics read failed: {exc}") from exc
+    finally:
+        conn.close()
+    print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+    return 0
+
+
 def add_cwd(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--cwd", help="project root containing .teamcraft")
 
@@ -7933,6 +8076,31 @@ def build_parser() -> argparse.ArgumentParser:
     pr_reconcile_parser.add_argument("--actor", required=True)
     pr_reconcile_parser.add_argument("--reason", required=True)
     pr_reconcile_parser.set_defaults(handler=pr_reconcile)
+
+    diag_parser = commands.add_parser(
+        "diagnostics",
+        help="preview or atomically export a sanitized M6-03 diagnostics bundle",
+    )
+    add_cwd(diag_parser)
+    diag_parser.add_argument(
+        "--section",
+        action="append",
+        dest="sections",
+        default=None,
+        help="section to include (repeatable; allowlisted in diagnostics.SECTION_ALLOWLIST)",
+    )
+    diag_parser.add_argument(
+        "--output",
+        default=None,
+        metavar="DIR",
+        help="export sanitized diagnostics bundle atomically to an absent or empty directory",
+    )
+    diag_parser.add_argument(
+        "--project-id",
+        default=None,
+        help="optional project id to scope the events section",
+    )
+    diag_parser.set_defaults(handler=diagnostics_cmd)
     return parser
 
 
