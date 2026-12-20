@@ -365,17 +365,28 @@ class InstalledCheckoutSubprocessTests(unittest.TestCase):
         scripts_dst = cls.checkout / ".agents" / "skills" / "teamcraft" / "scripts"
         scripts_dst.mkdir(parents=True)
         shutil.copyfile(scripts_src / "teamctl.py", scripts_dst / "teamctl.py")
-        shutil.copytree(scripts_src / "core" / "teamcraft",
-                        scripts_dst / "core" / "teamcraft",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        vendored_src = scripts_src / "core" / "teamcraft"
+        vendored_dst = scripts_dst / "core" / "teamcraft"
+        if vendored_src.exists():
+            shutil.copytree(vendored_src, vendored_dst,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        else:
+            canonical_src = SCRIPT.parents[4] / "teamcraft"
+            for path in sorted(canonical_src.rglob("*.py")):
+                relative = path.relative_to(canonical_src)
+                if ("__pycache__" in relative.parts or "api" in relative.parts
+                        or path.suffix in {".pyc", ".pyo"}):
+                    continue
+                target = vendored_dst / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
 
         # Canonical tree == vendored tree == manifest: a consistent checkout.
         cls.canonical = cls.checkout / "teamcraft"
-        shutil.copytree(scripts_dst / "core" / "teamcraft", cls.canonical,
+        shutil.copytree(vendored_dst, cls.canonical,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         cls.core_dir = scripts_dst / "core"
-        write_manifest(cls.core_dir,
-                       digest_map(scripts_dst / "core" / "teamcraft"))
+        write_manifest(cls.core_dir, digest_map(vendored_dst))
         # Source-checkout detection markers.
         (cls.checkout / "scripts").mkdir()
         (cls.checkout / "scripts" / "install.sh").write_text(
