@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -1029,14 +1030,132 @@ class NextUsageAssetTests(unittest.TestCase):
             'LANG_KEY = "tc.lang"',
             "function tr(en, zh)",
             "applyClassicStatic",
+            "renderConnState",
             "lang-switch",
             "数据质量与口径说明",
             "节省面板（estimated）",
             "Savings panel (estimated)",
+            'tr("Project", "项目")',
+            'tr("Refresh", "刷新")',
+            'tr("Project overview", "项目总览")',
+            'tr("Tasks", "任务")',
+            'tr("Dependency DAG", "依赖关系图 (DAG)")',
+            'tr("Agents and runtime members", "成员与运行参数")',
+            'tr("Event stream", "事件流")',
+            'tr("Wakes", "通知 (Wakes)")',
+            'tr("Approvals", "审批")',
+            'tr("Verifications", "验收")',
+            'tr("Diff & verification evidence", "差异与验收证据")',
+            'tr("Execution timeline", "执行时间线")',
         ):
             self.assertIn(token, classic_js, f"classic app.js missing {token!r}")
+        # Default classic language remains English and persists via sessionStorage.
+        self.assertIn('return v === "zh" || v === "en" ? v : "en";', classic_js)
+        self.assertIn("sessionStorage.setItem(LANG_KEY, next)", classic_js)
+        # No variable shadowing of tr() in classic console.
+        self.assertIsNone(
+            re.search(r"\b(const|let|var)\s+tr\b|function\s+\w+\([^)]*\btr\b", classic_js),
+            "classic app.js shadows translation helper tr",
+        )
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, classic_js)
+
+    def test_next_i18n_dictionary_parity_english_no_chinese_and_all_views(
+            self) -> None:
+        next_js = self.read("app.js")
+        zh_start = next_js.index("zh: {")
+        en_start = next_js.index("en: {", zh_start)
+        runtime_start = next_js.index("function readStoredLang()", en_start)
+
+        zh_block = next_js[zh_start:en_start]
+        en_block = next_js[en_start:runtime_start]
+        runtime_block = next_js[runtime_start:]
+
+        # Exact key parity for all quoted I18N keys in zh and en.
+        zh_pairs = dict(re.findall(r'"([^"]+)":\s*"([^"]*)"', zh_block))
+        en_pairs = dict(re.findall(r'"([^"]+)":\s*"([^"]*)"', en_block))
+        self.assertEqual(set(zh_pairs), set(en_pairs))
+
+        # Exact key parity for nested pages/nav/labels maps.
+        for section in ("pages", "nav", "labels"):
+            zh_sec = re.search(rf"{section}:\s*\{{([^}}]+)\}}", zh_block)
+            en_sec = re.search(rf"{section}:\s*\{{([^}}]+)\}}", en_block)
+            self.assertIsNotNone(zh_sec, f"missing {section} in zh")
+            self.assertIsNotNone(en_sec, f"missing {section} in en")
+            zh_sub = set(re.findall(r"(\w+)\s*:", zh_sec.group(1)))
+            en_sub = set(re.findall(r"(\w+)\s*:", en_sec.group(1)))
+            self.assertEqual(zh_sub, en_sub, f"mismatch in {section} keys")
+
+        # Every t("...") key used in runtime code exists in both zh and en.
+        used_keys = set(re.findall(r'\bt\("([^"]+)"', runtime_block))
+        all_zh_keys = set(zh_pairs) | {"docTitle", "navAria"}
+        all_en_keys = set(en_pairs) | {"docTitle", "navAria"}
+        self.assertEqual(used_keys - all_zh_keys, set())
+        self.assertEqual(used_keys - all_en_keys, set())
+
+        # Placeholder parity ({var}) between zh and en for every key.
+        for key, zh_val in zh_pairs.items():
+            zh_vars = sorted(re.findall(r"\{(\w+)\}", zh_val))
+            en_vars = sorted(re.findall(r"\{(\w+)\}", en_pairs[key]))
+            self.assertEqual(zh_vars, en_vars, f"placeholder mismatch for {key}")
+
+        # Coverage across all next console views, modals, shell, and usage.
+        for prefix in (
+            "shell.",
+            "signal.",
+            "sync.",
+            "error.",
+            "overview.",
+            "members.",
+            "member.field.",
+            "task.field.",
+            "events.col.",
+            "editor.",
+            "plans.",
+            "activity.",
+            "relations.",
+            "usage.dim.",
+            "usage.group.",
+            "usage.dq.",
+            "usage.rows.",
+            "usage.savings.",
+            "usage.metric.",
+            "usage.card.",
+        ):
+            self.assertTrue(
+                any(k.startswith(prefix) for k in en_pairs),
+                f"missing next i18n keys for {prefix}",
+            )
+
+        # English dictionary (including core Usage) has zero Chinese characters.
+        self.assertEqual(
+            re.findall(r"[\u4e00-\u9fff]+", en_block),
+            [],
+            "next/app.js I18N.en contains Chinese characters",
+        )
+
+        # Runtime code (excluding comments) has zero hardcoded Chinese UI strings.
+        runtime_no_comments = re.sub(r"/\*.*?\*/", "", runtime_block, flags=re.S)
+        runtime_no_comments = re.sub(r"//.*", "", runtime_no_comments)
+        self.assertEqual(
+            re.findall(r"[\u4e00-\u9fff]+", runtime_no_comments),
+            [],
+            "next/app.js runtime code contains hardcoded Chinese UI",
+        )
+
+        # No variable shadowing of t() in next/app.js runtime code.
+        self.assertIsNone(
+            re.search(
+                r"function\s+\w+\([^)]*\bt\b|\b(const|let|var)\s+t\b|\bt\s*=>",
+                runtime_no_comments,
+            ),
+            "next/app.js shadows translation helper t",
+        )
+
+        # Modal close button and persistence are wired.
+        self.assertIn('"close":"shell.close"', next_js)
+        self.assertIn("sessionStorage.setItem(LANG_KEY, next)", next_js)
+        self.assertIn("sessionStorage.getItem(LANG_KEY)", next_js)
 
 
 if __name__ == "__main__":

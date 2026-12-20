@@ -43,7 +43,26 @@ const CLASSIC_NAV = {
   approvals: ["Approvals", "审批"], verifications: ["Verifications", "验收"],
   diff: ["Diff", "差异"], timeline: ["Timeline", "时间线"]
 };
+let connStatus = "unknown";
+function renderConnState() {
+  const chip = q("conn-state");
+  if (!chip) return;
+  if (connStatus === "up") {
+    chip.textContent = tr("server: up", "服务：在线");
+    chip.className = "badge b-ok";
+  } else if (connStatus === "unhealthy") {
+    chip.textContent = tr("server: unhealthy", "服务：异常");
+    chip.className = "badge b-warn";
+  } else if (connStatus === "unreachable") {
+    chip.textContent = tr("server: unreachable", "服务：不可达");
+    chip.className = "badge b-bad";
+  } else {
+    chip.textContent = tr("server: unknown", "服务：未知");
+    chip.className = "badge b-muted";
+  }
+}
 function applyClassicStatic() {
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   const nav = q("nav");
   if (nav) {
     for (const b of nav.querySelectorAll(".tab")) {
@@ -55,13 +74,20 @@ function applyClassicStatic() {
   if (title) title.textContent = tr("TeamCraft console", "TeamCraft 控制台");
   const tokenLabel = document.querySelector('label[for="token-input"]');
   if (tokenLabel) tokenLabel.textContent = tr("Session token", "本地会话令牌");
+  const tokenInput = q("token-input");
+  if (tokenInput) tokenInput.placeholder = tr("paste the local session token", "粘贴本地会话令牌");
   const save = q("token-save"); if (save) save.textContent = tr("Save", "保存");
   const forget = q("token-forget"); if (forget) forget.textContent = tr("Forget", "清除");
   const nextLink = q("next-console-link");
   if (nextLink) nextLink.textContent = tr("Next Console", "项目运行台");
+  const projectLabel = document.querySelector('label[for="project-select"]');
+  if (projectLabel) projectLabel.textContent = tr("Project", "项目");
+  const refreshBtn = q("refresh");
+  if (refreshBtn) refreshBtn.textContent = tr("Refresh", "刷新");
   const logTitle = document.querySelector(".logwrap h2");
   if (logTitle) logTitle.textContent = tr("Write activity", "写入活动");
   document.title = tr("TeamCraft console", "TeamCraft 控制台");
+  renderConnState();
   const sw = q("lang-switch");
   if (sw) for (const b of sw.querySelectorAll("[data-lang]")) {
     b.setAttribute("aria-pressed", b.getAttribute("data-lang") === lang ? "true" : "false");
@@ -277,12 +303,12 @@ function logLine(kind, text) {
 }
 
 function emptyNote(what) {
-  return para("No " + what + " recorded — this is the real store, not a " +
-    "placeholder.", "empty");
+  return para(tr("No " + what + " recorded — this is the real store, not a " +
+    "placeholder.", "尚无" + what + "记录 — 这是真实数据存储，而非占位内容。"), "empty");
 }
 
 function spinner(text) {
-  return el("p", { class: "loading", text: text || "Loading…" });
+  return el("p", { class: "loading", text: text || tr("Loading…", "加载中…") });
 }
 
 /* ------------------------------------------------------------------ *
@@ -433,20 +459,19 @@ function reportFailure(name, err) {
  * ------------------------------------------------------------------ */
 
 async function checkConnection() {
-  const chip = q("conn-state");
   try {
     const res = await fetch(API + "/health/live");
     if (res.ok) {
-      chip.textContent = "server: up";
-      chip.className = "badge b-ok";
+      connStatus = "up";
+      renderConnState();
       return true;
     }
-    chip.textContent = "server: unhealthy";
-    chip.className = "badge b-warn";
+    connStatus = "unhealthy";
+    renderConnState();
     return false;
   } catch (_err) {
-    chip.textContent = "server: unreachable";
-    chip.className = "badge b-bad";
+    connStatus = "unreachable";
+    renderConnState();
     return false;
   }
 }
@@ -555,9 +580,10 @@ function renderView() {
   const m = clear(main());
   if (!state.token) {
     m.appendChild(el("section", { id: "gate" }, [
-      el("h2", { text: "Connect" }),
-      para("Paste the local session token above and press Save. Nothing " +
-        "on this page loads or pretends to hold data before that."),
+      el("h2", { text: tr("Connect", "连接") }),
+      para(tr("Paste the local session token above and press Save. Nothing " +
+        "on this page loads or pretends to hold data before that.",
+        "请在上方粘贴本地会话令牌并点击保存。在保存令牌前，此页面不会加载或伪造任何数据。")),
     ]));
     return;
   }
@@ -581,8 +607,9 @@ function renderView() {
 
 function needProject(m) {
   if (state.projectId) return true;
-  m.appendChild(para("No project exists in the store yet. Create one " +
+  m.appendChild(para(tr("No project exists in the store yet. Create one " +
     "through the CLI/Core first — this console shows only what is real.",
+    "当前存储中尚无项目。请先通过 CLI/Core 创建项目 — 本控制台仅展示真实数据。"),
   "empty"));
   return false;
 }
@@ -632,7 +659,7 @@ async function viewOverview(m) {
     return;
   }
   const counts = snap.counts || {};
-  m.appendChild(heading("Project overview",
+  m.appendChild(heading(tr("Project overview", "项目总览"),
     [badge(snap.project.name, "ok"), badge(snap.project.id, "muted")]));
   const pausedBadge = sched
     ? (sched.paused ? badge("scheduler PAUSED", "bad")
@@ -654,13 +681,13 @@ async function viewOverview(m) {
     ["CEO initialization", ceoBadge],
     ["dispatch gate", pausedBadge],
   ]));
-  m.appendChild(section("Tasks by status", countGrid(
+  m.appendChild(section(tr("Tasks by status", "按状态统计任务"), countGrid(
     counts.tasks_by_status, TASK_STATUSES)));
-  m.appendChild(section("Attempts by status", countGrid(
+  m.appendChild(section(tr("Attempts by status", "按状态统计执行尝试"), countGrid(
     counts.attempts_by_status)));
-  m.appendChild(section("Sessions by state", countGrid(
+  m.appendChild(section(tr("Sessions by state", "按状态统计会话"), countGrid(
     counts.sessions_by_state)));
-  m.appendChild(section("Wakes by state", countGrid(
+  m.appendChild(section(tr("Wakes by state", "按状态统计通知"), countGrid(
     counts.wakes_by_state, WAKE_STATES)));
   m.appendChild(schedulerControls(pid, sched));
   for (const err of errs) failInto(m, err, null);
@@ -693,7 +720,7 @@ function schedulerControls(pid, sched) {
       type: "button",
       disabled: action === "pause" ? (sched && sched.paused === true)
         : !(sched && sched.paused === true),
-      text: action === "pause" ? "Pause scheduler" : "Resume scheduler",
+      text: action === "pause" ? tr("Pause scheduler", "暂停调度器") : tr("Resume scheduler", "恢复调度器"),
       onclick: async function () {
         this.disabled = true;
         try {
@@ -729,7 +756,7 @@ function schedulerControls(pid, sched) {
   rows.push(para("Pause/resume writes a durable control row through the " +
     "Command API — it withholds NEW dispatch decisions only and never " +
     "touches a live Leader lease.", "muted"));
-  return section("Scheduler gate", rows);
+  return section(tr("Scheduler gate", "调度器开关"), rows);
 }
 
 /* ------------------------------------------------------------------ *
@@ -738,7 +765,7 @@ function schedulerControls(pid, sched) {
 
 function selectOf(values, current, onchange) {
   const sel = el("select", { class: "in" });
-  sel.appendChild(el("option", { value: "", text: "(any)" }));
+  sel.appendChild(el("option", { value: "", text: tr("(any)", "（全部）") }));
   for (const v of values) {
     sel.appendChild(el("option", { value: v, text: v,
       selected: v === current }));
@@ -764,7 +791,7 @@ async function viewTasks(m) {
   } catch (e) { err = e; }
   if (seq !== renderSeq) return;  /* superseded by a newer navigation */
   clear(m);
-  m.appendChild(heading("Tasks", [badge(pid, "muted")]));
+  m.appendChild(heading(tr("Tasks", "任务"), [badge(pid, "muted")]));
   if (err) { failInto(m, err, function () { renderView(); }); return; }
   const p = page.page || {};
   const filters = el("div", { class: "formrow" }, [
@@ -780,13 +807,13 @@ async function viewTasks(m) {
       "muted"),
   ]);
   if (state.pageOffset > 0) {
-    filters.appendChild(el("button", { type: "button", text: "Previous",
+    filters.appendChild(el("button", { type: "button", text: tr("Previous", "上一页"),
       onclick: function () {
         state.pageOffset = Math.max(0, state.pageOffset - 50); renderView();
       } }));
   }
   if (p.has_more) {
-    filters.appendChild(el("button", { type: "button", text: "Next",
+    filters.appendChild(el("button", { type: "button", text: tr("Next", "下一页"),
       onclick: function () {
         state.pageOffset += 50; renderView();
       } }));
@@ -802,7 +829,7 @@ async function viewTasks(m) {
       })),
     ]);
     for (const t of page.items) {
-      const tr = el("tr", {}, [
+      const row = el("tr", {}, [
         el("td", {}, el("button", { type: "button", class: "linkish",
           text: t.id, onclick: function () {
             state.taskId = t.id; state.view = "task"; renderView();
@@ -816,12 +843,12 @@ async function viewTasks(m) {
         el("td", { text: fmt(t.risk) }),
         el("td", { text: "v" + fmt(t.version) }),
       ]);
-      table.appendChild(tr);
+      table.appendChild(row);
       for (const b of truncationBadges(t)) {
-        tr.appendChild(el("td", {}, b));
+        row.appendChild(el("td", {}, b));
       }
     }
-    m.appendChild(section("Task list", [table]));
+    m.appendChild(section(tr("Task list", "任务列表"), [table]));
   }
   m.appendChild(createTaskForm(pid));
 }
@@ -852,7 +879,7 @@ function createTaskForm(pid) {
     placeholder: "ownership — one path per line (project-relative)" });
   const deps = el("input", { type: "text", class: "in wide",
     placeholder: "dependencies — task ids, comma separated" });
-  const submit = el("button", { type: "button", text: "Create task",
+  const submit = el("button", { type: "button", text: tr("Create task", "新建任务"),
     onclick: async function () {
       submit.disabled = true;
       const body = {
@@ -879,7 +906,7 @@ function createTaskForm(pid) {
         submit.disabled = false;
       }
     } });
-  return section("Create task (POST /tasks)", [
+  return section(tr("Create task (POST /tasks)", "新建任务 (POST /tasks)"), [
     el("div", { class: "formrow" }, [title]),
     el("div", { class: "formrow" }, [desc]),
     el("div", { class: "formrow" }, [kind, priority, risk, maxAttempts]),
@@ -1064,7 +1091,7 @@ async function viewDag(m) {
   if (err) { failInto(m, err, function () { renderView(); }); return; }
 
   const stats = graph.stats || {};
-  m.appendChild(heading("Dependency DAG", [
+  m.appendChild(heading(tr("Dependency DAG", "依赖关系图 (DAG)"), [
     badge(pid, "muted"),
     badge(fmt(stats.tasks_total) + " tasks · " + fmt(stats.edges_total) +
       " edges", "muted"),
@@ -1225,7 +1252,7 @@ async function viewTaskDetail(m) {
   clear(m);
   if (err) { failInto(m, err, function () { renderView(); }); return; }
 
-  m.appendChild(heading("Task " + task.id, [
+  m.appendChild(heading(tr("Task ", "任务 ") + task.id, [
     badge(task.status, statusKind(task.status)),
     badge("v" + task.version, "muted"),
     task.paused ? badge("paused", "bad") : badge("not paused", "ok"),
@@ -1679,7 +1706,7 @@ async function viewAgents(m) {
   if (seq !== renderSeq) return;  /* superseded by a newer navigation */
   clear(m);
   if (err) { failInto(m, err, function () { renderView(); }); return; }
-  m.appendChild(heading("Agents and runtime members", []));
+  m.appendChild(heading(tr("Agents and runtime members", "成员与运行参数"), []));
   const agentRows = (agents.items || []).map(function (a) {
     return el("tr", {}, [
       el("td", { text: fmt(a.id) }),
@@ -1933,7 +1960,7 @@ async function viewEvents(m) {
      text tracks state.lastSeq instead of freezing at the entry value. */
   const seqBadge = badge("last seq " + state.lastSeq, "muted");
   state.seqBadge = seqBadge;
-  m.appendChild(heading("Event stream", [
+  m.appendChild(heading(tr("Event stream", "事件流"), [
     seqBadge,
     badge("durable SQLite seq is the order authority", "muted"),
   ]));
@@ -2197,7 +2224,7 @@ async function viewWakes(m) {
   if (seq !== renderSeq) return;  /* superseded by a newer navigation */
   clear(m);
   if (err) { failInto(m, err, function () { renderView(); }); return; }
-  m.appendChild(heading("Wakes", [badge(pid, "muted"),
+  m.appendChild(heading(tr("Wakes", "通知 (Wakes)"), [badge(pid, "muted"),
     badge("merged · deduped · durable", "muted")]));
   m.appendChild(el("div", { class: "formrow" }, [
     selectOf(WAKE_STATES, state.wakeFilter, function () {
@@ -2262,20 +2289,20 @@ async function viewWakes(m) {
 const USAGE_ROLES = ["ceo", "worker", "verifier"];
 const USAGE_LOCALITIES = ["local", "cloud"];
 const USAGE_DIMENSION_LABELS = [
-  ["input_tokens", "Input tokens"],
-  ["output_tokens", "Output tokens"],
-  ["total_tokens", "Total tokens"],
-  ["cache_tokens", "Cache tokens"],
-  ["response_count", "Responses"],
-  ["wake_count", "CEO wakes"],
-  ["elapsed_ms", "Elapsed ms"],
-  ["cost_microunits", "Cost (microunits)"],
+  ["input_tokens", "Input tokens", "输入 tokens"],
+  ["output_tokens", "Output tokens", "输出 tokens"],
+  ["total_tokens", "Total tokens", "总 tokens"],
+  ["cache_tokens", "Cache tokens", "缓存 tokens"],
+  ["response_count", "Responses", "响应数"],
+  ["wake_count", "CEO wakes", "CEO 通知数"],
+  ["elapsed_ms", "Elapsed ms", "耗时 (ms)"],
+  ["cost_microunits", "Cost (microunits)", "成本 (microunits)"],
 ];
 
 function completenessBadge(kind) {
-  if (kind === "complete") return badge("complete", "ok");
-  if (kind === "partial") return badge("partial — some records unknown", "warn");
-  return badge("unavailable — not recorded (not zero)", "bad");
+  if (kind === "complete") return badge(tr("complete", "完整"), "ok");
+  if (kind === "partial") return badge(tr("partial — some records unknown", "部分 — 存在未知记录"), "warn");
+  return badge(tr("unavailable — not recorded (not zero)", "unavailable — 未记录（非 0）"), "bad");
 }
 
 /* The API derives the overall verdict from the actual per-dimension
@@ -2294,11 +2321,12 @@ function totalLabelKind(label) {
 function usageAmountText(totals, name) {
   const d = totals && totals.dimensions && totals.dimensions[name];
   if (!d || d.completeness === "unavailable") {
-    return "unavailable — not recorded (not zero)";
+    return tr("unavailable — not recorded (not zero)", "unavailable — 未记录（非 0）");
   }
   if (d.completeness === "partial") {
-    return String(d.known_sum) + "  (partial — " + d.unknown_count +
-      " of " + (d.known_count + d.unknown_count) + " records unknown)";
+    return String(d.known_sum) + tr(
+      "  (partial — " + d.unknown_count + " of " + (d.known_count + d.unknown_count) + " records unknown)",
+      "（部分 — 共 " + (d.known_count + d.unknown_count) + " 条中 " + d.unknown_count + " 条未知）");
   }
   return String(d.known_sum);
 }
@@ -2306,11 +2334,11 @@ function usageAmountText(totals, name) {
 function usageCostText(totals) {
   const byCur = (totals && totals.cost_by_currency) || {};
   const keys = Object.keys(byCur);
-  if (!keys.length) return "unavailable — no cost reported";
+  if (!keys.length) return tr("unavailable — no cost reported", "unavailable — 未上报成本");
   return keys.map(function (k) {
     const c = byCur[k];
     const suffix = c.completeness === "partial"
-      ? " (partial — " + c.unknown_count + " unknown)" : "";
+      ? tr(" (partial — " + c.unknown_count + " unknown)", "（部分 — " + c.unknown_count + " 条未知）") : "";
     return k + " " + String(c.known_sum) + suffix;
   }).join("  ·  ");
 }
@@ -2318,18 +2346,19 @@ function usageCostText(totals) {
 function usageCostGapBadges(totals) {
   const out = [];
   if (totals.mixed_currencies) {
-    out.push(badge("mixed currencies — never merged into one number", "warn"));
+    out.push(badge(tr("mixed currencies — never merged into one number",
+      "多币种混合 — 绝不合并为单个数字"), "warn"));
   }
   if (totals.unattributed_cost_count > 0) {
     out.push(badge(totals.unattributed_cost_count +
-      " cost(s) without currency", "warn"));
+      tr(" cost(s) without currency", " 条成本缺少币种"), "warn"));
   }
   if (totals.missing_price_version_cost_count > 0) {
     out.push(badge(totals.missing_price_version_cost_count +
-      " cost(s) without price version", "warn"));
+      tr(" cost(s) without price version", " 条成本缺少价格版本"), "warn"));
   }
   if ((totals.price_versions || []).length) {
-    out.push(badge("price versions: " + totals.price_versions.join(", "),
+    out.push(badge(tr("price versions: ", "价格版本：") + totals.price_versions.join(", "),
       "muted"));
   }
   return out;
@@ -2382,7 +2411,7 @@ function usageRowsTable(items) {
         "  [" + r.currency_label + "]" +
         (r.price_version ? " @ " + r.price_version : "") }),
       el("td", {}, r.failure_included
-        ? badge(outcome + " — still counted", "bad")
+        ? badge(outcome + tr(" — still counted", " — 已计入"), "bad")
         : badge(outcome, outcome === "completed" ? "ok" : "muted")),
       el("td", { class: "muted",
         text: (r.usage_id || "").slice(0, 24) + " · evt " +
@@ -2406,12 +2435,12 @@ function usageDataQualitySection(dq, estimates) {
   const ec = estimates && estimates.exact_cloud_cost;
 
   const exactTokensText = et.records > 0
-    ? ("input=" + (et.input_tokens != null ? et.input_tokens : "unavailable") +
-      "  output=" + (et.output_tokens != null ? et.output_tokens : "unavailable") +
-      "  cache=" + (et.cache_tokens != null ? et.cache_tokens : "unavailable") +
-      "  total=" + (et.total_tokens != null ? et.total_tokens : "unavailable") +
-      "  (" + et.records + " exact record(s))")
-    : "unavailable — no exact usage records (not zero)";
+    ? (tr("input=", "输入=") + (et.input_tokens != null ? et.input_tokens : "unavailable") +
+      tr("  output=", "  输出=") + (et.output_tokens != null ? et.output_tokens : "unavailable") +
+      tr("  cache=", "  缓存=") + (et.cache_tokens != null ? et.cache_tokens : "unavailable") +
+      tr("  total=", "  总计=") + (et.total_tokens != null ? et.total_tokens : "unavailable") +
+      tr("  (" + et.records + " exact record(s))", "（" + et.records + " 条 exact 记录）"))
+    : tr("unavailable — no exact usage records (not zero)", "unavailable — 无 exact 用量记录（非 0）");
 
   let exactCloudCell;
   if (ec && ec.cost_microunits != null) {
@@ -2419,25 +2448,27 @@ function usageDataQualitySection(dq, estimates) {
       ? " (~$" + (ec.cost_microunits / 1000000).toFixed(4) + " USD)"
       : ec.currency ? " (" + ec.currency + ")" : "";
     const excl = ec.excluded_unavailable_cloud_records
-      ? " — excludes " + ec.excluded_unavailable_cloud_records +
-        " unavailable cloud record(s)"
+      ? tr(" — excludes " + ec.excluded_unavailable_cloud_records + " unavailable cloud record(s)",
+          "，不含 " + ec.excluded_unavailable_cloud_records + " 条 unavailable 云端记录")
       : "";
     exactCloudCell = [
       badge("estimated", "warn"),
-      para(String(ec.cost_microunits) + " microunits" + unit + " over " +
-        ec.exact_cloud_records + " exact cloud record(s)" + excl +
+      para(String(ec.cost_microunits) + " microunits" + unit +
+        tr(" over " + ec.exact_cloud_records + " exact cloud record(s)",
+          "（基于 " + ec.exact_cloud_records + " 条 exact 云端记录）") + excl +
         (ec.price_version ? " @ " + ec.price_version : "")),
     ];
   } else {
     exactCloudCell = para((ec && ec.label) ||
-      "unavailable — no exact cloud cost estimate (not zero)", "muted");
+      tr("unavailable — no exact cloud cost estimate (not zero)",
+        "unavailable — 无 exact 云端费用预估（非 0）"), "muted");
   }
 
   const reasonCell = reasonKeys.length
     ? el("div", { class: "formrow" }, reasonKeys.map(function (k) {
       return badge(k + ": " + byReason[k], "warn");
     }))
-    : para("none", "muted");
+    : para(tr("none", "无"), "muted");
 
   const summaryBadges = el("div", { class: "formrow" }, [
     badge(tr("exact: ", "exact：") + fmt(counts.exact), "ok"),
@@ -2553,7 +2584,7 @@ async function viewUsage(m) {
   const seq = renderSeq;
   if (!needProject(clear(m))) return;
   const pid = state.projectId;
-  m.appendChild(spinner("Loading usage…"));
+  m.appendChild(spinner(tr("Loading usage…", "正在加载用量…")));
   const filters = (state.usageRole ? "&role=" + state.usageRole : "") +
     (state.usageLocality ? "&locality=" + state.usageLocality : "");
   let proj, ceo, err = null;
@@ -2590,7 +2621,7 @@ async function viewUsage(m) {
   ]));
 
   const totalRows = USAGE_DIMENSION_LABELS.map(function (d) {
-    return [d[1], [completenessBadge((totals.dimensions &&
+    return [tr(d[1], d[2]), [completenessBadge((totals.dimensions &&
       totals.dimensions[d[0]] &&
       totals.dimensions[d[0]].completeness) || "unavailable"),
     para(usageAmountText(totals, d[0]))]];
@@ -2635,7 +2666,7 @@ async function viewUsage(m) {
   }
   const byLoc = (proj.breakdown && proj.breakdown.by_locality) || {};
   const locBits = Object.keys(byLoc).map(function (k) {
-    return k + ": " + byLoc[k].record_count + " row(s)";
+    return k + ": " + byLoc[k].record_count + tr(" row(s)", " 条");
   });
   m.appendChild(section(tr("Breakdown by role · locality ", "按角色 · 本地性分组 ") +
     (locBits.length ? "(" + locBits.join("  ·  ") + ")" : ""),
@@ -2698,7 +2729,7 @@ async function viewApprovals(m) {
   if (seq !== renderSeq) return;  /* superseded by a newer navigation */
   clear(m);
   if (err) { failInto(m, err, function () { renderView(); }); return; }
-  m.appendChild(heading("Approvals", [badge(pid, "muted")]));
+  m.appendChild(heading(tr("Approvals", "审批"), [badge(pid, "muted")]));
   m.appendChild(section("Recorded decisions",
     approvalTable(approvals.items || [])));
   const decided = new Set((approvals.items || []).map(function (a) {
@@ -2810,7 +2841,7 @@ async function viewVerifications(m) {
   if (seq !== renderSeq) return;  /* superseded by a newer navigation */
   clear(m);
   if (err) { failInto(m, err, function () { renderView(); }); return; }
-  m.appendChild(heading("Verifications", [badge(pid, "muted")]));
+  m.appendChild(heading(tr("Verifications", "验收"), [badge(pid, "muted")]));
   m.appendChild(section("Runs (report-only / scout until M4 evidence)",
     verifTable(verifs.items || [])));
   const cfgRows = (configs.items || []).map(function (c) {
@@ -3201,7 +3232,7 @@ async function viewDiff(m) {
   clear(m);
   if (err) { failInto(m, err, function () { renderView(); }); return; }
   const items = tasks.items || [];
-  m.appendChild(heading("Diff & verification evidence",
+  m.appendChild(heading(tr("Diff & verification evidence", "差异与验收证据"),
     [badge(pid, "muted"), badge("read-only page", "muted")]));
   m.appendChild(para("Verified server capabilities behind this page: the " +
     "delivery route returns durable Commit/Ship/Approval evidence with " +
@@ -3384,7 +3415,7 @@ async function viewTimeline(m) {
   clear(m);
   if (err) { failInto(m, err, function () { renderView(); }); return; }
   const items = tasks.items || [];
-  m.appendChild(heading("Execution timeline",
+  m.appendChild(heading(tr("Execution timeline", "执行时间线"),
     [badge(pid, "muted"), badge("read-only page", "muted")]));
   if (!items.length) {
     m.appendChild(emptyNote("tasks in this project"));
