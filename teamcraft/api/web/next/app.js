@@ -556,9 +556,9 @@ async function allPages(path, key="items") {
 }
 function latestState(m) {
   if (m.observation_time && Date.now()-Date.parse(m.observation_time)<60000)
-    return labels[m.observation_state] || m.observation_state;
+    return labelOf(m.observation_state) || m.observation_state;
   const saved = m.observation_time ? m.observation_state : m.session_state;
-  return saved ? "历史 · "+(labels[saved] || saved) : "未观测";
+  return saved ? t("state.history", {state: labelOf(saved) || saved}) : t("state.unobserved");
 }
 function memberDetails(m) {
   const tokens = m.usage?.dimensions.total_tokens;
@@ -566,7 +566,7 @@ function memberDetails(m) {
   modal(m.name,fields([
     ["角色",m.role],["职责",m.responsibility],["会话状态",latestState(m)],
     ["观测时间",date(m.observation_time || m.last_observed_at)],["任务",m.task_title || m.task],
-    ["任务状态",labels[m.task_status] || m.task_status],["执行状态",labels[m.attempt_status] || m.attempt_status],
+    ["任务状态",labelOf(m.task_status) || m.task_status],["执行状态",labelOf(m.attempt_status) || m.attempt_status],
     ["最近报告",date(m.last_report_at)],["运行框架",m.kind],["供应商",m.provider],
     ["配置模型",m.configured_model],["用量记录模型",m.reported_model],["推理强度",m.reasoning_effort],
     ["Token 总量",tokens?.available ? tokens.known_sum+(tokens.complete?"":"（部分记录）") : null],
@@ -585,7 +585,7 @@ function membersTable(members) {
 function taskDetails(t) {
   const owners = data.members.filter(m=>m.task_id===t.id).map(m=>m.name);
   const upstream = t.depends_on.map(id=>data.tasks.get(id)?.title || id);
-  modal(t.title, fields([["状态",labels[t.status] || t.status],["负责人",owners.join("、") || "未分配"],
+  modal(t.title, fields([["状态",labelOf(t.status) || t.status],["负责人",owners.join("、") || "未分配"],
     ["前置任务",upstream.join("、") || "无"],["阻塞路径",t.blocking_path.map(x=>x.title).join(" ← ") || "无"],
     ["任务 ID",t.id]]));
 }
@@ -627,7 +627,7 @@ function editor(stage, assignment=false) {
   const form=el("form");
   const title=el("input"); title.required=true; title.value=stage?.title || "";
   const state=el("select");
-  for (const v of ["planned","active","blocked","completed"]) state.append(new Option(labels[v],v));
+  for (const v of ["planned","active","blocked","completed"]) state.append(new Option(labelOf(v),v));
   state.value=stage?.status || "planned";
   const tasks=el("select");
   for (const task of data.nodes) tasks.append(new Option(task.title,task.id));
@@ -686,7 +686,7 @@ function activity() {
   function apply() {
     const matches=(...fields)=>fields.join(" ").toLowerCase().includes(filter.toLowerCase());
     ledger.replaceChildren(eventsTable(data.events.filter(x=>matches(x.kind,x.task_id,x.attempt_id,data.tasks.get(x.task_id)?.title))));
-    inbox.replaceChildren(table(["接收成员","投递状态","来源","更新时间"],data.wakes.filter(w=>matches(w.target_ceo_name,w.state,labels[w.state],w.dedupe_key)).map(w=>[
+    inbox.replaceChildren(table(["接收成员","投递状态","来源","更新时间"],data.wakes.filter(w=>matches(w.target_ceo_name,w.state,labelOf(w.state),w.dedupe_key)).map(w=>[
       w.target_ceo_name,status(w.state),button(w.dedupe_key,()=>modal("通知记录",fields([
         ["通知 ID",w.id],["记录事件数",w.event_count],["事件序号",w.first_seq+" – "+w.last_seq],
         ["提交",date(w.submitted_at)],["确认",date(w.acknowledged_at)],["处理",date(w.processed_at)],["说明",w.detail?.detail]
