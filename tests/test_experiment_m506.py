@@ -156,9 +156,15 @@ class ExperimentM506Tests(unittest.TestCase):
         task = self.tasks[index]
         if attempts is None:
             attempt = self._fresh_attempt(task)
-            # Cloud-only runs everything on the cloud provider; mixed genuinely
-            # uses both, so neither arm contradicts its own label here.
-            locality = "cloud" if arm == "cloud_only" or index == 0 else "local"
+            # Cloud-only runs everything on the cloud provider; local-only runs
+            # everything locally; mixed genuinely uses both, so no arm
+            # contradicts its own label here.
+            if arm == "cloud_only":
+                locality = "cloud"
+            elif arm == "local_only":
+                locality = "local"
+            else:
+                locality = "cloud" if index == 0 else "local"
             attempts = (experiment.AttemptEvidence(
                 attempt.id, "succeeded" if outcome == "verified" else
                 ("failed" if outcome == "failed" else "unknown"),
@@ -177,6 +183,56 @@ class ExperimentM506Tests(unittest.TestCase):
         plan = self._plan()
         experiment.pin_plan(self.conn, self.project.id, plan)
         return plan
+
+    def _local_only_plan(self, **overrides) -> experiment.ExperimentPlan:
+        base = dict(
+            title="cloud-only vs local-only",
+            acceptance=self.rules,
+            tasks=(self._pinned(0), self._pinned(1)),
+            arms=(
+                experiment.ArmSpec(arm="cloud_only", harness="opencode",
+                                  providers=("example-cloud",), models=("cloud-model",)),
+                experiment.ArmSpec(arm="local_only", harness="opencode",
+                                  providers=("omlx",), models=("local-2bit-model",)),
+            ),
+            pinned_at=self.clock.now().isoformat(),
+        )
+        base.update(overrides)
+        return experiment.ExperimentPlan(**base)
+
+    def _pin_local_only(self) -> experiment.ExperimentPlan:
+        plan = self._local_only_plan()
+        experiment.pin_plan(self.conn, self.project.id, plan)
+        return plan
+
+    def _clean_real_local_only_observations(self, plan):
+        """Full coverage, Track A (cloud_only vs local_only), all-real usage."""
+
+        cloud_only_costs = (1200, 900)
+        observations = []
+        for index, task in enumerate(self.tasks):
+            attempt = self._fresh_attempt(task)
+            usage_id = self._record_usage(
+                task, attempt, locality="cloud",
+                tokens_in=1000, tokens_out=250, cost=cloud_only_costs[index])
+            observations.append(self._observation(
+                plan, "cloud_only", index, origin="real", elapsed=9000,
+                attempts=(experiment.AttemptEvidence(
+                    attempt.id, "succeeded", locality="cloud", elapsed_ms=9000),),
+                usage_ids=(usage_id,), note=None))
+        for index, task in enumerate(self.tasks):
+            attempt = self._fresh_attempt(task)
+            usage_id = self._record_usage(
+                task, attempt, locality="local",
+                tokens_in=1100, tokens_out=300,
+                cost=None, currency=None, price_version=None,
+                model="local-2bit-model", provider="omlx")
+            observations.append(self._observation(
+                plan, "local_only", index, origin="real", elapsed=14000,
+                attempts=(experiment.AttemptEvidence(
+                    attempt.id, "succeeded", locality="local", elapsed_ms=14000),),
+                usage_ids=(usage_id,), note=None))
+        return observations
 
     def _clean_real_observations(self, plan):
         """Full coverage, both arms, fully attributed durable usage.
@@ -276,7 +332,7 @@ class ExperimentM506Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "exactly cloud_only and mixed"):
             self._plan(arms=(self._plan().arms[0],))
         with self.assertRaisesRegex(ValidationError, "arm must be"):
-            experiment.ArmSpec(arm="local_only", harness="opencode",
+            experiment.ArmSpec(arm="hybrid", harness="opencode",
                               providers=("omlx",), models=("local-model",))
         with self.assertRaisesRegex(ValidationError, "non-empty task set"):
             self._plan(tasks=())
@@ -397,7 +453,7 @@ class ExperimentM506Tests(unittest.TestCase):
         self.assertEqual(report.data_class, "none")
         self.assertEqual(report.explanatory_power, "empty")
         self.assertFalse(report.claim_allowed)
-        for arm in experiment.ARMS:
+        for arm in plan.arm_names:
             summary = report.summary(arm)
             self.assertEqual(summary.tasks_observed, 0)
             self.assertEqual(set(summary.missing_task_ids), set(plan.task_ids))
@@ -414,7 +470,7 @@ class ExperimentM506Tests(unittest.TestCase):
         observations = [
             self._observation(plan, arm, index, elapsed=None, interventions=None,
                             recoveries=None, outcome="unknown")
-            for arm in experiment.ARMS for index in range(len(self.tasks))]
+            for arm in plan.arm_names for index in range(len(self.tasks))]
         report = experiment.reduce_comparison(self.conn, self.project.id, plan,
                                             observations,
                                             observed_at=self.clock.now().isoformat())
@@ -535,7 +591,7 @@ class ExperimentM506Tests(unittest.TestCase):
         plan = self._pin()
         observations = [self._observation(plan, arm, index, origin="synthetic",
                                          elapsed=5000 + index)
-                        for arm in experiment.ARMS for index in range(len(self.tasks))]
+                        for arm in plan.arm_names for index in range(len(self.tasks))]
         stamp = self.clock.now().isoformat()
         first = experiment.reduce_comparison(self.conn, self.project.id, plan,
                                            observations, observed_at=stamp)
@@ -557,7 +613,7 @@ class ExperimentM506Tests(unittest.TestCase):
         plan = self._pin()
         observations = [self._observation(plan, arm, index, origin="synthetic",
                                         elapsed=9000 if arm == "cloud_only" else 6000)
-                        for arm in experiment.ARMS for index in range(len(self.tasks))]
+                        for arm in plan.arm_names for index in range(len(self.tasks))]
         report = experiment.reduce_comparison(self.conn, self.project.id, plan,
                                              observations,
                                              observed_at=self.clock.now().isoformat())
@@ -748,7 +804,7 @@ class ExperimentM506Tests(unittest.TestCase):
     def test_record_comparison_is_idempotent_audit(self) -> None:
         plan = self._pin()
         observations = [self._observation(plan, arm, index, origin="synthetic")
-                        for arm in experiment.ARMS for index in range(len(self.tasks))]
+                        for arm in plan.arm_names for index in range(len(self.tasks))]
         report = experiment.reduce_comparison(self.conn, self.project.id, plan,
                                             observations,
                                             observed_at=self.clock.now().isoformat())
@@ -912,6 +968,302 @@ class ExperimentM506Tests(unittest.TestCase):
                                                        plan, clock=self.clock)
         self.assertEqual(report.data_class, "real")
         self.assertFalse(requirements.live_ready)
+
+    # -- Track A: cloud_only vs local_only --------------------------------
+
+    def test_local_only_arm_and_pair_validation(self) -> None:
+        local_spec = experiment.ArmSpec(
+            arm="local_only", harness="opencode",
+            providers=("omlx",), models=("local-2bit-model",))
+        self.assertEqual(local_spec.required_localities, ("local",))
+        self.assertFalse(local_spec.wants_cloud)
+        self.assertTrue(local_spec.wants_local)
+
+        with self.assertRaisesRegex(ValidationError, "fixed locality profile"):
+            experiment.ArmSpec(
+                arm="local_only", harness="opencode",
+                providers=("omlx",), models=("local-2bit-model",),
+                required_localities=("cloud",))
+        with self.assertRaisesRegex(ValidationError, "fixed locality profile"):
+            experiment.ArmSpec(
+                arm="local_only", harness="opencode",
+                providers=("omlx",), models=("local-2bit-model",),
+                required_localities=("cloud", "local"))
+
+        # Unsupported arm pairs are rejected.
+        mixed_spec = experiment.ArmSpec(
+            arm="mixed", harness="opencode",
+            providers=("omlx", "example-cloud"),
+            models=("local-model", "cloud-model"))
+        cloud_spec = experiment.ArmSpec(
+            arm="cloud_only", harness="opencode",
+            providers=("example-cloud",), models=("cloud-model",))
+        with self.assertRaisesRegex(ValidationError, "cloud_only and local_only"):
+            self._local_only_plan(arms=(mixed_spec, local_spec))
+        with self.assertRaisesRegex(ValidationError, "cloud_only and local_only"):
+            self._local_only_plan(arms=(cloud_spec, mixed_spec, local_spec))
+
+        # Track A plan pins, reloads idempotently, and orders arms canonically.
+        plan = self._pin_local_only()
+        experiment.pin_plan(self.conn, self.project.id, plan)
+        self.assertEqual(plan.arm_names, ("cloud_only", "local_only"))
+        self.assertEqual(plan.baseline_arm, "cloud_only")
+        self.assertEqual(plan.other_arm, "local_only")
+        loaded = experiment.load_plan(self.conn, self.project.id, plan.plan_id)
+        self.assertEqual(loaded.plan_digest, plan.plan_digest)
+
+        # Observations for an arm not pinned by the plan fail closed.
+        mixed_obs = self._observation(plan, "mixed", 0, origin="synthetic")
+        with self.assertRaisesRegex(ValidationError, "outside the pinned task/arm"):
+            experiment.record_observation(self.conn, self.project.id, plan, mixed_obs)
+        with self.assertRaisesRegex(ValidationError, "not pinned by this experiment"):
+            experiment.reduce_comparison(
+                self.conn, self.project.id, plan, (mixed_obs,),
+                observed_at=self.clock.now().isoformat())
+
+        track_b = self._pin()
+        local_obs = self._observation(track_b, "local_only", 0, origin="synthetic")
+        with self.assertRaisesRegex(ValidationError, "outside the pinned task/arm"):
+            experiment.record_observation(self.conn, self.project.id, track_b, local_obs)
+
+    def test_local_only_real_full_run_and_record_comparison(self) -> None:
+        plan = self._pin_local_only()
+        observations = self._clean_real_local_only_observations(plan)
+        stamp = self.clock.now().isoformat()
+        report = experiment.reduce_comparison(
+            self.conn, self.project.id, plan, observations, observed_at=stamp)
+        reordered = experiment.reduce_comparison(
+            self.conn, self.project.id, plan, list(reversed(observations)),
+            observed_at=stamp)
+        self.assertEqual(report.report_digest, reordered.report_digest)
+        self.assertEqual(report.arm_names, ("cloud_only", "local_only"))
+        self.assertEqual(report.data_class, "real")
+        self.assertEqual(report.explanatory_power, "measured")
+        self.assertEqual([item.payload() for item in report.blockers], [])
+        self.assertTrue(report.claim_allowed)
+
+        local = report.summary("local_only")
+        self.assertEqual(local.locality_evidence, {"cloud": 0, "local": 4, "unknown": 0})
+        self.assertEqual(local.locality_violations, ())
+        self.assertEqual(local.local_token_share.value, 1.0)
+        self.assertTrue(local.local_token_share.complete)
+        self.assertEqual(local.cloud_cost.amount, 0)
+        self.assertTrue(local.cloud_cost.complete)
+
+        # Metric comparisons use local_only as the comparison arm.
+        cloud_tokens = report.metric("cloud_total_tokens")
+        self.assertEqual(cloud_tokens.cloud_only.amount, 2500)
+        self.assertEqual(cloud_tokens.local_only.amount, 0)
+        self.assertIsNone(cloud_tokens.mixed)
+        self.assertEqual(cloud_tokens.value("local_only").amount, 0)
+        with self.assertRaises(ValidationError):
+            cloud_tokens.value("mixed")
+        self.assertTrue(cloud_tokens.comparable)
+        self.assertEqual(cloud_tokens.delta, -2500)
+        self.assertEqual(cloud_tokens.relative, -1.0)
+        self.assertEqual(cloud_tokens.better_arm, "local_only")
+
+        cost = report.metric("cloud_cost_microunits")
+        self.assertEqual(cost.cloud_only.amount, 2100)
+        self.assertEqual(cost.local_only.amount, 0)
+        self.assertEqual(cost.delta, -2100)
+        self.assertEqual(cost.relative, -1.0)
+        self.assertEqual(cost.better_arm, "local_only")
+
+        elapsed = report.metric("total_elapsed_ms")
+        self.assertEqual(elapsed.cloud_only.amount, 18000)
+        self.assertEqual(elapsed.local_only.amount, 28000)
+        self.assertEqual(elapsed.delta, 10000)
+        self.assertEqual(elapsed.better_arm, "cloud_only")
+
+        share = report.metric("local_token_share")
+        self.assertEqual(share.cloud_only.amount, 0.0)
+        self.assertEqual(share.local_only.amount, 1.0)
+        self.assertEqual(share.delta, 1.0)
+        self.assertIsNone(share.relative)
+        self.assertIn(experiment.REASON_BASELINE_ZERO, share.reasons)
+        self.assertEqual(share.better_arm, "local_only")
+
+        per_task = report.metric("cloud_tokens_per_verified_task")
+        self.assertEqual(per_task.cloud_only.amount, 1250.0)
+        self.assertEqual(per_task.local_only.amount, 0.0)
+        self.assertEqual(per_task.better_arm, "local_only")
+
+        payload = report.payload()
+        self.assertEqual(list(payload["arm_summaries"]), ["cloud_only", "local_only"])
+        self.assertIn("local_only", payload["metrics"][0])
+        self.assertNotIn("mixed", payload["metrics"][0])
+
+        # Durable audit persistence is idempotent on digest.
+        experiment.record_comparison(self.conn, self.project.id, report)
+        experiment.record_comparison(self.conn, self.project.id, report)
+        self.assertEqual(self._event_count(experiment.COMPARISON_EVENT), 1)
+
+    def test_local_only_rejects_cloud_usage_and_unattributed_or_missing_evidence(self) -> None:
+        plan = self._pin_local_only()
+        stamp = self.clock.now().isoformat()
+        base = self._clean_real_local_only_observations(plan)
+
+        # 1. Cloud usage leaked into local_only -> locality violation kills claim.
+        observations = list(base)
+        leak_attempt = self._fresh_attempt(self.tasks[0])
+        leak_usage = self._record_usage(
+            self.tasks[0], leak_attempt, locality="cloud",
+            tokens_in=100, tokens_out=25, cost=50)
+        observations[2] = dataclasses.replace(
+            observations[2], usage_ids=(*observations[2].usage_ids, leak_usage))
+        leaked = experiment.reduce_comparison(
+            self.conn, self.project.id, plan, observations, observed_at=stamp)
+        self.assertFalse(leaked.claim_allowed)
+        self.assertIn(experiment.BLOCKER_LOCALITY_MISMATCH,
+                      [b.code for b in leaked.blockers])
+        self.assertFalse(leaked.metric("cloud_total_tokens").comparable)
+        self.assertIsNone(leaked.metric("cloud_total_tokens").delta)
+        self.assertFalse(leaked.metric("cloud_cost_microunits").comparable)
+        self.assertIsNone(leaked.metric("cloud_cost_microunits").delta)
+
+        # 2. Unattributed attempt locality -> cloud totals/cost stay unknown (not 0).
+        unattrib_obs = list(base)
+        bad_attempt = dataclasses.replace(unattrib_obs[2].attempts[0], locality=None)
+        unattrib_obs[2] = dataclasses.replace(unattrib_obs[2], attempts=(bad_attempt,))
+        unattrib = experiment.reduce_comparison(
+            self.conn, self.project.id, plan, unattrib_obs, observed_at=stamp)
+        self.assertFalse(unattrib.claim_allowed)
+        self.assertIn(experiment.BLOCKER_LOCALITY_UNKNOWN,
+                      [b.code for b in unattrib.blockers])
+        self.assertIsNone(unattrib.metric("cloud_total_tokens").local_only.amount)
+        self.assertIsNone(unattrib.metric("cloud_cost_microunits").local_only.amount)
+        self.assertIsNone(unattrib.metric("cloud_cost_microunits").delta)
+
+        # 3. Missing usage records on local_only -> unavailable (not 0).
+        no_usage_obs = list(base)
+        no_usage_obs[2] = dataclasses.replace(no_usage_obs[2], usage_ids=())
+        no_usage_obs[3] = dataclasses.replace(no_usage_obs[3], usage_ids=())
+        no_usage = experiment.reduce_comparison(
+            self.conn, self.project.id, plan, no_usage_obs, observed_at=stamp)
+        self.assertFalse(no_usage.claim_allowed)
+        self.assertIn(experiment.BLOCKER_USAGE_UNAVAILABLE,
+                      [b.code for b in no_usage.blockers])
+        self.assertIsNone(no_usage.metric("cloud_total_tokens").local_only.amount)
+        self.assertIsNone(no_usage.metric("cloud_cost_microunits").local_only.amount)
+        self.assertIsNone(no_usage.metric("cloud_cost_microunits").delta)
+
+        # 4. Local usage with unknown token quantities -> partial usage blocker.
+        partial_obs = list(base)
+        unk_usage = self._record_usage(
+            self.tasks[0], leak_attempt, locality="local",
+            tokens_in=None, tokens_out=None, cost=None, currency=None,
+            price_version=None, precision="unavailable",
+            model="local-2bit-model", provider="omlx")
+        partial_obs[2] = dataclasses.replace(partial_obs[2], usage_ids=(unk_usage,))
+        partial = experiment.reduce_comparison(
+            self.conn, self.project.id, plan, partial_obs, observed_at=stamp)
+        self.assertFalse(partial.claim_allowed)
+        self.assertIn(experiment.BLOCKER_USAGE_PARTIAL,
+                      [b.code for b in partial.blockers])
+        self.assertIsNone(partial.metric("local_token_share").local_only.amount)
+
+    def test_local_only_zero_verified_has_no_per_task_denominator(self) -> None:
+        plan = self._pin_local_only()
+        stamp = self.clock.now().isoformat()
+        observations = self._clean_real_local_only_observations(plan)
+        for offset, task in enumerate(self.tasks):
+            failed = self._fresh_attempt(task, result="failed")
+            observations[2 + offset] = dataclasses.replace(
+                observations[2 + offset], outcome="failed",
+                attempts=(experiment.AttemptEvidence(
+                    failed.id, "failed", locality="local", elapsed_ms=14000),))
+        report = experiment.reduce_comparison(
+            self.conn, self.project.id, plan, observations, observed_at=stamp)
+        per_task = report.metric("cloud_tokens_per_verified_task")
+        self.assertIsNone(per_task.local_only.amount)
+        self.assertIn(experiment.REASON_NO_VERIFIED_TASK, per_task.local_only.reasons)
+        self.assertIsNone(per_task.delta)
+
+    def test_local_only_synthetic_and_mixed_origin_never_claim(self) -> None:
+        plan = self._pin_local_only()
+        stamp = self.clock.now().isoformat()
+        synthetic_obs = [
+            self._observation(plan, arm, index, origin="synthetic",
+                              elapsed=9000 if arm == "cloud_only" else 13000)
+            for arm in plan.arm_names for index in range(len(self.tasks))]
+        rehearsal = experiment.reduce_comparison(
+            self.conn, self.project.id, plan, synthetic_obs, observed_at=stamp)
+        self.assertEqual(rehearsal.data_class, "synthetic")
+        self.assertEqual(rehearsal.explanatory_power, "synthetic_rehearsal")
+        self.assertFalse(rehearsal.claim_allowed)
+        self.assertIn(experiment.BLOCKER_SYNTHETIC, [b.code for b in rehearsal.blockers])
+        self.assertEqual(rehearsal.metric("total_elapsed_ms").better_arm, "cloud_only")
+
+        # Mix real cloud_only (reusing the same attempts) with synthetic local_only.
+        real_cloud = [
+            dataclasses.replace(obs, data_origin="real", synthetic_note=None)
+            for obs in synthetic_obs[:2]]
+        mixed_origin = experiment.reduce_comparison(
+            self.conn, self.project.id, plan, real_cloud + synthetic_obs[2:],
+            observed_at=stamp)
+        self.assertEqual(mixed_origin.data_class, "mixed")
+        self.assertEqual(mixed_origin.explanatory_power, "mixed_origin")
+        self.assertFalse(mixed_origin.claim_allowed)
+        for metric in mixed_origin.metrics:
+            self.assertFalse(metric.comparable)
+            self.assertIsNone(metric.delta)
+            self.assertIsNone(metric.better_arm)
+
+    def test_live_requirements_for_local_only_arm(self) -> None:
+        plan = self._pin_local_only()
+        report = experiment.live_requirements(
+            self.conn, self.project.id, plan, clock=self.clock)
+        self.assertFalse(report.live_ready)
+        by_key = {(item.kind, item.arm, item.subject): item
+                  for item in report.requirements}
+        self.assertEqual(by_key[("harness_adapter", "local_only", "opencode")].status,
+                         "missing")
+        self.assertEqual(by_key[("provider_adapter", "local_only", "omlx")].status,
+                         "missing")
+        self.assertFalse(
+            by_key[("provider_adapter", "local_only", "omlx")].authorization_required)
+        self.assertEqual(
+            by_key[("price_provenance", "local_only", "local-2bit-model")].status,
+            "not_required")
+        self.assertFalse(
+            by_key[("price_provenance", "local_only", "local-2bit-model")].blocking)
+        cloud_auth_local = next(
+            item for item in report.requirements
+            if item.kind == "cloud_authorization" and item.arm == "local_only")
+        self.assertEqual(cloud_auth_local.status, "not_required")
+        self.assertFalse(cloud_auth_local.authorization_required)
+        self.assertFalse(cloud_auth_local.blocking)
+        # Only cloud_only requires human cloud authorization.
+        self.assertEqual({item.arm for item in report.authorizations()}, {"cloud_only"})
+
+        # Recording healthy probes satisfies all local_only requirements.
+        self._healthy_probes(plan)
+        after_probes = experiment.live_requirements(
+            self.conn, self.project.id, plan, clock=self.clock)
+        self.assertFalse(after_probes.live_ready)
+        self.assertEqual([item for item in after_probes.pending()
+                          if item.arm == "local_only"], [])
+        self.assertTrue(any(item.arm == "cloud_only"
+                            for item in after_probes.pending()))
+
+        # Declaring a non-local provider on local_only is unsupported and blocking.
+        bad_plan = self._local_only_plan(
+            arms=(
+                plan.arm_spec("cloud_only"),
+                experiment.ArmSpec(
+                    arm="local_only", harness="opencode",
+                    providers=("example-cloud",), models=("local-2bit-model",)),
+            ))
+        bad_req = experiment.live_requirements(
+            self.conn, self.project.id, bad_plan, clock=self.clock)
+        self.assertFalse(bad_req.live_ready)
+        bad_provider = next(
+            item for item in bad_req.requirements
+            if item.kind == "provider_adapter" and item.arm == "local_only")
+        self.assertEqual(bad_provider.status, "unsupported")
+        self.assertTrue(bad_provider.blocking)
+        self.assertFalse(bad_provider.authorization_required)
 
 
 if __name__ == "__main__":

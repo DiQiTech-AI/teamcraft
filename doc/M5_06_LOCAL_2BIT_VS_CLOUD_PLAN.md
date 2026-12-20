@@ -5,7 +5,7 @@
 | 状态 | **方案草案。没有跑过任何一局，本文不含任何测量结果。** |
 | 目标问题 | DeepSeek V4.1 Flash 在 512GB Mac Studio 上以 2-bit 运行时，相对云端官方权重，质量/速度/工具可靠性/成本的实际差距 |
 | 上游依据 | `doc/TEAMCRAFT_2_0_PLAN.md` §7.3；`doc/TEAMCRAFT_2_0_M0_REVIEW.md` §12.29；`teamcraft/experiment.py` |
-| 现任工具边界 | `teamcraft/experiment.py` 只接受 `cloud_only` 与 `mixed` 两个臂；**`local_only` 不是合法臂**。本方案因此分两条轨道，见 §2 |
+| 现任工具边界 | `teamcraft/experiment.py` 现已支持 `("cloud_only", "local_only")`（轨道 A）与 `("cloud_only", "mixed")`（轨道 B）两组对照臂，强制 `local_only` 仅含 `local` locality 并拒绝云端用量；**真实实验尚未授权也未执行** |
 | 授权状态 | 未授权执行。真实运行涉及云端费用与长时间占用机器，须先获得明确同意 |
 | 模型版本 | 本地 `mlx-community/DeepSeek-V4.1-Flash-1017-oQ2e-mtp`；云端 `deepseek/deepseek-v4.1-flash-1017`（或 OpenCode `opencode/deepseek-v4.1-flash`） |
 
@@ -26,21 +26,26 @@
 
 ## 2. 与现有 M5-06 reducer 的关系（必须先读懂）
 
-`teamcraft/experiment.py` 的臂是硬编码的：
+`teamcraft/experiment.py` 现支持三个臂及两组受控对照臂配对：
 
 ```python
-ARMS = ("cloud_only", "mixed")
-ARM_REQUIRED_LOCALITIES = {"cloud_only": ("cloud",), "mixed": ("cloud", "local")}
+ARMS = ("cloud_only", "mixed", "local_only")
+SUPPORTED_ARM_PAIRS = (("cloud_only", "mixed"), ("cloud_only", "local_only"))
+ARM_REQUIRED_LOCALITIES = {
+    "cloud_only": ("cloud",),
+    "mixed": ("cloud", "local"),
+    "local_only": ("local",),
+}
 ```
 
 因此：
 
 | 轨道 | 臂 | 能否直接用 reducer | 用途 |
 |---|---|---|---|
-| **A（本方案主体）** | `local_only` vs `cloud_only` | ❌ 不支持，且**不得**把纯本地说成 `mixed` | 直接回答"2-bit 差多少" |
+| **A（本方案主体）** | `local_only` vs `cloud_only` | ✅ 代码已支持（仅 reducer/校验；真实运行未授权未执行，且仍**不得**把纯本地说成 `mixed`） | 直接回答"2-bit 差多少" |
 | **B（后续）** | `cloud_only` vs `mixed` | ✅ 现成 | 回答"本地优先+云端升级的混合策略是否划算" |
 
-轨道 A 需要独立的采集格式（§6）与分析脚本；如果想并入 reducer，需要先改代码新增 `local_only` 臂与对应 locality 规则，属于新的实现任务，不在本文范围。
+轨道 A 现可直接用 `teamcraft/experiment.py` 固定计划、记录观测并做确定性归约（`local_only` 出现任何云端用量或未归因 locality 时直接阻断 claim，缺失用量保持 `None` 而非伪造成 `0`，合成数据永远不得宣称结论）；但端到端实跑仍需先获得授权，并完成本地/云端探针与 §6 原始记录采集。
 
 ---
 
@@ -196,7 +201,7 @@ MVP 通过标准：48（或 24）局全部有记录，无缺失，失败局保�
 
 ## 13. 明确未做的事
 
-- 没有运行任何一局；本文所有性能数字都来自上一轮对话的**估算**，不是测量。
-- 没有改动 `teamcraft/experiment.py`；`local_only` 臂仍不支持。
-- 没有下载 313GB 权重，也没有产生云端费用。
+- 没有运行任何一局；本文所有性能数字都来自上一轮对话的**估算**，不是测量，也不含任何实测结果。
+- `teamcraft/experiment.py` 仅在代码层面补充了 `local_only` 臂与 `("cloud_only", "local_only")` 轨道 A 的 reducer、校验与 `live_requirements` 支持；真实对照实验尚未授权、也未执行。
+- 没有下载 313GB 权重，也没有产生云端费用或发起任何网络请求。
 - 没有把本地运行标成 `mixed` 来"凑"现有 reducer。

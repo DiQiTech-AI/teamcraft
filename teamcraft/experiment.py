@@ -1,10 +1,10 @@
-"""M5-06 controlled comparison: cloud-only vs mixed mode evidence reducer.
+"""M5-06 controlled comparison: cloud-only vs mixed or local-only evidence reducer.
 
-PLAN §7.3 asks for one specific measurement — "pure cloud vs mixed mode
-cost/quality/time on the SAME task set" — and the M5 exit principle adds two
-hard conditions: the comparison must be reproducible, and it must not
-overstate a benefit.  This module is therefore an **evidence reducer**, not a
-live runner:
+PLAN §7.3 asks for a reproducible measurement on the SAME task set ("pure cloud
+vs mixed mode cost/quality/time", plus Track A "pure cloud vs local-only"), and
+the M5 exit principle adds two hard conditions: the comparison must be
+reproducible, and it must not overstate a benefit.  This module is therefore an
+**evidence reducer**, not a live runner:
 
 * it never invokes a harness, a provider, a model, or the network; it reads
   facts that were already persisted elsewhere (durable attempts, M5-04 usage
@@ -51,8 +51,10 @@ for arms that lost — a run is never summarized by its winners.
 
 Public contract pinned by ``tests/test_experiment_m506.py``:
 
-* arms are exactly ``cloud_only`` and ``mixed``, with fixed locality profiles
-  (``cloud_only`` may not consume local capacity; ``mixed`` must show both);
+* arms are ``cloud_only``, ``mixed``, and ``local_only``, with fixed locality
+  profiles (``cloud_only`` may not consume local capacity; ``mixed`` must show
+  both; ``local_only`` may not consume cloud capacity), pinned in supported
+  pairs ``(cloud_only, mixed)`` or ``(cloud_only, local_only)``;
 * :class:`AcceptanceRules` is pinned once per plan and shared by both arms;
   changing version, checks, config digest, task set, or arm profile changes
   ``plan_digest``, and identical inputs replay to the same digest;
@@ -92,14 +94,27 @@ OBSERVATION_EVENT = "experiment.observation_recorded"
 #: One reduced comparison report per append (audit copy of a deterministic view).
 COMPARISON_EVENT = "experiment.comparison_reduced"
 
-#: The two arms of the roadmap §7.3 comparison, in canonical report order.
-ARMS: tuple[str, ...] = ("cloud_only", "mixed")
+#: Supported experiment arms, in canonical report order.
+ARMS: tuple[str, ...] = ("cloud_only", "mixed", "local_only")
 ARM_SET = frozenset(ARMS)
+#: Supported controlled-comparison arm pairs: (baseline, comparison).
+#: Track B compares cloud_only vs mixed; Track A compares cloud_only vs local_only.
+SUPPORTED_ARM_PAIRS: tuple[tuple[str, str], ...] = (
+    ("cloud_only", "mixed"),
+    ("cloud_only", "local_only"),
+)
+SUPPORTED_ARM_PAIR_SETS: frozenset[frozenset[str]] = frozenset(
+    frozenset(pair) for pair in SUPPORTED_ARM_PAIRS
+)
+#: Local provider adapters that actually exist in :mod:`teamcraft.providers`.
+LOCAL_PROVIDERS: frozenset[str] = frozenset({"omlx", "omlx-inference"})
 #: The locality profile of an arm is part of its definition, not a knob: a run
-#: that consumed local capacity was not cloud-only, however it is labelled.
+#: that consumed local capacity was not cloud-only, and a run that consumed
+#: cloud capacity was not local-only, however it is labelled.
 ARM_REQUIRED_LOCALITIES: Mapping[str, tuple[str, ...]] = {
     "cloud_only": ("cloud",),
     "mixed": ("cloud", "local"),
+    "local_only": ("local",),
 }
 #: ``real`` = measured from durable evidence in this store.
 #: ``synthetic`` = local fixture, method rehearsal only, never a claim.
@@ -386,7 +401,7 @@ class ArmSpec:
 
     def __post_init__(self) -> None:
         if self.arm not in ARM_SET:
-            raise ValidationError("arm must be cloud_only or mixed")
+            raise ValidationError("arm must be cloud_only, mixed, or local_only")
         _safe_name(self.harness, "harness")
         object.__setattr__(self, "providers", _unique_names(self.providers, "providers"))
         object.__setattr__(self, "models", _unique_names(self.models, "models"))
@@ -408,6 +423,10 @@ class ArmSpec:
     @property
     def wants_cloud(self) -> bool:
         return "cloud" in self.required_localities
+
+    @property
+    def wants_local(self) -> bool:
+        return "local" in self.required_localities
 
     def payload(self) -> dict[str, Any]:
         return {
@@ -465,11 +484,25 @@ class ExperimentPlan:
         if any(not isinstance(arm, ArmSpec) for arm in arms):
             raise ValidationError("arms must be ArmSpec entries")
         names = [arm.arm for arm in arms]
-        if set(names) != ARM_SET or len(names) != len(ARM_SET):
-            raise ValidationError("a controlled comparison pins exactly cloud_only and mixed")
+        if len(names) != 2 or frozenset(names) not in SUPPORTED_ARM_PAIR_SETS:
+            raise ValidationError(
+                "a controlled comparison pins exactly cloud_only and mixed,"
+                " or cloud_only and local_only")
         object.__setattr__(self, "arms", tuple(sorted(arms, key=lambda a: ARMS.index(a.arm))))
         _parse_time(self.pinned_at, "pinned_at")
         _reject_secrets(self.payload())
+
+    @property
+    def arm_names(self) -> tuple[str, ...]:
+        return tuple(spec.arm for spec in self.arms)
+
+    @property
+    def baseline_arm(self) -> str:
+        return self.arms[0].arm
+
+    @property
+    def other_arm(self) -> str:
+        return self.arms[1].arm
 
     @property
     def task_ids(self) -> tuple[str, ...]:
@@ -488,7 +521,7 @@ class ExperimentPlan:
         raise ValidationError(f"arm not pinned by this plan: {arm}")
 
     def covers(self, arm: str, task_id: str) -> bool:
-        return arm in ARM_SET and self.task(task_id) is not None
+        return arm in self.arm_names and self.task(task_id) is not None
 
     def payload(self) -> dict[str, Any]:
         return {
@@ -597,7 +630,7 @@ class TaskObservation:
 
     def __post_init__(self) -> None:
         if self.arm not in ARM_SET:
-            raise ValidationError("observation arm must be cloud_only or mixed")
+            raise ValidationError("observation arm must be cloud_only, mixed, or local_only")
         require_entity_id(self.task_id)
         if self.data_origin not in DATA_ORIGINS:
             raise ValidationError(
@@ -786,10 +819,10 @@ class MetricValue:
 
 @dataclass(frozen=True)
 class MetricComparison:
-    """One metric across the two arms, with the reason it may not be compared.
+    """One metric across the two compared arms, with the reason it may not be compared.
 
-    ``delta`` is always ``mixed - cloud_only`` (the roadmap's question is what
-    mixed mode changes relative to going all-cloud).  It is None unless both
+    ``delta`` is always ``other - baseline`` (comparing ``mixed`` or
+    ``local_only`` against the ``cloud_only`` baseline).  It is None unless both
     arms produced a strict value from the same evidence grade.  ``relative``
     stays None on a known zero baseline (``baseline_zero``): dividing by zero is
     not an infinite improvement, it is an undefined one.
@@ -797,8 +830,10 @@ class MetricComparison:
 
     name: str
     direction: str
-    cloud_only: MetricValue
-    mixed: MetricValue
+    baseline_arm: str
+    other_arm: str
+    baseline: MetricValue
+    other: MetricValue
     delta: float | int | None
     relative: float | None
     comparable: bool
@@ -810,16 +845,41 @@ class MetricComparison:
             raise ValidationError(f"unknown comparison metric: {self.name}")
         if self.direction != METRIC_DIRECTIONS[self.name]:
             raise ValidationError(f"metric {self.name} has a fixed direction")
-        if self.better_arm not in (None, "tie", *ARMS):
-            raise ValidationError("better_arm must be cloud_only, mixed, tie, or null")
+        if (self.baseline_arm, self.other_arm) not in SUPPORTED_ARM_PAIRS:
+            raise ValidationError(
+                "metric comparison arms must be a supported pair"
+                " (cloud_only vs mixed, or cloud_only vs local_only)")
+        if self.better_arm not in (None, "tie", self.baseline_arm, self.other_arm):
+            raise ValidationError(
+                f"better_arm must be {self.baseline_arm}, {self.other_arm},"
+                " tie, or null")
         object.__setattr__(self, "reasons", tuple(sorted(set(self.reasons))))
+
+    def value(self, arm: str) -> MetricValue:
+        if arm == self.baseline_arm:
+            return self.baseline
+        if arm == self.other_arm:
+            return self.other
+        raise ValidationError(f"arm not present in metric comparison: {arm}")
+
+    @property
+    def cloud_only(self) -> MetricValue:
+        return self.value("cloud_only")
+
+    @property
+    def mixed(self) -> MetricValue | None:
+        return self.other if self.other_arm == "mixed" else None
+
+    @property
+    def local_only(self) -> MetricValue | None:
+        return self.other if self.other_arm == "local_only" else None
 
     def payload(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "direction": self.direction,
-            "cloud_only": self.cloud_only.payload(),
-            "mixed": self.mixed.payload(),
+            self.baseline_arm: self.baseline.payload(),
+            self.other_arm: self.other.payload(),
             "delta": self.delta,
             "relative": self.relative,
             "comparable": self.comparable,
@@ -839,7 +899,7 @@ class Blocker:
     def __post_init__(self) -> None:
         _safe_name(self.code, "blocker code")
         if self.arm is not None and self.arm not in ARM_SET:
-            raise ValidationError("blocker arm must be cloud_only or mixed")
+            raise ValidationError("blocker arm must be cloud_only, mixed, or local_only")
         _safe_text(self.detail, "blocker detail")
 
     def payload(self) -> dict[str, Any]:
@@ -886,7 +946,7 @@ class ArmSummary:
 
     def __post_init__(self) -> None:
         if self.arm not in ARM_SET:
-            raise ValidationError("arm summary arm must be cloud_only or mixed")
+            raise ValidationError("arm summary arm must be cloud_only, mixed, or local_only")
         object.__setattr__(self, "outcomes", dict(self.outcomes))
         object.__setattr__(self, "locality_evidence", dict(self.locality_evidence))
         object.__setattr__(self, "verified_by_difficulty",
@@ -942,7 +1002,7 @@ class ArmSummary:
 
 @dataclass(frozen=True)
 class ComparisonReport:
-    """The reduced, digest-stable answer to "cloud-only vs mixed"."""
+    """The reduced, digest-stable answer to a controlled arm comparison."""
 
     plan_id: str
     plan_digest: str
@@ -962,14 +1022,25 @@ class ComparisonReport:
                                           "empty"}:
             raise ValidationError("unknown explanatory_power state")
         object.__setattr__(self, "arm_summaries", dict(self.arm_summaries))
-        if set(self.arm_summaries) != ARM_SET:
-            raise ValidationError("a comparison must summarize both arms")
+        if frozenset(self.arm_summaries) not in SUPPORTED_ARM_PAIR_SETS:
+            raise ValidationError("a comparison must summarize a supported arm pair")
         object.__setattr__(self, "metrics", tuple(self.metrics))
+        summary_arms = frozenset(self.arm_summaries)
+        for item in self.metrics:
+            if frozenset((item.baseline_arm, item.other_arm)) != summary_arms:
+                raise ValidationError("metric arms must match report arm_summaries")
         object.__setattr__(self, "blockers", tuple(self.blockers))
+        for blocker in self.blockers:
+            if blocker.arm is not None and blocker.arm not in summary_arms:
+                raise ValidationError("blocker arm must belong to the compared arms")
         if self.claim_allowed and self.blockers:
             raise ValidationError("a claim cannot be allowed while blockers remain")
         if self.claim_allowed and self.data_class != "real":
             raise ValidationError("only all-real evidence may support a claim")
+
+    @property
+    def arm_names(self) -> tuple[str, ...]:
+        return tuple(sorted(self.arm_summaries, key=ARMS.index))
 
     def summary(self, arm: str) -> ArmSummary:
         if arm not in self.arm_summaries:
@@ -994,8 +1065,8 @@ class ComparisonReport:
             "observed_at": self.observed_at,
             "data_class": self.data_class,
             "explanatory_power": self.explanatory_power,
-            "arm_summaries": {arm: summary.payload()
-                              for arm, summary in self.arm_summaries.items()},
+            "arm_summaries": {arm: self.arm_summaries[arm].payload()
+                              for arm in self.arm_names},
             "metrics": [item.payload() for item in self.metrics],
             "claim_allowed": self.claim_allowed,
             "blockers": [item.payload() for item in self.blockers],
@@ -1452,6 +1523,19 @@ def _summarize_arm(conn: storage.TeamCraftConnection, project_id: str,
 
     total_elapsed = elapsed.strict_total if not missing else None
 
+    proven_zero_cloud = (
+        not spec.wants_cloud
+        and bool(records)
+        and unattributed_locality == 0
+        and not cloud_records
+        and counts["cloud"] == 0
+        and counts["local"] > 0
+    )
+    cloud_cost = (
+        MetricValue(amount=0, complete=True, unknown_count=0, reasons=())
+        if proven_zero_cloud else _cost_value(cloud_records)
+    )
+
     return ArmSummary(
         arm=arm,
         required_localities=spec.required_localities,
@@ -1480,7 +1564,7 @@ def _summarize_arm(conn: storage.TeamCraftConnection, project_id: str,
         cloud_total_tokens=cloud_total,
         local_total_tokens=local_total,
         local_token_share=share,
-        cloud_cost=_cost_value(cloud_records),
+        cloud_cost=cloud_cost,
         verified_by_difficulty=by_difficulty,
         data_origins=origins,
         real_count=sum(1 for o in observations if o.is_real),
@@ -1505,6 +1589,18 @@ _USAGE_METRICS = frozenset({
     "cloud_tokens_per_verified_task", "local_token_share",
     "cloud_cost_microunits",
 })
+
+
+def _proven_zero_cloud(summary: ArmSummary) -> bool:
+    """True only when a non-cloud arm has full locality proof of zero cloud use."""
+
+    return (
+        "cloud" not in summary.required_localities
+        and summary.usage_record_count > 0
+        and summary.unattributed_locality_count == 0
+        and summary.locality_evidence.get("cloud", 0) == 0
+        and summary.locality_evidence.get("local", 0) > 0
+    )
 
 
 def _arm_value(summary: ArmSummary, name: str, *, coverage_complete: bool) -> MetricValue:
@@ -1553,19 +1649,28 @@ def _arm_value(summary: ArmSummary, name: str, *, coverage_complete: bool) -> Me
         if amount is None:
             reasons.append(BLOCKER_USAGE_PARTIAL)
     elif name == "cloud_input_tokens":
-        amount = summary.cloud_input_tokens.strict_total
-        unknown = summary.cloud_input_tokens.unknown_count
+        if _proven_zero_cloud(summary):
+            amount, unknown = 0, 0
+        else:
+            amount = summary.cloud_input_tokens.strict_total
+            unknown = summary.cloud_input_tokens.unknown_count
     elif name == "cloud_output_tokens":
-        amount = summary.cloud_output_tokens.strict_total
-        unknown = summary.cloud_output_tokens.unknown_count
+        if _proven_zero_cloud(summary):
+            amount, unknown = 0, 0
+        else:
+            amount = summary.cloud_output_tokens.strict_total
+            unknown = summary.cloud_output_tokens.unknown_count
     elif name == "cloud_total_tokens":
-        amount = summary.cloud_total_tokens.strict_total
-        unknown = summary.cloud_total_tokens.unknown_count
+        if _proven_zero_cloud(summary):
+            amount, unknown = 0, 0
+        else:
+            amount = summary.cloud_total_tokens.strict_total
+            unknown = summary.cloud_total_tokens.unknown_count
     elif name == "cloud_tokens_per_verified_task":
-        tokens = summary.cloud_total_tokens.strict_total
+        tokens = 0 if _proven_zero_cloud(summary) else summary.cloud_total_tokens.strict_total
         verified = summary.outcomes["verified"] if coverage_complete else None
         amount = (tokens / verified) if tokens is not None and verified else None
-        unknown = summary.cloud_total_tokens.unknown_count
+        unknown = 0 if _proven_zero_cloud(summary) else summary.cloud_total_tokens.unknown_count
         if amount is None:
             if tokens is not None and coverage_complete and verified == 0:
                 reasons.append(REASON_NO_VERIFIED_TASK)
@@ -1601,10 +1706,11 @@ def _arm_value(summary: ArmSummary, name: str, *, coverage_complete: bool) -> Me
                        reasons=tuple(sorted(set(reasons))))
 
 
-def _compare(name: str, baseline: MetricValue, other: MetricValue,
+def _compare(name: str, baseline_arm: str, other_arm: str,
+             baseline: MetricValue, other: MetricValue,
              grade_ok: bool, grade_reasons: tuple[str, ...]) -> MetricComparison:
-    reasons = tuple(f"cloud_only:{item}" for item in baseline.reasons) \
-        + tuple(f"mixed:{item}" for item in other.reasons) + grade_reasons
+    reasons = tuple(f"{baseline_arm}:{item}" for item in baseline.reasons) \
+        + tuple(f"{other_arm}:{item}" for item in other.reasons) + grade_reasons
     # Both arms must have produced a complete, gap-free figure for the same
     # metric.  A number that exists but carries a known gap is shown (amount is
     # not hidden) yet is never turned into a delta anyone could quote.
@@ -1625,13 +1731,15 @@ def _compare(name: str, baseline: MetricValue, other: MetricValue,
         if delta == 0:
             better = "tie"
         elif METRIC_DIRECTIONS[name] == "lower_is_better":
-            better = "mixed" if delta < 0 else "cloud_only"
+            better = other_arm if delta < 0 else baseline_arm
         elif METRIC_DIRECTIONS[name] == "higher_is_better":
-            better = "mixed" if delta > 0 else "cloud_only"
+            better = other_arm if delta > 0 else baseline_arm
         # ``informational`` metrics deliberately never name a winner.
     return MetricComparison(
-        name=name, direction=METRIC_DIRECTIONS[name], cloud_only=baseline,
-        mixed=other, delta=delta, relative=relative, comparable=comparable,
+        name=name, direction=METRIC_DIRECTIONS[name],
+        baseline_arm=baseline_arm, other_arm=other_arm,
+        baseline=baseline, other=other,
+        delta=delta, relative=relative, comparable=comparable,
         better_arm=better, reasons=tuple(reasons))
 
 
@@ -1653,12 +1761,12 @@ def reduce_comparison(conn: storage.TeamCraftConnection, project_id: str,
     stamp = observed_at if observed_at is not None else _iso(_now(clock))
     _parse_time(stamp, "observed_at")
 
-    bound: dict[str, list[TaskObservation]] = {arm: [] for arm in ARMS}
+    bound: dict[str, list[TaskObservation]] = {arm: [] for arm in plan.arm_names}
     seen: set[tuple[str, str]] = set()
     for observation in observations:
         if not isinstance(observation, TaskObservation):
             raise ValidationError("observations must be TaskObservation entries")
-        if observation.arm not in ARM_SET:
+        if observation.arm not in plan.arm_names:
             raise ValidationError(
                 f"observation arm is not pinned by this experiment: {observation.arm}")
         if plan.task(observation.task_id) is None:
@@ -1680,7 +1788,7 @@ def reduce_comparison(conn: storage.TeamCraftConnection, project_id: str,
         bound[observation.arm].append(observation)
 
     summaries = {arm: _summarize_arm(conn, project_id, plan, arm, bound[arm])
-                 for arm in ARMS}
+                 for arm in plan.arm_names}
 
     origins = {origin for summary in summaries.values() for origin in summary.data_origins}
     if not origins:
@@ -1702,9 +1810,11 @@ def reduce_comparison(conn: storage.TeamCraftConnection, project_id: str,
     metrics = tuple(
         _compare(
             name,
-            _arm_value(summaries["cloud_only"], name,
+            plan.baseline_arm,
+            plan.other_arm,
+            _arm_value(summaries[plan.baseline_arm], name,
                        coverage_complete=coverage_complete),
-            _arm_value(summaries["mixed"], name,
+            _arm_value(summaries[plan.other_arm], name,
                        coverage_complete=coverage_complete),
             grade_ok=data_class in {"real", "synthetic"},
             grade_reasons=grade_reasons)
@@ -1717,7 +1827,7 @@ def reduce_comparison(conn: storage.TeamCraftConnection, project_id: str,
         if not any(existing.payload() == item.payload() for existing in blockers):
             blockers.append(item)
 
-    for arm in ARMS:
+    for arm in plan.arm_names:
         summary = summaries[arm]
         if summary.missing_task_ids:
             _add(BLOCKER_TASK_COVERAGE, arm,
@@ -1731,10 +1841,14 @@ def reduce_comparison(conn: storage.TeamCraftConnection, project_id: str,
             _add(BLOCKER_USAGE_UNAVAILABLE, arm,
                  "no durable usage record backs this arm; cost and token totals"
                  " are unavailable, not zero")
-        elif any(getattr(summary, dim).unknown_count
-                 for dim in ("cloud_input_tokens", "cloud_output_tokens")):
-            _add(BLOCKER_USAGE_PARTIAL, arm,
-                 "some cloud usage records reported no token quantity")
+        else:
+            if any(getattr(summary, dim).unknown_count
+                   for dim in ("cloud_input_tokens", "cloud_output_tokens")):
+                _add(BLOCKER_USAGE_PARTIAL, arm,
+                     "some cloud usage records reported no token quantity")
+            if summary.local_total_tokens.unknown_count:
+                _add(BLOCKER_USAGE_PARTIAL, arm,
+                     "some local usage records reported no token quantity")
         if summary.unattributed_locality_count:
             _add(BLOCKER_LOCALITY_UNKNOWN, arm,
                  f"{summary.unattributed_locality_count} evidence item(s) recorded"
@@ -1822,7 +1936,7 @@ class Requirement:
         if self.kind not in REQUIREMENT_KINDS:
             raise ValidationError(f"unknown requirement kind: {self.kind}")
         if self.arm is not None and self.arm not in ARM_SET:
-            raise ValidationError("requirement arm must be cloud_only or mixed")
+            raise ValidationError("requirement arm must be cloud_only, mixed, or local_only")
         if self.status not in REQUIREMENT_STATUSES:
             raise ValidationError(f"unknown requirement status: {self.status}")
         _safe_text(self.subject, "requirement subject")
@@ -1923,8 +2037,8 @@ def live_requirements(conn: storage.TeamCraftConnection, project_id: str,
                     else f"run a live '{spec.harness}' capability probe against the real"
                         f" harness (providers.probe_harness) for arm {arm}")))
 
-        local_providers = {"omlx", "omlx-inference"} if arm == "mixed" else set()
-        if not set(spec.providers).difference(local_providers):
+        local_providers = LOCAL_PROVIDERS if spec.wants_local else set()
+        if spec.wants_cloud and not set(spec.providers).difference(local_providers):
             requirements.append(Requirement(
                 kind="provider_adapter", arm=arm, subject="cloud",
                 status="missing", authorization_required=True, blocking=True,
@@ -1933,7 +2047,23 @@ def live_requirements(conn: storage.TeamCraftConnection, project_id: str,
             snapshot = probes.get(("provider", provider_name))
             status = _probe_status(snapshot, now)
             # ArmSpec declares sets of providers and models, without a pairing.
-            # Only oMLX in a mixed arm has an established local adapter.
+            # Only oMLX in a local-capable arm has an established local adapter.
+            if not spec.wants_cloud:
+                if provider_name in local_providers:
+                    action = "run the local oMLX provider probe"
+                else:
+                    status = "unsupported"
+                    action = (
+                        f"arm {arm} only allows local providers ({sorted(LOCAL_PROVIDERS)});"
+                        f" remove non-local provider '{provider_name}'"
+                    )
+                requirements.append(Requirement(
+                    kind="provider_adapter", arm=arm, subject=provider_name,
+                    status=status, authorization_required=False,
+                    blocking=status != "satisfied",
+                    action=(f"provider {provider_name} reported healthy"
+                            if status == "satisfied" else action)))
+                continue
             cloud = provider_name not in local_providers
             if cloud:
                 if not providers.has_attestation_reader(spec.harness, provider_name):
@@ -1956,6 +2086,13 @@ def live_requirements(conn: storage.TeamCraftConnection, project_id: str,
                         if status == "satisfied" else action)))
 
         for model in spec.models:
+            if not spec.wants_cloud:
+                requirements.append(Requirement(
+                    kind="price_provenance", arm=arm, subject=model,
+                    status="not_required", authorization_required=False, blocking=False,
+                    action=(f"arm {arm} uses no cloud capacity; cloud price snapshot"
+                            f" not required for local model {model}")))
+                continue
             priced = usage.latest_price_snapshot(conn, project_id, model) is not None
             requirements.append(Requirement(
                 kind="price_provenance", arm=arm, subject=model,
@@ -1986,6 +2123,12 @@ def live_requirements(conn: storage.TeamCraftConnection, project_id: str,
                 status="not_required", authorization_required=True, blocking=False,
                 action="plan declares cloud_escalation_requires_approval=False;"
                       " operator-supplied cloud credentials are still required"))
+        else:
+            requirements.append(Requirement(
+                kind="cloud_authorization", arm=arm,
+                subject=f"{len(plan.tasks)} pinned task(s)",
+                status="not_required", authorization_required=False, blocking=False,
+                action=f"arm {arm} uses no cloud capacity; cloud authorization is not required"))
 
     pending = [item for item in requirements if item.blocking and item.status != "satisfied"]
     return RequirementsReport(
@@ -2041,6 +2184,7 @@ __all__ = [
     "DIFFICULTIES",
     "DATA_ORIGINS",
     "ExperimentPlan",
+    "LOCAL_PROVIDERS",
     "MetricComparison",
     "MetricValue",
     "OBSERVATION_EVENT",
@@ -2056,6 +2200,8 @@ __all__ = [
     "REASON_PARTIAL_EVIDENCE",
     "Requirement",
     "RequirementsReport",
+    "SUPPORTED_ARM_PAIRS",
+    "SUPPORTED_ARM_PAIR_SETS",
     "TaskObservation",
     "load_observations",
     "load_plan",
