@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -735,17 +736,59 @@ def _regular(info):
     return info.st_size, info.st_mtime_ns, info.st_ino
 
 
-# C1 is a strict input hypothesis for provider probes only. It grants no
-# worker accounting authority or native CLI compatibility.
+# A4 Phase-1 real-format reader for Claude provider-attestation probes only.
+# Grants no worker accounting authority, token billing, or native CLI gate.
 _CLAUDE_MAX_BYTES = DEFAULT_MAX_ROLLOUT_BYTES
 _CLAUDE_MAX_LINES = DEFAULT_MAX_ROLLOUT_LINES
 _CLAUDE_MAX_LINE_BYTES = DEFAULT_MAX_LINE_BYTES
-_CLAUDE_FIELDS = {"type", "uuid", "parentUuid", "sessionId", "isSidechain",
-                  "forkedFromSessionId", "timestamp", "message"}
-_CLAUDE_RESPONSE = {"id", "role", "provider", "model", "stop_reason", "usage"}
+_CLAUDE_MAX_INT = 2**63 - 1
+_CLAUDE_GRAPH_TYPES = frozenset({"user", "attachment", "assistant", "system"})
+_CLAUDE_ROUTE_TYPE = "api-request-route"
+_CLAUDE_METADATA_TYPES = frozenset({
+    "mode", "permission-mode", "file-history-snapshot", "atis-latch",
+    "last-prompt", "api-request-shape", "api-request-blob", "api-request",
+    "session-owner", "ai-title", "tools-used", "queue-operation",
+    "call-started", "cost-state",
+})
+_CLAUDE_ROUTE_REQUIRED = frozenset({"type", "sessionId", "provider"})
+_CLAUDE_ROUTE_FIELDS = _CLAUDE_ROUTE_REQUIRED | frozenset({"credential"})
+_CLAUDE_GRAPH_REQUIRED = frozenset({
+    "type", "uuid", "parentUuid", "sessionId", "isSidechain", "timestamp",
+})
+_CLAUDE_ASSISTANT_REQUIRED = _CLAUDE_GRAPH_REQUIRED | frozenset({
+    "message", "apiBlockIndex",
+})
+_CLAUDE_ASSISTANT_FIELDS = _CLAUDE_ASSISTANT_REQUIRED | frozenset({
+    "cwd", "effort", "entrypoint", "gitBranch",
+    "perTurnEffort", "requestId", "requestRef", "requestedModel", "userType",
+    "version", "attributionSkill", "madeBy", "promptCacheRequested",
+    "thinkingDisplay", "thinkingDurationMs", "toolInputStreamMs",
+    "wireToolInputs", "forkedFromSessionId", "isApiErrorMessage",
+    # 2.1.348 legacy top-level metadata keys (allowed structurally, not used for attestation).
+    "serverClassifierRequest", "session_id",
+})
+_CLAUDE_MESSAGE_REQUIRED = frozenset({
+    "id", "role", "model", "stop_reason", "usage",
+})
+_CLAUDE_MESSAGE_FIELDS = _CLAUDE_MESSAGE_REQUIRED | frozenset({
+    "type", "content", "container", "context_management", "diagnostics",
+    "input_transformations", "stop_details", "stop_sequence", "provider",
+})
+_CLAUDE_STOP_REASONS = frozenset({"tool_use", "end_turn"})
+_CLAUDE_USAGE_REQUIRED = frozenset({"input_tokens", "output_tokens"})
+_CLAUDE_USAGE_FIELDS = _CLAUDE_USAGE_REQUIRED | frozenset({
+    "cache_creation_input_tokens", "cache_read_input_tokens",
+    "cache_creation", "output_tokens_details", "server_tool_use",
+    "service_tier", "inference_geo", "iterations", "speed", "fallback_credit",
+})
+_CLAUDE_MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _CLAUDE_TIME = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
     r"(?:\.([0-9]{1,6}))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
+
+
+def _valid_claude_quantity(value: Any) -> bool:
+    return _valid_quantity(value) and value <= _CLAUDE_MAX_INT
 
 
 def default_claude_sessions_root() -> Path:
@@ -790,11 +833,23 @@ def _invalid_constant(value):
     raise ValueError("invalid JSON constant")
 
 
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON float")
+    return value
+
+
 def _parse_claude_handle(stream, path_text: str, native: str) -> RolloutUsage:
     digest = hashlib.sha256()
-    size = inputs = outputs = 0
-    parent = model = timestamp = None
-    entries, responses = set(), set()
+    size = route_count = 0
+    total_inputs = total_outputs = total_cache_create = total_cache_read = 0
+    parent = model = timestamp = active_mid = None
+    last_assistant_dt: datetime | None = None
+    end_turn_seen = False
+    entries: set[str] = set()
+    closed_mids: set[str] = set()
+    groups: dict[str, list[Any]] = {}
     invalid = _unavailable(path_text, "ledger_invalid")
     unattributed = _unavailable(path_text, "ledger_unattributed")
     for index in range(_CLAUDE_MAX_LINES + 1):
@@ -808,52 +863,129 @@ def _parse_claude_handle(stream, path_text: str, native: str) -> RolloutUsage:
         digest.update(raw)
         try:
             row = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
-                             parse_constant=_invalid_constant)
+                             parse_constant=_invalid_constant,
+                             parse_float=_finite_float)
         except (ValueError, RecursionError, OverflowError):
             return invalid
         if not isinstance(row, dict):
             return invalid
-        if row.keys() != _CLAUDE_FIELDS:
+        kind = row.get("type")
+        if not isinstance(kind, str):
             return unattributed
-        uid, message = row["uuid"], row["message"]
+        if kind in _CLAUDE_METADATA_TYPES:
+            if "sessionId" in row:
+                if row["sessionId"] != native:
+                    return unattributed
+            elif kind != "file-history-snapshot":
+                return unattributed
+            continue
+        if kind == _CLAUDE_ROUTE_TYPE:
+            if (not (_CLAUDE_ROUTE_REQUIRED <= row.keys() <= _CLAUDE_ROUTE_FIELDS)
+                    or row["sessionId"] != native or row["provider"] != "anthropic"):
+                return unattributed
+            route_count += 1
+            continue
+        if kind not in _CLAUDE_GRAPH_TYPES:
+            return unattributed
+        if not (_CLAUDE_GRAPH_REQUIRED <= row.keys()):
+            return unattributed
+        uid = row["uuid"]
         if (not isinstance(uid, str) or not re.fullmatch(_UUID, uid) or uid in entries
                 or row["parentUuid"] != parent or row["sessionId"] != native
-                or row["isSidechain"] is not False or row["forkedFromSessionId"] is not None
-                or not isinstance(message, dict)):
+                or row["isSidechain"] is not False
+                or row.get("forkedFromSessionId") is not None):
+            return unattributed
+        current = _claude_timestamp(row["timestamp"])
+        if current is None:
             return unattributed
         entries.add(uid)
         parent = uid
-        if row["type"] in ("user", "system"):
-            if message.keys() - {"content"}:
-                return unattributed
+        if kind != "assistant":
             continue
-        if row["type"] != "assistant" or message.keys() - {"content"} != _CLAUDE_RESPONSE:
+        if (not (_CLAUDE_ASSISTANT_REQUIRED <= row.keys() <= _CLAUDE_ASSISTANT_FIELDS)
+                or ("isApiErrorMessage" in row and row["isApiErrorMessage"] is not False)
+                or ("session_id" in row and (not isinstance(row["session_id"], str)
+                                             or row["session_id"] != native))):
             return unattributed
-        mid, label, counts = message["id"], message["model"], message["usage"]
-        if (not isinstance(mid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", mid)
-                or mid in responses or message["role"] != "assistant"
-                or message["provider"] != "anthropic" or message["stop_reason"] != "end_turn"
+        message = row.get("message")
+        if (not isinstance(message, dict)
+                or not (_CLAUDE_MESSAGE_REQUIRED <= message.keys() <= _CLAUDE_MESSAGE_FIELDS)
+                or ("provider" in message and message["provider"] != "anthropic")
+                or ("type" in message and message["type"] != "message")):
+            return unattributed
+        mid = message["id"]
+        label = message["model"]
+        stop_reason = message["stop_reason"]
+        counts = message["usage"]
+        if (not isinstance(mid, str) or not _CLAUDE_MESSAGE_ID.fullmatch(mid)
+                or message["role"] != "assistant"
+                or not isinstance(stop_reason, str) or stop_reason not in _CLAUDE_STOP_REASONS
                 or not _claude_model(label) or (model is not None and label != model)
-                or not isinstance(counts, dict) or counts.keys() != {"input_tokens", "output_tokens"}
-                or not all(_valid_quantity(n) for n in counts.values())):
+                or not isinstance(counts, dict)
+                or not (_CLAUDE_USAGE_REQUIRED <= counts.keys() <= _CLAUDE_USAGE_FIELDS)):
             return unattributed
-        current = _claude_timestamp(row["timestamp"])
-        if current is None or (timestamp and datetime.fromisoformat(current)
-                               < datetime.fromisoformat(timestamp)):
+        in_tok, out_tok = counts["input_tokens"], counts["output_tokens"]
+        if (not (_valid_claude_quantity(in_tok) and _valid_claude_quantity(out_tok))
+                or in_tok + out_tok > _CLAUDE_MAX_INT):
             return unattributed
+        cache_create = counts.get("cache_creation_input_tokens")
+        cache_read = counts.get("cache_read_input_tokens")
+        if "cache_creation_input_tokens" in counts and not _valid_claude_quantity(cache_create):
+            return unattributed
+        if "cache_read_input_tokens" in counts and not _valid_claude_quantity(cache_read):
+            return unattributed
+        block_idx = row["apiBlockIndex"]
+        if not _valid_claude_quantity(block_idx):
+            return unattributed
+        current_dt = datetime.fromisoformat(current)
+        if last_assistant_dt is not None and current_dt < last_assistant_dt:
+            return unattributed
+        if active_mid is not None and mid != active_mid:
+            closed_mids.add(active_mid)
+        if mid in closed_mids:
+            return unattributed
+        usage_sig = (
+            in_tok,
+            out_tok,
+            cache_create if "cache_creation_input_tokens" in counts else None,
+            cache_read if "cache_read_input_tokens" in counts else None,
+            json.dumps(counts, ensure_ascii=False, sort_keys=True,
+                       separators=(",", ":"), allow_nan=False),
+        )
+        if mid not in groups:
+            if block_idx != 0:
+                return unattributed
+            total_inputs += in_tok
+            total_outputs += out_tok
+            if total_inputs + total_outputs > _CLAUDE_MAX_INT:
+                return unattributed
+            if cache_create is not None:
+                total_cache_create += cache_create
+                if total_cache_create > _CLAUDE_MAX_INT:
+                    return unattributed
+            if cache_read is not None:
+                total_cache_read += cache_read
+                if total_cache_read > _CLAUDE_MAX_INT:
+                    return unattributed
+            groups[mid] = [label, stop_reason, usage_sig, 1]
+        else:
+            group = groups[mid]
+            if (group[0] != label or group[1] != stop_reason
+                    or group[2] != usage_sig or block_idx != group[3]):
+                return unattributed
+            group[3] += 1
+        active_mid = mid
+        last_assistant_dt = current_dt
         timestamp, model = current, label
-        responses.add(mid)
-        inputs += counts["input_tokens"]
-        outputs += counts["output_tokens"]
-        if inputs + outputs > 2**63 - 1:
-            return unattributed
-    if not responses:
+        if stop_reason == "end_turn":
+            end_turn_seen = True
+    if not groups or not end_turn_seen or route_count == 0:
         return unattributed
     return RolloutUsage(
         path=path_text, available=True, reason=None, session_id=native, forked_from_id=None,
-        model=model, provider="anthropic", input_tokens=inputs, output_tokens=outputs,
-        total_tokens=inputs + outputs, cached_input_tokens=None, cache_write_input_tokens=None,
-        reasoning_output_tokens=None, response_count=len(responses), ledger_digest=digest.hexdigest(),
+        model=model, provider="anthropic", input_tokens=None, output_tokens=None,
+        total_tokens=None, cached_input_tokens=None, cache_write_input_tokens=None,
+        reasoning_output_tokens=None, response_count=len(groups), ledger_digest=digest.hexdigest(),
         bytes_consumed=size, recorded_at=timestamp, thread_token_usage=None, token_count_totals=None,
         cross_check_notes=(), attested_model=model, attested_response_at=timestamp)
 

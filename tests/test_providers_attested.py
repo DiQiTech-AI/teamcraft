@@ -73,28 +73,51 @@ class AttestedProviderTests(unittest.TestCase):
             sessions_root=self.sessions, clock=self.clock, **kwargs)
 
     def write_claude(self, *, response_time=T.isoformat()):
-        """Write only the C1 fixture shape accepted by the Claude reader."""
+        """Write a realistic A4 Phase-1 Claude session fixture."""
         ids = ("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
                "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
-               "cccccccc-cccc-cccc-cccc-cccccccccccc")
-
-        def row(kind, uid, parent, stamp, message):
-            return {"type": kind, "uuid": uid, "parentUuid": parent,
-                    "sessionId": SESSION, "isSidechain": False,
-                    "forkedFromSessionId": None, "timestamp": stamp,
-                    "message": message}
+               "cccccccc-cccc-cccc-cccc-cccccccccccc",
+               "dddddddd-dddd-dddd-dddd-dddddddddddd",
+               "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee")
+        usage_0 = {"input_tokens": 2, "output_tokens": 56,
+                   "cache_creation_input_tokens": 100, "cache_read_input_tokens": 200}
+        usage_1 = {"input_tokens": 4, "output_tokens": 306,
+                   "cache_creation_input_tokens": 150, "cache_read_input_tokens": 400}
 
         lines = (
-            row("assistant", ids[0], None, (T - timedelta(seconds=1)).isoformat(),
-                {"id": "msg_0", "role": "assistant", "provider": "anthropic",
-                 "model": "claude-test", "stop_reason": "end_turn", "content": "private text",
-                 "usage": {"input_tokens": 0, "output_tokens": 0}}),
-            row("assistant", ids[1], ids[0], response_time,
-                {"id": "msg_1", "role": "assistant", "provider": "anthropic",
-                 "model": "claude-test", "stop_reason": "end_turn",
-                 "usage": {"input_tokens": 1, "output_tokens": 2}}),
-            row("system", ids[2], ids[1], (T + timedelta(hours=1)).isoformat(),
-                {"content": "tail"}),
+            {"type": "file-history-snapshot", "messageId": ids[0], "snapshot": {}},
+            {"type": "api-request-route", "sessionId": SESSION,
+             "provider": "anthropic", "credential": "synthetic-credential-marker"},
+            {"type": "user", "uuid": ids[0], "parentUuid": None,
+             "sessionId": SESSION, "isSidechain": False,
+             "timestamp": (T - timedelta(seconds=3)).isoformat(),
+             "message": {"role": "user", "content": "private text"}},
+            {"type": "assistant", "uuid": ids[1], "parentUuid": ids[0],
+             "sessionId": SESSION, "isSidechain": False, "apiBlockIndex": 0,
+             "timestamp": (T - timedelta(seconds=2)).isoformat(),
+             "message": {"id": "msg_0", "type": "message", "role": "assistant",
+                         "model": "claude-test", "stop_reason": "tool_use",
+                         "content": [{"type": "tool_use", "name": "Read"}],
+                         "usage": usage_0}},
+            {"type": "assistant", "uuid": ids[2], "parentUuid": ids[1],
+             "sessionId": SESSION, "isSidechain": False, "apiBlockIndex": 0,
+             "timestamp": (T - timedelta(seconds=1)).isoformat(),
+             "message": {"id": "msg_1", "type": "message", "role": "assistant",
+                         "model": "claude-test", "stop_reason": "end_turn",
+                         "content": [{"type": "thinking", "thinking": "private text"}],
+                         "usage": usage_1}},
+            {"type": "assistant", "uuid": ids[3], "parentUuid": ids[2],
+             "sessionId": SESSION, "isSidechain": False, "apiBlockIndex": 1,
+             "timestamp": response_time,
+             "message": {"id": "msg_1", "type": "message", "role": "assistant",
+                         "model": "claude-test", "stop_reason": "end_turn",
+                         "content": [{"type": "text", "text": "private text"}],
+                         "usage": usage_1}},
+            {"type": "system", "uuid": ids[4], "parentUuid": ids[3],
+             "sessionId": SESSION, "isSidechain": False,
+             "timestamp": (T + timedelta(hours=1)).isoformat(),
+             "subtype": "stop_hook_summary"},
+            {"type": "cost-state", "sessionId": SESSION, "totalCostUSD": 0.01},
         )
         self.claude_path.write_text("".join(json.dumps(item) + "\n" for item in lines),
                                     encoding="utf-8")
@@ -203,7 +226,7 @@ class AttestedProviderTests(unittest.TestCase):
         rows = self.conn.execute("SELECT payload_json FROM events WHERE kind=?",
                                  (providers.CAPABILITY_PROBE_EVENT,)).fetchall()
         self.assertEqual(len(rows), 1)
-        for private in (SESSION, str(self.root), "private text"):
+        for private in (SESSION, str(self.root), "private text", "synthetic-credential-marker"):
             self.assertNotIn(private, rows[0][0])
         for query in ("SELECT COUNT(*) FROM attempts", "SELECT COUNT(*) FROM tasks",
                       "SELECT COUNT(*) FROM events WHERE kind LIKE 'usage.%'"):
