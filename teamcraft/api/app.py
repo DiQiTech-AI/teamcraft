@@ -49,7 +49,11 @@ from .errors import (
 )
 from .health import HealthRegistry, register_health_routes
 from .middleware import RequestIdMiddleware, SecurityMiddleware
-from .model_prices import ModelPricesService, build_model_prices_router
+from .model_prices import (
+    ModelPricesService,
+    build_model_prices_command_router,
+    build_model_prices_query_router,
+)
 from .query import build_query_router
 from .redaction import install_redaction
 from .request_context import new_request_id
@@ -190,6 +194,8 @@ def create_app(
                            instance_id=instance_id)
     register_static_routes(app, static_root)
 
+    model_prices_service: ModelPricesService | None = None
+
     if query_service is not None:
         # M3-02 Query routes ride the same guards (auth/CSRF/request-id) by
         # being mounted on this app; responses additionally scrub every known
@@ -227,7 +233,7 @@ def create_app(
         model_prices_service = ModelPricesService(query_service)
         app.state.model_prices_service = model_prices_service
         app.include_router(
-            build_model_prices_router(
+            build_model_prices_query_router(
                 model_prices_service,
                 secret_provider=_response_secrets,
             )
@@ -245,6 +251,13 @@ def create_app(
                 secret_provider=_response_secrets,
             )
         )
+        if model_prices_service is not None:
+            app.include_router(
+                build_model_prices_command_router(
+                    model_prices_service,
+                    secret_provider=_response_secrets,
+                )
+            )
 
     @app.exception_handler(ApiError)
     async def _handle_api_error(request: Request, exc: ApiError) -> JSONResponse:

@@ -19,6 +19,7 @@ try:
     from fastapi.testclient import TestClient
 
     from teamcraft.api import create_app
+    from teamcraft.api.command import CommandService
     from teamcraft.api.model_prices import (
         IDEMPOTENCY_CONFLICT,
         IDEMPOTENCY_HEADER,
@@ -36,6 +37,29 @@ from teamcraft import domain, fresh_start, model_prices, storage, usage
 
 STAMP = "2026-12-20T11:00:00+00:00"
 ERROR_KEYS = {"code", "message", "details", "request_id"}
+MODEL_PRICES_ROUTE_PATH = "/api/v1/projects/{project_id}/model-prices"
+
+
+def _iter_routes(app):
+    """Flatten FastAPI routes, descending into included-router wrappers."""
+
+    for route in app.routes:
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            yield from _iter_routes(original)
+        else:
+            yield route
+
+
+def _route_methods(app, target_path: str) -> set[str]:
+    methods: set[str] = set()
+    for route in _iter_routes(app):
+        if getattr(route, "path", "") == target_path:
+            methods.update(
+                str(method).upper()
+                for method in (getattr(route, "methods", None) or ())
+            )
+    return methods
 
 
 class FixedClock:
@@ -79,7 +103,11 @@ class ModelPricesApiTests(unittest.TestCase):
             ),
         )
         self.service = QueryService(self.db_path)
-        self.app = create_app(query_service=self.service)
+        self.command_service = CommandService(self.db_path)
+        self.app = create_app(
+            query_service=self.service,
+            command_service=self.command_service,
+        )
         self.client = TestClient(self.app)
         self.token = self.app.state.token_store.ensure()
 
@@ -393,6 +421,40 @@ class ModelPricesApiTests(unittest.TestCase):
         )
         self.assertEqual(post_resp.status_code, 409)
         self.assertEqual(post_resp.json()["code"], PRICE_REGISTERED_OVERRIDE)
+
+    def test_route_registration_matrix(self) -> None:
+        # 1. No services: model-prices route is not mounted.
+        shell_app = create_app()
+        shell_paths = {getattr(r, "path", "") for r in _iter_routes(shell_app)}
+        self.assertNotIn(MODEL_PRICES_ROUTE_PATH, shell_paths)
+        self.assertEqual(_route_methods(shell_app, MODEL_PRICES_ROUTE_PATH), set())
+
+        # 2. command_service only: model-prices route is not mounted.
+        cmd_only_app = create_app(command_service=self.command_service)
+        cmd_only_paths = {
+            getattr(r, "path", "") for r in _iter_routes(cmd_only_app)
+        }
+        self.assertNotIn(MODEL_PRICES_ROUTE_PATH, cmd_only_paths)
+        self.assertEqual(
+            _route_methods(cmd_only_app, MODEL_PRICES_ROUTE_PATH), set()
+        )
+
+        # 3. query_service only: GET-only surface, POST is not registered.
+        query_only_app = create_app(query_service=self.service)
+        query_only_methods = _route_methods(
+            query_only_app, MODEL_PRICES_ROUTE_PATH
+        )
+        self.assertIn("GET", query_only_methods)
+        self.assertTrue(
+            query_only_methods <= {"GET", "HEAD", "OPTIONS"},
+            f"query-only app exposed non-read methods {query_only_methods}",
+        )
+        self.assertNotIn("POST", query_only_methods)
+
+        # 4. Both query_service and command_service: GET and POST registered.
+        both_methods = _route_methods(self.app, MODEL_PRICES_ROUTE_PATH)
+        self.assertIn("GET", both_methods)
+        self.assertIn("POST", both_methods)
 
 
 if __name__ == "__main__":

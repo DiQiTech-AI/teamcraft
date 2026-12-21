@@ -698,12 +698,12 @@ class ModelPricesService:
             return result, False
 
 
-def build_model_prices_router(
+def build_model_prices_query_router(
     service: ModelPricesService,
     *,
     secret_provider: Callable[[], Iterable[str]] = lambda: (),
 ) -> APIRouter:
-    """FastAPI router for per-project model price inspection & adjustments."""
+    """FastAPI router for read-only per-project model price inspection."""
 
     router = APIRouter(prefix="/api/v1")
 
@@ -724,6 +724,21 @@ def build_model_prices_router(
                 project_id, limit=limit, offset=offset, q=q
             )
         )
+
+    return router
+
+
+def build_model_prices_command_router(
+    service: ModelPricesService,
+    *,
+    secret_provider: Callable[[], Iterable[str]] = lambda: (),
+) -> APIRouter:
+    """FastAPI router for controlled per-project model price adjustments."""
+
+    router = APIRouter(prefix="/api/v1")
+
+    def _scrub(payload: Any) -> Any:
+        return redact_value(payload, secret_provider())
 
     @router.post("/projects/{project_id}/model-prices")
     async def post_model_prices(
@@ -754,5 +769,6 @@ __all__ = [
     "PRICE_REVISION_CONFLICT",
     "PRICE_SOURCE_INVALID",
     "REPLAY_HEADER",
-    "build_model_prices_router",
+    "build_model_prices_command_router",
+    "build_model_prices_query_router",
 ]

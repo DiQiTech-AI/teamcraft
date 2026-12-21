@@ -82,11 +82,18 @@ def diff_block(js: str) -> str:
     return js[start:end]
 
 
+MODEL_PRICES_BANNER = (
+    "/* ------------------------------------------------------------------ *\n"
+    " * Model prices (USD per 1M tokens — default catalog + project override).\n"
+    " * ------------------------------------------------------------------ */"
+)
+
+
 def timeline_block(js: str) -> str:
     # covers tlEntry / timelineEntries / timelineTable / lazySessionsFor /
-    # viewTimeline
+    # viewTimeline (stopping before the Model prices section)
     start = js.index("function tlEntry(")
-    end = js.index('q("token-save")', start)
+    end = js.index(MODEL_PRICES_BANNER, start)
     return js[start:end]
 
 
@@ -122,6 +129,15 @@ class DiffConsoleM602Tests(unittest.TestCase):
 
     def test_timeline_view_calls_only_guarded_read_routes(self) -> None:
         block = timeline_block(_js())
+        # boundary integrity: covers viewTimeline through its five-route
+        # read-only footer and excludes the subsequent Model prices section
+        self.assertIn("async function viewTimeline(", block)
+        self.assertIn("This page merges durable rows from five read ", block)
+        self.assertIn(
+            "routes; it writes nothing and never implies completion from a live ",
+            block,
+        )
+        self.assertNotIn("viewModelPrices", block)
         for path in ('"/attempts?limit=100"', '"/events?task_id="',
                     '"/verifications?limit=100"', '"/approvals?limit=100"',
                     '"/attempts/"'):
