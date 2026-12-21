@@ -2,7 +2,7 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。E7/E8 本次未重跑。 |
+| 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。E3–E6 证据绑定 2.1.348，复核时默认 `claude` 已升级至 2.1.353（未验证）。 |
 | 路线图条目 | M0 review §9.6 M6-06（Claude 行已转 M6-07，§12.46）；依赖 M1-08、M2-09、M3-06、M4-04、M5-03 |
 | 真实 Claude leg | M0 评审 §12.74。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。 |
 | 历史暂停记录 | **`DEFERRED`（2026-12-20 用户确认暂不做；本机 Claude Code `no_credential` / `"Not logged in · run /login"`，E2–E6 真实云端 leg 当时待操作者登录后重启；见第 4、5 节）** |
@@ -132,8 +132,8 @@ M0 评审 §12.74 记录了两次独立测试。直接 CLI 的 `skill_listing` �
 | **E4** | 真实派工 | 一次真实 prompt 提交到 Claude pane；记录 `pending→sending→submitted|unknown`，身份/pane/terminal/session 绑定可核验 |
 | **E5** | 真实 Wake | 一次真实 `ceo.wake` 投递；无 ack 通道时如实记录 `unknown`，不得写成 delivered/acknowledged |
 | **E6** | 真实验证与交付 | verifier 命令输出 + commit/diff 证据；Diff Gate 结论与其它 harness 一致；local-only 交付按 M4-04 留证 |
-| **E7** | Mock 与真实分栏 | 同一场景的 `real` 与 `mock` 结果分列，各自带 harness/version/hash/timestamp/origin，永不合并；Mock 不替代真实 |
-| **E8** | 协议 0 漂移 | 历史基线 `1.0.0 / c5c358bf…a742`，当前 canonical `1.1.0 / 256baa3f…6451`（本次未重跑）。要求在 canonical、`.agents` 副本、`.claude` 副本与加载路径全部 MATCH；全量清点 0 DRIFT |
+| **E7** | Mock 与真实分栏 | 同一场景的 `real` 与 `mock` 结果分列，各自带 harness/version/hash/timestamp/origin，永不合并；Mock 不替代真实（§12.75 补跑通过） |
+| **E8** | 协议 0 漂移 | 历史基线 `1.0.0 / c5c358bf…a742`，当前 canonical `1.1.0 / 256baa3f…6451`（§12.75 补跑 7/7 MATCH）。要求在 canonical、`.agents` 副本、`.claude` 副本与加载路径全部 MATCH；全量清点 0 DRIFT |
 
 **状态迁移（单向、不得跳级）**：
 `pending:PG-1` →（E1–E8 全绿 + 操作者按 HG-F 显式同意）→ `REAL-PENDING`（工具在、证据待跑）→ 真实运行证据落盘 + 独立验收 → `REAL ✓`。

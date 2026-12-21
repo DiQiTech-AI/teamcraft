@@ -2381,3 +2381,91 @@ Claude pane 真实收到 bootstrap prompt 并处理（command confirmed/submitte
 - 本机 agy 为 `1.6.1`，代码 `AGY_COMPATIBLE_VERSIONS` 仍为 `{"1.6.0"}`；本次为 direct launch 实操，未扩大 router/probe 版本契约。
 - 这次正式运行是在隔离项目中使用 Claude CLI 的云端 OAuth 模型（FirstParty / Opus 5.5），未经过 TeamCraft cloud transport/attestation 路径。仍未做真实 Claude cloud attestation reader / contract E2E / 账单对账 / 正式 cloud-vs-mixed 对照（这些仍是 PENDING）。
 - 未重跑 M6-07 的 E7/E8（历史 2026-11-28 关闭证据保留；本次只完成 E1/E2 直接测试 + E3–E6 正式成员链路）。
+
+**后续更新（2026-12-21，见 §12.75）** E7/E8 已补跑通过；E1–E6 结论与环境注不变。
+
+### 12.75 M6-07 E7/E8 补跑（2026-12-21，real/mock 分栏与协议 0 漂移）
+
+- 复核时间（UTC）：CEO 2026-12-21T03:21–03:22Z；独立只读 tester `tester_m607_e7e8` 2026-12-21T03:23–03:24:35Z
+- 仓库 HEAD：`e55363507c3d98b16b8a6761de15fb4baa0823f6`；复核前后 `git status` 干净
+- Python：3.15.2（项目 venv）
+- 隔离项目：`tc-m607-formal.jKDO4e`（项目 ID `cd643f66-064a-407f-928d-9b7a47726a34`）
+- 真实运行基线：2026-12-21 E3–E6（Claude Code 2.1.348 CEO + agy 1.6.1 `gemini-4-neon-medium` CTO/Dev），见 §12.74
+- 复核为只读 + 离线测试；真实模型调用 0；未修改任何文件/运行库
+
+#### E7 — real/mock 分栏（PASS）
+
+| 维度 | real（复核 §12.74 既有记录） | mock（离线补跑） |
+|---|---|---|
+| harness/version | Claude Code 2.1.348 CEO + agy 1.6.1 CTO/Dev（`gemini-4-neon-medium`） | Python 3.15.2 unittest、Fake Herdr、脚本化本地 E2E，无真实 Claude 或模型调用 |
+| hash | Claude `a95db1e7...dedfc`，协议 `1.1.0 / 256baa3f...6451` | 主仓库 HEAD `e553635`（完整值见上） |
+| timestamp（2026-12-21 UTC） | 03:00–03:08Z | tester 03:23–03:24Z |
+| origin | 隔离项目真实运行及临时 DB | 主仓库本地 `tests/` |
+| 发现 | CLI 加载项目技能 | `test_m607_claude_discovery` |
+| 初始化与协议 pin | native CEO，`assumed_default` | `test_ceo_initialization_m208`、`test_ceo_protocol_m108` |
+| 安装与副本 | E8 全量清点 | `test_install` |
+| Wake | processed | `test_wake_m209` |
+| 验证与交付 | 本地提交通过验证和审批 | `test_local_e2e_m606`（脚本化） |
+
+**real 证据链**
+
+- 发现（E1/E2）：真实 `claude -p` session `cba3321d-d363-45a7-add8-794321729e21`，`claude-opus-5-5`，cost `$0.0655034`，返回 `{"loaded": true, "protocol_version": "1.1.0", "sha256": "256baa3f..."}`；`skill_listing` 含 `teamcraft`/`teamcraft-ceo`，`instructions` 含项目 `CLAUDE.md`。
+- 初始化（E3）：CEO `claude_ceo_m607`；`ceo_initializations` state=`initialized`、receipt_source=`assumed_default`、identity_mode=`native`、native_session_id `53e231a5-9db6-43ce-830f-964fe421207b`、protocol 1.1.0/256baa3f...、runtime_skill_hash `087f6c8b...c08c`、snapshot_digest `48f8d31e...094e3`；事件 seq14 discovered → seq18 unknown → seq21 assumed。
+- 派工/Prompt（E4）：bootstrap command `27f6b69c-0d08-4a67-9f2d-69f8d06c9676`、prompt_sha256 `b84462929ce6d7acb3a89c5a78b870d182c6998d15c906bd60aebe7d1f1ab405`、transport submitted；Dev `dev_e6_agy2` native session `41f07ecf-f66c-4847-adfd-4bd17270aa37`，prompt submitted。
+- Wake（E5）：wake `f638d78e-d063-4964-bb1e-85eef36220f8` state=`processed`；submitted_at `2026-12-21T03:07:22.644334+00:00`、acknowledged_at `03:07:34.621040`、processed_at `03:07:38.396552`。
+- 验证/交付（E6）：Task `6228e80f-0828-431c-ac83-ad94ef26ab19` status=`done` v5；Attempt `b3e9f929-76f4-4085-828e-cbc531f84985` finished；verification `f4c182a1-248f-468f-8450-ab818ce181eb` status=`pass` exit 0；commit `8057b174f5eeae8c6db4157fa74f6b168f9159a2`；ship `evt-dse-9eec89156b17e7faa4200aa5f7771ced3dbef159`；approval `evt-dap-26412e44c7d5d51fe1f26badebd089d802ca50ce` decision=accept。负样本 Task `9f14b45a-1f4d-46cc-921b-3245944f90da` 保持 `needs_human`（`__pycache__` 越界，不计通过）。
+- 协议漂移（E8）：见下文，7/7 MATCH、0 DRIFT。
+
+**mock 命令与结果**
+
+`PYTHONDONTWRITEBYTECODE=1 /Users/baiyu10/Agent/CodeX/teamcraft/.teamcraft/venv/bin/python -B -m unittest tests.test_m607_claude_discovery tests.test_ceo_protocol_m108 tests.test_ceo_initialization_m208 tests.test_install tests.test_wake_m209 tests.test_local_e2e_m606`
+
+- 总结果：**130 tests OK**，34.889s（tester 2026-12-21T03:23:52Z；单文件后段 03:24:31Z）；CEO 同命令复跑 130 tests OK 34.012s（03:21:12Z）
+- 单文件：`test_m607_claude_discovery` 8 OK (0.022s)；`test_ceo_protocol_m108` 9 OK (0.104s)；`test_ceo_initialization_m208` 50 OK (1.934s)；`test_install` 23 OK (3.330s)；`test_wake_m209` 13 OK (0.335s)；`test_local_e2e_m606` 27 OK (32.348s)
+
+- 分栏结论：real 与 mock 分列记录，永不合并，各自带 harness/version/hash/timestamp/origin；Mock/Fake 结果不替代真实结果；`prompt_ack`/`event_stream` 保持 `unknown`，无 host-trusted receipt。
+
+#### E8 — 协议 0 漂移清点（PASS，0 DRIFT）
+
+协议正文 canonical：`.agents/skills/teamcraft-ceo/references/CEO_PROTOCOL.md`
+- version：`1.1.0`；sha256：`256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451`
+- detached manifest sha256：`b83b35a4753a717d1eeed09eb832079311af4067926fb6741ff4e170d85b5846`（内容 `{"protocol_version":"1.1.0","sha256":"256baa3f..."}`）
+
+##### 7 组已存在副本（全部 MATCH）
+1. 主仓库 canonical：`.agents/skills/teamcraft-ceo/references/`（`.agents` 副本，主仓库无 `.claude/`，不计为 MATCH）
+2. 隔离项目 `<tmp>/.agents/skills/teamcraft-ceo/references/`
+3. 隔离项目 `<tmp>/.claude/skills/teamcraft-ceo/references/`（Claude 加载路径）
+4. worktree `95f7b521-39da-4c5e-980b-465ed034204b` 的 `.agents/skills/teamcraft-ceo/references/`
+5. worktree `95f7b521-39da-4c5e-980b-465ed034204b` 的 `.claude/skills/teamcraft-ceo/references/`
+6. worktree `b3e9f929-76f4-4085-828e-cbc531f84985` 的 `.agents/skills/teamcraft-ceo/references/`
+7. worktree `b3e9f929-76f4-4085-828e-cbc531f84985` 的 `.claude/skills/teamcraft-ceo/references/`
+
+- 协议副本：7/7 MATCH，0 DRIFT，0 MISSING（所有副本 sha256 与 canonical 一致）
+- manifest 副本：7/7 MATCH（所有副本 sha256 均为 `b83b35a4...b5846`）
+- `~/.claude/skills/teamcraft*`：不存在（无全局团队技能干扰）
+- 主仓库 `.claude/`：不存在（absent 未计为 MATCH；`discover_protocol(main, "claude")` 按预期拒绝 missing）
+
+##### 加载路径 `teamcraft.ceo_protocol.discover_protocol` / `verify_protocol` 复核
+- 主仓库 canonical（codex）：`1.1.0 / 256baa3f...6451`
+- 隔离项目 `.agents`（codex）：`1.1.0 / 256baa3f...6451`
+- 隔离项目 `.claude`（claude）：`1.1.0 / 256baa3f...6451`
+- worktree 95f7 `.claude`（claude）：`1.1.0 / 256baa3f...6451`
+- worktree b3e9 `.claude`（claude）：`1.1.0 / 256baa3f...6451`
+- 结论：0 DRIFT，load path 全部匹配 pinned 协议。
+
+##### Runtime skill hash
+- `<tmp>/.claude/skills/teamcraft/SKILL.md` sha256：`087f6c8b0ed3e09e85dedadc76c1d3f0648caa04e6fab720b412be953cdec08c`
+- `<tmp>/.agents/skills/teamcraft/SKILL.md` sha256：同一值
+- 与临时 DB `ceo_initializations.runtime_skill_hash` 记录一致。
+
+##### 环境版本注（重要边界）
+- E3–E6 运行固定/记录为 Claude Code `2.1.348`（binary sha256 `a95db1e78c6bc8c8554f5b88f3db8876b0990f60947bfc394bfd6aab237dedfc`；保留版本文件仍存在且哈希一致）。
+- 复核时 `which claude` 已指向 `~/.local/share/claude/versions/2.1.353`（`claude --version` = `2.1.353 (Claude Code)`，binary sha256 `c4b5965ddbc5a048f030e4a4ffc7afe572c85de113ecaf26f1ed1dbe2b125de5`）。本次 E7/E8 未在 2.1.353 上重跑 E1/E2 发现或真实调用；不宣称 2.1.353 已验证。
+
+#### 复核结论与边界
+
+- E7：PASS（同一场景 real/mock 分栏成立，不合并）
+- E8：PASS（7/7 协议副本与 7/7 manifest 副本 MATCH；load path 全部 MATCH；0 DRIFT；runtime skill hash 一致）
+- 本次补跑不改变：`CLAUDE_COMPATIBLE_VERSIONS` 仍为空、运行时门禁仍关闭；TeamCraft Claude cloud transport、真实 attestation reader/contract E2E、独立账单对账、正式 cloud-vs-mixed 对照仍 PENDING；GAP-7 OPEN；34/34 里程碑统计不变。
+- 环境观察：当前默认 `claude` 已为 2.1.353（未验证）；E3–E6 证据绑定 2.1.348（保留二进制哈希一致）。
+- 独立只读 tester `tester_m607_e7e8`（Codex `gpt-6.3-astra`）除上述默认版本升级外，未发现与既有证据不一致项。
