@@ -2642,3 +2642,43 @@ PYTHONPATH=tests PYTHONDONTWRITEBYTECODE=1 .teamcraft/venv/bin/python -B -m unit
 - Slice 4 真实 Claude cloud transport E2E 和独立账单对账须用户明确授权预算，目前 NO-GO/PENDING。真实云端 attestation contract E2E 和正式 cloud-vs-mixed 对照仍 PENDING。
 
 A7 部分通过、A5 BLOCKED、GAP-7 OPEN、34/34 及其他既有边界不变。
+
+**后续更新（2026-12-21，见 §12.80）** Phase-2 终结用量采集与界面/预算接线已离线完成；A4 仍 PENDING，门禁关闭/真实云 E2E/账单对账/真实 worker smoke 未做。
+
+### 12.80 Claude 终结用量采集 Phase-2 + 界面/预算接线（2026-12-21，CTO/Dev agy neon + 独立审查）
+
+**范围**　Phase-2 Slice 1–4 离线完成，仅覆盖 Claude worker。Claude CEO 保持 wake 投影，不参与 Attempt 终结采集。CTO/Dev 使用 agy `gemini-4-neon-medium`。本地设计见 `.teamcraft/cto_claude_phase2_design.md`，证据见 `.teamcraft/claude_phase2_evidence.md`（Git 忽略）。
+
+**用量口径（D1/P2-D1）**　按 `message.id` 去重后，样例 `response_count=3`。排除 `cost-state` 辅助模型 `claude-haiku-5-5` 和 `costUSD`。Phase-1 probe 的 token 仍全为 NULL。
+
+| 字段 | 样例 | 口径 |
+|---|---:|---|
+| `input_tokens` | 8 | 非缓存输入 |
+| `output_tokens` | 675 | 输出 |
+| `total_tokens` | 683 | input + output |
+| `cache_tokens` | 19509 | `cache_read_input_tokens` |
+| `cache_creation_input_tokens` | 9831 | 仅保留在 `RolloutUsage.cache_write_input_tokens`，schema v1 无对应槽位，不写 UsageRecord |
+
+缺失的缓存值保持 None，显式零值保留，溢出时 fail-closed。`cost_microunits`、`currency`、`price_version` 均为 None。
+
+**采集与展示**
+
+- `harness_usage.py` 的 `_WORKER_POLICIES[HARNESS_CLAUDE]` 使用 UUID 和 `herdr:claude`。`_discover_claude_rollout` 忽略 Codex 的 `sessions_root`，在 `default_claude_sessions_root()` 下仅做有界一层安全扫描。`_worker_binding` 与 `_identity` 支持 worker 的 worktree 或 project root，排除 CEO。
+- `_claude_model_from_args` 只接受 `[]` 或单个 `--model` 选项，拒绝 resume、continue、session-id、fork、print、未知或重复参数及非 Claude 模型。`_POST_SUBMIT_NATIVE_HARNESSES` 纳入 claude，供 runtime_adapter 的 `record_worker_native` 使用。
+- `teamctl.py` 在 `NATIVE_SESSION_REPORTING_KINDS` 中加入 claude，并在 `_worker_core` 预检。`_managed_settled_worker` 已覆盖 Claude 补采。
+- `model_prices.py` 新增 `claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-haiku-4-5` 及各自的 `anthropic/` 前缀别名，费率和版本不变。`query.py` 的成员 provider 从 claude 回退到 anthropic。Classic/Next 通过既有 API 数据显示用量、节省和估算，无需改 JS。
+
+**离线验收与独立审查**
+
+- API 验证 Claude exact 的 `items`、`breakdown.by_harness['claude']`、`by_model['claude-opus-5-5']`、`by_harness_model['claude / claude-opus-5-5']`、`savings`、`data_quality` 和 unavailable 记录。`exact_cloud_cost=17434` microunits（estimated，USD，openrouter-2026-12-18）为不含缓存写入的保守估算，不能作为 Anthropic 账单。`cost_microunits=NULL`。预算测试验证输入输出扣减及成本未知时保守拒绝（`budget_unknown_conservative_denied`）。
+- `tester_claude_p2`（Codex `gpt-6.3-astra`）独立只读审查有条件 PASS，274 tests OK。M1（中）已修复 settled worker 跳过 Claude 的问题。L1（低）已补齐补采与全链路测试。L2 为本地 Git 忽略的 core manifest 警告，未涉及受版本控制的构建产物。
+- M2（中）留待人工安全评审。ledger 的 cwd 和时间窗尚未与 worktree 路径和 Attempt 时间窗交叉校验，归属仅依赖可信 Herdr UUID 和独占证据。
+
+CEO 复跑共 418 tests OK，`git diff --check` 干净。
+
+| 测试模块 | 结果 |
+|---|---|
+| `tests.test_worker_settled_wake tests.test_claude_usage tests.test_usage_api_claude tests.test_teamctl tests.test_harness_usage` | 215 tests OK（18.303s） |
+| `tests.test_claude_attestation tests.test_providers_attested tests.test_model_prices tests.test_strict_budget_p3 tests.test_agy_usage tests.test_opencode_usage tests.test_usage_m504 tests.test_api_m302` | 203 tests OK（20.044s） |
+
+**A4 仍 PENDING**。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness 与 cloud route 门禁均关闭。人类安全评审、真实 cloud transport E2E、独立账单对账与正式 cloud-vs-mixed 对照仍 PENDING。独立临时项目的真实 Claude worker smoke 尚未执行，须用户明确授权预算。主 Web 对应库尚无 Claude worker Attempt 终结采集记录，因此不显示 Claude 行，不手工灌库或伪造零值。无 Schema 变更，未修改真实 A7/A4 样本或运行库。GAP-7 OPEN，34/34 不变。

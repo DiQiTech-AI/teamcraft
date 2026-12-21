@@ -115,7 +115,7 @@ bash scripts/install.sh --target /path/to/project --force
 
 M6-07 于 2026-11-28 关闭。Claude Code 2.1.332 使用本地非云端后端通过 local-only 验证（`prompt_ack=unknown`，无 host-trusted receipt）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），未作为正式成员运行。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实云端 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。运行时兼容门保持关闭，`CLAUDE_COMPATIBLE_VERSIONS` 仍为空。GAP-7 仍为 OPEN。 [M6-07](doc/M6_07_CLAUDE_ADAPTER.md) · [§12.47/§12.48, §12.74–§12.76](doc/TEAMCRAFT_2_0_M0_REVIEW.md)
 
-[A4 reader 设计评审（§12.77）](doc/TEAMCRAFT_2_0_M0_REVIEW.md) 后，团队采用 D1–D4 方案 A。§12.79 记录了 Slice 1 真实格式 Phase-1 reader 的实现。离线验收和本机 2.1.348、2.1.353 真实样本只读 smoke 均通过。**A4 仍为 PENDING**，门禁关闭。独立人类安全复审与签字尚未完成，云 E2E 与账单对账须用户明确授权预算。
+[A4 reader 设计评审（§12.77）](doc/TEAMCRAFT_2_0_M0_REVIEW.md) 后，团队采用 D1–D4 方案 A。§12.79 记录了 Slice 1 真实格式 Phase-1 reader 的实现。离线验收和本机 2.1.348、2.1.353 真实样本只读 smoke 均通过。Phase-2（§12.80）已离线验证 Claude worker 的 Attempt 终结用量采集、Classic/Next 界面显示和输入输出 token 预算扣减。Claude CEO 仍沿用 wake 投影。**A4 仍为 PENDING**，独立 harness 与云路由门禁均关闭。独立人类安全复审与签字尚未完成，真实 worker smoke、云 E2E 与账单对账均待用户明确授权预算。
 
 安装完成后：
 

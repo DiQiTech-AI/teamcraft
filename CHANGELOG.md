@@ -8,6 +8,7 @@
 
 ### Added
 
+- **Claude worker Phase-2（§12.80）** 按 `message.id` 去重采集终结用量。总量只计非缓存输入与输出，缓存读取单列，`cache_creation_input_tokens` 仅留在 RolloutUsage。新增 Claude 连字符价格别名及 `anthropic/` 前缀形式，费率与版本不变。修复 M1 中 settled worker 补采跳过 Claude 的问题。
 - **A4 Slice 1（§12.79）** 按 D1–D4 方案 A 实现 Claude 真实格式 Phase-1 attestation reader，token 全 NULL。修复 tester_a4_slice1 初审发现的 R1–R3，强制组内 `apiBlockIndex` 从 0 连续递增，通过 `parse_float` 拒绝非有限浮点，并移除对 `serverClassifierRequest` 值的访问。
 
 - A7 新增 Core `reconcile_needs_human`、CLI `recovery-reconcile-needs-human` 和 API `human_reconcile`，支持首次 Attempt 前人工决定 ready、blocked 或 failed，无 Schema 变更。
@@ -57,6 +58,7 @@
 
 ### Docs
 
+- §12.80 登记独立只读审查（有条件 PASS）与 CEO 复跑 418 tests OK。API 验证 Classic/Next 所用的分组、节省和估算（17434 microunits，USD，不含缓存写入）。预算验证输入输出扣减和成本未知时保守拒绝。
 - §12.79 登记 CEO 离线复跑 174 tests OK 和双版本真实样本本地只读 smoke（2.1.353 为 `response_count=3`，2.1.348 为 `response_count=9`）。
 
 - §12.78 登记 A7 恢复约束与离线验收（新增 18 项、回归 202 项及安装测试 23 项均通过），同步中英文 README、进度与验收摘要。
@@ -76,6 +78,7 @@
 
 ### Notes
 
+- **2026-12-21（§12.80）** M2 仍待人工安全评审，ledger 的 cwd 和时间窗未与 worktree 和 Attempt 交叉校验。A4 PENDING，独立 harness 和云路由门禁关闭，真实 worker smoke、云 E2E 和独立账单对账未做。
 - **2026-12-21（§12.79）** A4 仍 PENDING。兼容门和独立 harness 门禁关闭，待独立人类安全签字和版本契约评审。真实云 E2E 与账单对账未做，须用户明确授权预算。
 
 - A7 仍部分通过。真实样本未改，仍为 `needs_human`，Web Console 表单未做。完整人工接管及云端 E2E 仍 PENDING，A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 不变。
