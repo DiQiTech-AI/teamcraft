@@ -8,6 +8,7 @@
 
 ### Added
 
+- A7 新增 Core `reconcile_needs_human`、CLI `recovery-reconcile-needs-human` 和 API `human_reconcile`，支持首次 Attempt 前人工决定 ready、blocked 或 failed，无 Schema 变更。
 - **A4 文档** 2026-12-21 登记 Claude 云路径 reader 设计评审（§12.77）、Stage 0 的 provider 与 `message.id` 去重证据及 D1–D7 待决事项。离线 Phase-1 探针为 Conditional GO，生产门禁开放与云 E2E 为 NO-GO。未改代码或门禁，A4 仍为 PENDING。
 - **M6-07** 2026-12-21 Claude Code 2.1.353 在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），单次 CLI 报告成本 `$0.0665888`。
 - **M6-07** 2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。
@@ -54,6 +55,7 @@
 
 ### Docs
 
+- §12.78 登记 A7 恢复约束与离线验收（新增 18 项、回归 202 项及安装测试 23 项均通过），同步中英文 README、进度与验收摘要。
 - **M6-07** §12.76 登记 JSONL 中的两项项目技能、项目级 `CLAUDE.md` 和 Skill/Read 调用。协议版本与摘要匹配，模型额外返回的 `"hash_verified":false` 不作为受信回执。
 - **M6-07** §12.75 登记独立只读复核及离线 130 tests OK，协议与 manifest 均为 7/7 MATCH，0 DRIFT。
 - **M6-07** M0 评审 §12.74 登记 Wake `f638d78e`（processed）、Attempt `b3e9f929` 和本地提交 `8057b174`（验证 pass、审批 accept）。
@@ -70,6 +72,7 @@
 
 ### Notes
 
+- A7 仍部分通过。真实样本未改，仍为 `needs_human`，Web Console 表单未做。完整人工接管及云端 E2E 仍 PENDING，A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 不变。
 - **M6-07** E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），未作为正式成员运行，未复跑 E3–E6 或 E7/E8，云侧仍 PENDING。兼容版本列表仍为空，门禁关闭，GAP-7 OPEN，34/34 不变。
 - **M6-07** 首次 Dev 验证产生越界 `__pycache__`，Diff Gate 拒绝后 Task 进入 `needs_human`。新 Task/Attempt 加 `-B` 后通过。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。
 

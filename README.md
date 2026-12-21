@@ -283,6 +283,14 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py recovery-retry \
 
 Timeouts never stop or restart agents by themselves. `UNKNOWN` attempts keep their slot, and a new attempt requires an approved retry within the Task's `max_attempts` (default 3).
 
+For a `needs_human` task, use the command below or API action `human_reconcile` without `attempt_id`. No Attempt may be occupying the task. Choosing `ready` requires zero Attempts and all dependencies DONE. With prior Attempts, use `recovery-retry` to retry. Both `blocked` and `failed` allow finished Attempts.
+
+```bash
+python3 .agents/skills/teamcraft/scripts/teamctl.py recovery-reconcile-needs-human \
+  --task-id TASK_ID --expected-version TASK_VERSION --resolution ready \
+  --actor human --reason "review complete" --idempotency-key reconcile-TASK_ID-1
+```
+
 For a legacy ship Task already stuck in `VERIFYING` because its latest
 finished Attempt predates durable WorkerReport and M4 evidence, record the
 missing result before requesting the separate retry approval:

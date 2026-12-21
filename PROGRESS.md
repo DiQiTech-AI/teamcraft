@@ -48,6 +48,7 @@
 
 ## 尚未验证及边界（PENDING 摘要）
 
+- **A7 部分通过（§12.78）** Core/CLI/API 已补齐首次 Attempt 前的人工接管恢复路径并通过离线验收。真实样本仍为 `needs_human` v2、0 Attempt，等待人工恢复。Web Console 表单未做，完整人工接管及真实云端 E2E 仍 PENDING。A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 及其他既有边界不变。
 - GAP-7（M6-05 远程/多机 RFC 的人类第二方安全评审）OPEN；实施状态 No change。
 - 已明确延后/接受限制：M5-06 真实本地 2-bit 对照（等指定模型与授权）、独立 provider 账单对账（等脱敏账单/API 授权）。
 - CEO ack 未发生；auto-start 保持关闭；M6-04 模板真实 Herdr 投递与 agy `resume --restart` 真实恢复已登记。

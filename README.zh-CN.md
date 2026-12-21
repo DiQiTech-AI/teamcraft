@@ -283,6 +283,14 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py recovery-retry \
 
 超时本身不会停止或重启 Agent。`UNKNOWN` Attempt 持续占位，新 Attempt 必须经批准且在 Task 的 `max_attempts`（默认 3）内重试。
 
+对 `needs_human` 任务，可使用以下命令或 API action `human_reconcile`（不传 `attempt_id`）。任务不能有占用中的 Attempt。`ready` 要求 0 Attempt 且所有依赖均为 DONE。已有 Attempt 时重试请用 `recovery-retry`。`blocked` 和 `failed` 均允许已有终结的 Attempt。
+
+```bash
+python3 .agents/skills/teamcraft/scripts/teamctl.py recovery-reconcile-needs-human \
+  --task-id TASK_ID --expected-version TASK_VERSION --resolution ready \
+  --actor human --reason "review complete" --idempotency-key reconcile-TASK_ID-1
+```
+
 若旧版 ship Task 已停在 `VERIFYING`，且其最新 finished Attempt 产生于
 WorkerReport 与 M4 证据链落地之前，先明确登记“结果缺失”，再单独批准重试：
 

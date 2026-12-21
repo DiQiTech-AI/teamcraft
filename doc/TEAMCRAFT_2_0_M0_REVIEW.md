@@ -2318,6 +2318,8 @@ GAP-7 仍 **OPEN**。M2–M6 **34/34** 与 Lane A–E 状态不变，无新增�
 - Task `3f1748c0-05b0-4413-bf03-d4b8b70332fe`，`cloud-decide --decision needs-human` command `a0ae3210-1afd-49a9-8006-7fbc5bdbd94c` kind `cloud.review_requested` confirmed；Task status `needs_human` version 2；事件 `escalation.cloud_needs_human` seq 2965 reason_code `ceo_uncertain`、actor `ceo:04e6ebb8-80ad-47f3-88f7-d0712120daea`、dedupe_key `cloud-review:3f1748c0-05b0-4413-bf03-d4b8b70332fe`；Wake `dcdd5489-5553-4881-98ec-f240537589cb` state `pending`, priority 100, target ceo。
 - 生产代码在 `teamcraft/api/command.py:1265` 调用 `approve_retry`，可通过 `human_reconciled` 将任务恢复到 `ready`（`teamcraft/recovery.py:1031`），但要求已有 Attempt（同文件第 960–962 行）。A7 样本在首次云审批前尚无 Attempt，缺少适用的恢复路径和产品 CLI 表单化入口。任务保持 `needs_human` 等待人工处理，完整人工接管 E2E 仅部分通过。
 
+**后续更新（2026-12-21，见 §12.78）** 无 Attempt 的 needs_human 人工接管恢复入口（Core/CLI/API）已补齐并离线测试通过；真实 A7 样本仍保持 needs_human 等待人工，完整人工接管 E2E 未宣称通过。
+
 #### A1 CI
 
 - CI run `50276702095` @ `6725ecd` 已 **4/4 success**（测试级，package、Ubuntu 3.10、Ubuntu 3.13、macOS 3.13）。更早的 `50265981760` @ `75107f8` 4/4 success。
@@ -2569,3 +2571,27 @@ route 行键集为 `credential, provider, sessionId, type`，未读取或输出 
 - Slice 4 须取得用户预算授权后才能进行受控云 E2E 与账单对账。
 
 **验收边界不变。** TeamCraft 真实 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。GAP-7 OPEN，34/34 不变。
+
+### 12.78 A7 needs_human 人工接管恢复路径实现（2026-12-21，CTO/Dev agy neon）
+
+§12.73 的 `scout` Task `3f1748c0-05b0-4413-bf03-d4b8b70332fe` 在首次云审批前因 `cloud.review_requested` 进入 `needs_human`（v2，0 Attempt）。原有 `recovery.approve_retry` 要求已有 Attempt，无法处理该样本。CTO `cto_a7_design` 完成只读设计（`.teamcraft/cto_a7_design.md`，Git 忽略），Dev `dev_a7_recovery` 实现，两者均使用 agy `gemini-4-neon-medium`。
+
+#### Core 与状态约束
+
+`teamcraft/recovery.py` 新增 `reconcile_needs_human(conn, task_id, *, resolution, expected_version, actor, reason, idempotency_key, lease, clock=None)`。`NEEDS_HUMAN_RECONCILE_COMMAND` 与 `NEEDS_HUMAN_RECONCILE_EVENT` 均为 `recovery.needs_human_reconciled`，`NEEDS_HUMAN_RESOLUTIONS = frozenset({"ready","blocked","failed"})`。
+
+- 校验 resolution、actor、reason、expected_version 和项目 Leader lease，处理幂等键重放与冲突。应用新决定要求 Task 处于 `needs_human`、版本匹配且无占用中的 Attempt。
+- `ready` 仅允许 0 Attempt 且全部依赖为 DONE。已有 Attempt 须走 `approve_retry`（`PRIOR_ATTEMPT_USE_APPROVE_RETRY`），依赖未完成时返回 `DEPENDENCIES_NOT_SATISFIED`。`blocked` 和 `failed` 允许已有终结的 Attempt。
+- 同一事务写入 durable Command、目标为 resolution 的 Task 事件 `human_reconciled` 和审计事件，再将 Command 标为 confirmed。不创建 Attempt、不派工、不调用外部服务，不改 domain transition 或 Schema。Git 忽略的 bundled core `.agents/skills/teamcraft/scripts/core/teamcraft/recovery.py` 已同步。
+
+#### CLI 与 API
+
+- `.agents/skills/teamcraft/scripts/teamctl.py` 新增 `recovery-reconcile-needs-human --task-id TASK_ID --expected-version VERSION --resolution {ready,blocked,failed} --actor ACTOR --reason REASON --idempotency-key KEY [--cwd DIR]`。成功输出 JSON 字段 `command_id`、`replayed`、`resolution`、`task_id`、`task_status`、`task_version`。错误去敏，退出码为 1 或 2。不依赖 Herdr，不启停 Agent，不触发网络。
+- `teamcraft/api/command.py` 的 `TASK_COMMAND_ACTIONS` 新增 `human_reconcile`。`TaskCommandRequest.resolution` 为可选字段，仅此 action 必填且限上述三值，禁止传 `attempt_id`。其他 action 携带 resolution 返回 422。成功返回 200，包含 `task`、`resolution`、`execution: "applied"`、`command`、`replayed`，沿用版本、幂等、短租约及错误映射。
+
+#### 本机离线验收（2026-12-21，临时 DB）
+
+- `tests/test_recovery_needs_human.py` **18 tests OK**（3.044s）。覆盖三种决定、已有终结 Attempt 时的 blocked/failed、幂等重放零写入、过期版本、错误状态、非法参数、占用中 Attempt、已有 Attempt 请求 ready、依赖未完成、键冲突、过期或跨项目租约、CLI 成功与退出码、API 200/422/409、重放及其他 action 非回归。
+- `PYTHONPATH=tests` 下回归 `tests.test_recovery_m205`、`tests.test_recovery_legacy_missing_report`、`tests.test_b4_approval`、`tests.test_api_m304`、`tests.test_teamctl` 共 **202 tests OK**（23.081s）。`tests.test_install` **23 OK**（3.410s）。未访问外部网络或调用真实模型。
+
+**A7 部分通过。** 未改动真实 Task 或 DB，样本仍为 `needs_human` v2、0 Attempt，等待人工执行恢复。Web Console 尚无表单，后续可对接 `human_reconcile`。审计事件 `recovery.needs_human_reconciled` 未加入 wake 忽略列表，后续 tick 可能产生 1 条去重 CEO Wake。完整人工接管和真实云端 E2E 仍 PENDING。A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 及其他 PENDING/OPEN 均不变。
