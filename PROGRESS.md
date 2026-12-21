@@ -2,7 +2,7 @@
 
 > 让 AI 各司其职，协作交付。
 
-更新日期：2026-12-20
+更新日期：2026-12-21
 
 本文件是项目当前状态快照（M6 及之后），只转述仓库已登记事实，不产生新的验收结论。逐项证据与历史见 [CHANGELOG.md](CHANGELOG.md)、[doc/TEAMCRAFT_2_0_M0_REVIEW.md](doc/TEAMCRAFT_2_0_M0_REVIEW.md)（§12.x 登记）与 [doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md](doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md)；使用方式见 [README.zh-CN.md](README.zh-CN.md) / [README.md](README.md)。
 
@@ -31,14 +31,15 @@
 
 ## Claude 适配（M6-07）状态
 
-- install/协议层面已登记：`.claude/skills/` 受管副本 + 薄受管 `CLAUDE.md`；范围与验收边界登记于 [doc/M6_07_CLAUDE_ADAPTER.md](doc/M6_07_CLAUDE_ADAPTER.md)（该文件为 2026-11-27 的 docs-only 登记快照）。
+- install/协议层面已登记：`.claude/skills/` 受管副本 + 薄受管 `CLAUDE.md`；范围与验收边界登记于 [doc/M6_07_CLAUDE_ADAPTER.md](doc/M6_07_CLAUDE_ADAPTER.md)。
 - 真实 local-only 腿登记为通过（M0 评审 §12.47/§12.48，2026-11-28）：Claude Code 2.1.332 + 本地 oMLX Claude API（非云端）；边界：`prompt_ack=unknown`、无 host-trusted receipt、DONE 需 human accept。
-- 运行时兼容门保持关闭：`CLAUDE_COMPATIBLE_VERSIONS` 为空集合，未注入 runner 的探测保持 `unsupported/adapter_pending`；Claude 云端侧（attestation C1 为待核实假设、真实云调用、账单对账）仍 PENDING（§12.70/§12.73，A4）。
-- **当前策略（2026-12-20）：DEFERRED** — 本机 Claude Code 无登录凭据（`no_credential` / `Not logged in · Please run /login`），真实 E2–E6 暂缓；安装/协议准备与 `runtime_adapter` session lineage 修复已保留，待登录后重启。
+- 运行时兼容门保持关闭：`CLAUDE_COMPATIBLE_VERSIONS` 为空集合，未注入 runner 的探测保持 `unsupported/adapter_pending`；Claude 云端侧（attestation C1 为待核实假设、TeamCraft 真实云端 transport、账单对账）仍 PENDING（§12.70/§12.73，A4）。
+- **当前状态（§12.74）** 2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。E7/E8 本次未重跑。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。
+- **历史记录（2026-12-20）：DEFERRED** — 本机 Claude Code 无登录凭据（`no_credential` / `Not logged in · Please run /login`），真实 E2–E6 暂缓；安装/协议准备与 `runtime_adapter` session lineage 修复已保留，待登录后重启。
 
 ## 云端与真实样本
 
-- 真实云端 transport：Codex `gpt-6.3-astra` 与 OpenCode `deepseek/deepseek-flash` 已有登记的真实通过样本，与原生账本一致（§12.72/§12.73）；Claude 云端 PENDING（真实格式超出 C1，`ledger_unattributed`，门禁关闭）。
+- 真实云端 transport：Codex `gpt-6.3-astra` 与 OpenCode `deepseek/deepseek-flash` 已有登记的真实通过样本，与原生账本一致（§12.72/§12.73）；Claude 经 TeamCraft 云端 transport 仍 PENDING（真实格式超出 C1，`ledger_unattributed`，门禁关闭）。
 - 独立供应商账单对账：**DEFERRED / ACCEPTED LIMITATION**（2026-12-20 确认暂不做；无脱敏账单或 billing API 授权，仅保留 harness 账本 ↔ TeamCraft `usage.recorded` 对账；成本只标注 estimated）。
 - M5-06 真实本地 2-bit vs 云端实验：**DEFERRED（未授权未执行）** — reducer 与离线测试完成；本机缺少 `mlx-community/DeepSeek-V4.1-Flash-1017-oQ2e-mtp`（oMLX 仅有 Qwen 模型），无测量结果，不宣称结论。
 - 经 TeamCraft transport 的正式 cloud-vs-mixed 对照：PENDING。
@@ -47,7 +48,7 @@
 ## 尚未验证及边界（PENDING 摘要）
 
 - GAP-7（M6-05 远程/多机 RFC 的人类第二方安全评审）OPEN；实施状态 No change。
-- 已明确延后/接受限制：M6-07 Claude 真实测试（等登录）、M5-06 真实本地 2-bit 对照（等指定模型与授权）、独立 provider 账单对账（等脱敏账单/API 授权）。
+- 已明确延后/接受限制：M5-06 真实本地 2-bit 对照（等指定模型与授权）、独立 provider 账单对账（等脱敏账单/API 授权）。
 - CEO ack 未发生；auto-start 保持关闭；M6-04 模板真实 Herdr 投递与 agy `resume --restart` 真实恢复已登记。
 - 真实 GitHub PR、非 Chromium 浏览器、长时运维数据等维持既有未验证状态，逐条见验收摘要 §3。
 - ownership 是协调约束，不是文件访问隔离；`--force` 只释放记录中的责任范围，不会停止 Agent。

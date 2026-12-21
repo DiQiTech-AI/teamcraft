@@ -2255,7 +2255,7 @@ CEO 执行的首个真实 Codex/OpenAI 云端 transport 只读样本通过。前
 
 GAP-7 仍 **OPEN**。M2–M6 **34/34** 与 Lane A–E 状态不变，无新增独立 tester PASS。原验证期间变更了运行库 `.teamcraft/teamcraft.db` 和 `.teamcraft/routes.json`。本轮仅登记文档，未改运行库、代码、测试、协议或 CI。
 
-**后续更新（2026-12-18，见 §12.73）** 新增 Codex 重复只读、可写、第二模型及 OpenCode 真实通过样本。Claude、独立账单对账、完整人工接管和正式 transport 对照仍 PENDING。
+**后续更新（2026-12-18，见 §12.73）** 新增 Codex 重复只读、可写、第二模型及 OpenCode 真实通过样本。Claude、独立账单对账、完整人工接管和正式 transport 对照仍 PENDING。 **后续更新（2026-12-21，见 §12.74）** 隔离项目已完成 Claude CLI 发现与正式成员验证，TeamCraft 云端验证仍 PENDING。
 
 ### 12.73 A 类任务执行登记（2026-12-18）
 
@@ -2306,12 +2306,12 @@ GAP-7 仍 **OPEN**。M2–M6 **34/34** 与 Lane A–E 状态不变，无新增�
 - Claude CLI `2.1.348`；`~/.claude/projects` 8 project dirs / 44 jsonl；当前项目目录 3 文件。经授权只统计结构，不读取或输出消息正文、工具参数或凭据。详细 sanitized 报告 `.teamcraft/claude_real_format_report.md`。
 - 真实 assistant 行带大量额外字段（cwd/version/requestId/...）且无 `message.provider`；message keys/usage keys 远超 C1；`stop_reason` 为 tool_use/end_turn；sessionId 与 stem 有 mismatch；parentUuid 非严格线性链。
 - 当前 `read_session_ledger('claude', real_file, sessions_root=...)` 返回 `ledger_unattributed`；`probe_attested_provider('claude','anthropic',...)` 返回 unknown/ledger_unattributed、models=()。
-- 决定：不启用 CLAUDE_COMPATIBLE_VERSIONS / Claude harness gate；真实 Claude 云端 attestation/E2E 仍 PENDING（需要单独真实格式 reader 规格、usage/cache 语义与安全评审）。未改代码/测试/协议/CI，未输出消息正文/凭据。
+- 决定：不启用 CLAUDE_COMPATIBLE_VERSIONS / Claude harness gate；真实 Claude 云端 attestation/E2E 仍 PENDING（需要单独真实格式 reader 规格、usage/cache 语义与安全评审）。未改代码/测试/协议/CI，未输出消息正文/凭据。 **后续更新（2026-12-21，见 §12.74）** 隔离项目已完成 Claude CLI 发现与正式成员验证，TeamCraft 云端验证仍 PENDING。
 
 #### A5 独立供应商账单对账（DEFERRED / ACCEPTED LIMITATION，未完成）
 
 - 本轮没有 OpenAI/DeepSeek/Anthropic 官方账单导出或 billing API 授权；禁止读取凭据文件。未伪造账单对账结果。
-- 2026-12-20 用户确认该项暂不做，登记为 **DEFERRED / ACCEPTED LIMITATION**；当前仅完成 harness 账本 ↔ TeamCraft `usage.recorded` 对账（Codex/OpenCode，Claude 仅核查格式），成本只标注 estimated，不宣称与供应商账单逐 token 一致。恢复条件：用户提供脱敏账单或授权 billing API 访问。
+- 2026-12-20 用户确认该项暂不做，登记为 **DEFERRED / ACCEPTED LIMITATION**；当前仅完成 harness 账本 ↔ TeamCraft `usage.recorded` 对账（Codex/OpenCode，Claude 仅核查格式），成本只标注 estimated，不宣称与供应商账单逐 token 一致。恢复条件：用户提供脱敏账单或授权 billing API 访问。 **后续更新（2026-12-21，见 §12.74）** CLI 返回的 cost 未经独立账单核对。
 
 #### A7 真实云端 needs-human / 人工接管（部分）
 
@@ -2328,3 +2328,56 @@ GAP-7 仍 **OPEN**。M2–M6 **34/34** 与 Lane A–E 状态不变，无新增�
 - Task `d3a3d9dd-c46b-4d6b-80f6-53d497b65fc9`（`tester_a_tasks`，attempt `2989e4e4-cb98-4d8a-8f86-48e8fb9bc1e1`）判定 **PASS（离线只读验收）**。
 - 独立复跑指定 7 个文件的测试，**173 passed, 105 subtests passed**（20.50s）。`git diff --check`、工作树检查和 6 个 Task 的运行库证据核对均通过。
 - tester 仅做离线测试和只读证据复核，未重新执行真实云调用，未修改文件或运行库。本轮文档已修正两项低严重度措辞观察，分别涉及 A6d 的事前零基线和 A7 的恢复条件。
+
+### 12.74 M6-07 正式成员 E3–E6 真实验证（2026-12-21，Claude CEO + agy CTO/Dev）
+
+2026-12-20 因 `no_credential` 登记的 **DEFERRED** 已由本次运行更新。Claude CEO 完成初始化并处理 Wake，Dev 的第二个 Task 经验证和审批后达到 `done`。初始化采用 `assumed_default`，无 host-trusted receipt。
+
+本地证据为 `.teamcraft/claude_m607_discovery_validation.md` 和 `.teamcraft/m607_e3_e6_evidence.md`，均由 Git 忽略。
+
+#### 正式成员测试环境与隔离
+
+- 隔离测试项目：`/private/var/folders/bs/5n8mn8f15_5bvg28xlsw65b00000gp/T/tc-m607-formal.jKDO4e`
+- 隔离项目 ID：`cd643f66-064a-407f-928d-9b7a47726a34`
+- 仓库基线：`main == origin/main @ c97f4ad`；主项目 `.teamcraft/teamcraft.db` 未写入，主仓库未修改。
+- 真实运行中全部临时 pane 已关闭（主仓库工作树干净）。
+
+#### E1/E2 直接 Claude CLI 最小测试（2026-12-21，见 `.teamcraft/claude_m607_discovery_validation.md`）
+- Claude Code：`2.1.348`；binary `/Users/baiyu10/.local/bin/claude` → `/Users/baiyu10/.local/share/claude/versions/2.1.348`；sha256 `a95db1e78c6bc8c8554f5b88f3db8876b0990f60947bfc394bfd6aab237dedfc`；auth `loggedIn=true`、`oauth_token`、`firstParty`。
+- 临时项目安装 117 changes；`.claude/skills/teamcraft`、`.claude/skills/teamcraft-ceo` 与 canonical 字节一致；protocol `1.1.0 / 256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451`。
+- 真实 `claude -p --output-format json --tools Read,Skill --allowedTools=Read,Skill -- ...`：rc 0，模型 `claude-opus-5-5`，session `cba3321d-d363-45a7-add8-794321729e21`，cost `$0.0655034`，返回 `{"loaded": true, "protocol_version": "1.1.0", "sha256": "256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451"}`；session JSONL `skill_listing` 含 `teamcraft`、`teamcraft-ceo`，`instructions` 含项目 `CLAUDE.md`；`~/.claude/skills` 无 teamcraft 干扰。
+- 边界：仅直接 CLI 测试，未作为 TeamCraft 正式成员；不构成 M6-07 E3–E6 完整链路。
+
+#### E3–E6 正式成员真实运行（Claude CEO + agy CTO/Dev，2026-12-21）
+- 角色/模型：
+  - CEO：Claude Code `2.1.348`（oauth_token/firstParty，Opus 5.5），仅本次隔离测试的正式 CEO；使用 `--dangerously-skip-permissions`（临时隔离项目）。
+  - CTO：`agy 1.6.1` + `gemini-4-neon-medium`（agy neon），只读设计检查；输出 `CTO_PLAN_OK`（Task `456c21de-cdfd-4255-912a-70b882725001`，attempt `984dcf35-cf0f-4826-8794-375540542025` 后因初始未安装 Herdr agy integration 被 cancelled；`herdr integration install antigravity-cli` v4 安装后 Dev 正常）。不把该 CTO attempt 计为完整成员验收。
+  - Dev：`agy 1.6.1` + `gemini-4-neon-medium`，可写 worktree 成员 `dev_e6_agy2`。
+- 安装/首次启动：`teamctl launch --role ceo --kind claude --name claude_ceo_m607 ...` 首次被 Claude folder trust 与 bypass-permissions 二次确认阻塞；通过 `herdr agent send-keys` 确认后进入 Claude Code v2.1.348，native session `53e231a5-9db6-43ce-830f-964fe421207b`（source `herdr:claude`，pane `w9:p3G`，terminal `term_6631c1055d18f70`）。
+
+##### E3 初始化
+
+`teamctl resume claude_ceo_m607 --prompt-action send` 提交 CEO bootstrap prompt（command `27f6b69c-0d08-4a67-9f2d-69f8d06c9676`，prompt_sha256 `b84462929ce6d7acb3a89c5a78b870d182c6998d15c906bd60aebe7d1f1ab405`，transport submitted）；`ceo_initializations`：`state=initialized`、`receipt_source=assumed_default`、`identity_mode=native`、native_session_id `53e231a5-...`、teamcraft_session_id `78c40f35-6860-4e1f-a18d-2b4212018fc0`、protocol 1.1.0/256baa3f...6451、runtime_skill_hash `087f6c8b...c08c`、snapshot_digest `48f8d31e...094e3`；事件 `ceo.initialization.discovered` seq14 → `unknown` seq18 → `assumed` seq21。Claude 真实读取协议/Skill 并返回一致 challenge JSON（protocol_version/hash/nonce/native_session_id/teamcraft_session_id/snapshot_digest 等）。
+
+##### E4 派工/Prompt
+
+Claude pane 真实收到 bootstrap prompt 并处理（command confirmed/submitted，身份/pane/terminal/session 绑定已核验）；Dev agy `dev_e6_agy2` 使用 `teamctl launch --role developer --kind agy --name dev_e6_agy2 --delivery local_only --ownership src/feature.py --agent-arg=--model --agent-arg=gemini-4-neon-medium` 启动，Attempt `b3e9f929-76f4-4085-828e-cbc531f84985`，native session `41f07ecf-f66c-4847-adfd-4bd17270aa37`（source `herdr:antigravity_cli`），prompt 成功提交；Task `6228e80f-0828-431c-ac83-ad94ef26ab19`；follow-up worktree prompt 后 agy 完成修改/测试/输出 final WorkerReport。
+
+##### E5 Wake
+
+`wake-request --target-ceo-name claude_ceo_m607`（`ceo.wake_requested` seq217）→ `wake-dispatch` 返回 status submitted、wake `f638d78e-d063-4964-bb1e-85eef36220f8`、target_session_id `53e231a5-...`；事件 `wake.sending` seq220、`wake.submitted` seq222；Wake 状态 `processed`，submitted_at `2026-12-21T03:07:22.644334+00:00`、acknowledged_at `2026-12-21T03:07:34.621040+00:00`、processed_at `2026-12-21T03:07:38.396552+00:00`，ack/processed cursor seq 107；Claude pane 实际读取/响应 Wake 并在协议内处理（未越权重派/审批）。
+
+##### E6 验证与交付
+
+- Dev Task `6228e80f-0828-431c-ac83-ad94ef26ab19`（execution_policy `{"delivery":"local_only"}`，ownership `src/feature.py`），Attempt `b3e9f929-76f4-4085-828e-cbc531f84985`，worktree allocation `wta-d30d372a0f11df052db067569480ce59`，branch `tc/6228e80f-0828-431c-ac83-ad94ef26ab19/b3e9f929-76f4-4085-828e-cbc531f84985`，base `9934c1331a9521749b4987bb0351835e2981fb3b`；Worktree `/private/var/.../T/tc-m607-formal.jKDO4e/.teamcraft/worktrees/b3e9f929-76f4-4085-828e-cbc531f84985`。
+- agy 真实编辑 `src/feature.py`：`FLAG = "BASE"` → `FLAG = "M607_E6_OK"`；运行 `python3 -B -m unittest discover -s tests -v` 通过；输出 final WorkerReport JSON；persisted report digest `f44fd708d3e196d49cc065b155750b56650305a1f8e88902887bf4ff8c45bd3b`。
+- verifier profile `test` v2 config_digest `3d9ffa5b47831bc82e37b0f1536adbc420642aef5c895ce2a520938725111bbd`（argv `python -B -m unittest discover -s tests -v`）；`worktree-verify-suite` verdict `pass`，verification `f4c182a1-248f-468f-8450-ab818ce181eb`；Task version 4 → final `done` v5；Attempt `finished`。
+- Commit `8057b174f5eeae8c6db4157fa74f6b168f9159a2`（diff_digest `c8673ad9509770e885c4f5d34d636fe89a2f78e969cf3adb0e3973bd598d7659`，file_count 1）；Ship evidence `evt-dse-9eec89156b17e7faa4200aa5f7771ced3dbef159`（delivery_mode local_only，verifier digest `69cd9fa57da0e0b4a77db17fdce74a99a9cae94a159ef953019fe63abced32cf`）；Approval `evt-dap-26412e44c7d5d51fe1f26badebd089d802ca50ce` decision accept、actor ceo、task_status_after done；未 push origin。
+
+#### 负样本与验证边界
+
+- 首次 Dev 运行（Task `9f14b45a-1f4d-46cc-921b-3245944f90da`）的 verifier 因未加 `-B` 在 worktree 产生 `src/__pycache__`、`tests/__pycache__`，后置 Diff Gate 以 unowned 变更拒绝，verdict `error`，Task 进入 `needs_human`；未用于通过证据。第二次用新 Task/Attempt（上述 6228...）+ `-B` verifier 复跑得到 pass。
+- agy 初始 Herdr integration not installed（`herdr integration status` 显示 antigravity-cli not installed）已执行 `herdr integration install antigravity-cli`（v4）后 Dev native session 正常上报；`claude` integration 状态显示 outdated v10 < v11（未升级，但本次 E3/E4/E5 native/Wake 成功）。
+- 本机 agy 为 `1.6.1`，代码 `AGY_COMPATIBLE_VERSIONS` 仍为 `{"1.6.0"}`；本次为 direct launch 实操，未扩大 router/probe 版本契约。
+- 这次正式运行是在隔离项目中使用 Claude CLI 的云端 OAuth 模型（FirstParty / Opus 5.5），未经过 TeamCraft cloud transport/attestation 路径。仍未做真实 Claude cloud attestation reader / contract E2E / 账单对账 / 正式 cloud-vs-mixed 对照（这些仍是 PENDING）。
+- 未重跑 M6-07 的 E7/E8（历史 2026-11-28 关闭证据保留；本次只完成 E1/E2 直接测试 + E3–E6 正式成员链路）。

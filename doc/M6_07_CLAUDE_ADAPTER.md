@@ -2,14 +2,15 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | **`in progress`；Phase 0/1 准备登记。本文件不构成 M6-07 验收，真实 Claude leg 尚未通过。** |
+| 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。E7/E8 本次未重跑。 |
 | 路线图条目 | M0 review §9.6 M6-06（Claude 行已转 M6-07，§12.46）；依赖 M1-08、M2-09、M3-06、M4-04、M5-03 |
-| 真实 Claude leg | **`DEFERRED`（2026-12-20 用户确认暂不做；本机 Claude Code `no_credential` / `"Not logged in · run /login"`，E2–E6 真实云端 leg 待操作者登录后重启；见第 4、5 节）** |
+| 真实 Claude leg | M0 评审 §12.74。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。 |
+| 历史暂停记录 | **`DEFERRED`（2026-12-20 用户确认暂不做；本机 Claude Code `no_credential` / `"Not logged in · run /login"`，E2–E6 真实云端 leg 当时待操作者登录后重启；见第 4、5 节）** |
 | 协议 | `protocol_version=1.1.0`，`sha256=256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451` |
-| 记录基线 | `main` @ `b32330f`（历史初始登记：`1b52ea2` / 2026-11-27）；更新时间 2026-12-20 |
+| 记录基线 | `main` @ `c97f4ad`（前次基线 `b32330f`，历史初始登记：`1b52ea2` / 2026-11-27）；更新时间 2026-12-21 |
 | 相关历史文档 | `doc/M6_06_HARNESS_READINESS.md`（M6-06 就绪计划，作为前序证据保留，不改写） |
 
-**登记口径**：M6-06 已按路径 B 关闭（OpenCode + Codex 真实 local-only leg PASS；Claude 延期，`pending:PG-1`，见 §12.45）。本文件记录 M6-07 的范围、安装布局、发现/漂移校验、当前 Phase 0/1 真实环境事实、退出条件与降级规则，供后续实现与独立验收引用。**本文件不声称真实 Claude leg（E2–E6）已发现、已初始化、已派工、已 Wake、已验证或已通过，也不替代任何测试或操作者验收。**
+**初始登记口径（历史）**：M6-06 已按路径 B 关闭（OpenCode + Codex 真实 local-only leg PASS；Claude 延期，`pending:PG-1`，见 §12.45）。本文件记录 M6-07 的范围、安装布局、发现/漂移校验、当前 Phase 0/1 真实环境事实、退出条件与降级规则，供后续实现与独立验收引用。**本文件不声称真实 Claude leg（E2–E6）已发现、已初始化、已派工、已 Wake、已验证或已通过，也不替代任何测试或操作者验收。**
 
 ---
 
@@ -100,7 +101,11 @@
 
 ---
 
-## 4. 当前状态（2026-11-27）
+## 4. 当前状态（2026-12-21）
+
+M0 评审 §12.74 记录了两次独立测试。直接 CLI 的 `skill_listing` 包含两项项目技能。正式 CEO `claude_ceo_m607` 以 native 身份初始化（`assumed_default`，无 host-trusted receipt），处理 Wake 至 `processed`。Dev `dev_e6_agy2` 首次通过的交付对应 Task `6228e80f…`、提交 `8057b174`。此前 Task `9f14b45a…` 因未授权的字节码缓存进入 `needs_human`，新 Task 使用 `-B` 通过验证。直接启动未扩大 router/probe 版本契约。
+
+### 4.1 初始状态（2026-11-27，历史快照）
 
 | 项 | 状态 | 说明 |
 |---|---|---|
@@ -113,7 +118,7 @@
 | 真实 Claude leg | **`pending:PG-1`** | 未发现、未初始化、未派工、未 Wake、未验证、未交付 |
 | 跨 Harness 对照 | 2/3 可记录 | Codex/OpenCode 的 local-only leg 已在 M6-06 记录；Claude 不参与任何"三 Harness 全通过"表述 |
 
-**结论**：M6-07 处于范围登记与实现进行中；**没有任何真实 Claude 证据，M6-07 未通过**。所有涉及 Claude 的矩阵/看板/报告单元必须带 `pending:PG-1`，直到第 5 节全部满足。
+**当时结论**：M6-07 处于范围登记与实现进行中；**没有任何真实 Claude 证据，M6-07 未通过**。所有涉及 Claude 的矩阵/看板/报告单元必须带 `pending:PG-1`，直到第 5 节全部满足。
 
 ---
 
@@ -128,7 +133,7 @@
 | **E5** | 真实 Wake | 一次真实 `ceo.wake` 投递；无 ack 通道时如实记录 `unknown`，不得写成 delivered/acknowledged |
 | **E6** | 真实验证与交付 | verifier 命令输出 + commit/diff 证据；Diff Gate 结论与其它 harness 一致；local-only 交付按 M4-04 留证 |
 | **E7** | Mock 与真实分栏 | 同一场景的 `real` 与 `mock` 结果分列，各自带 harness/version/hash/timestamp/origin，永不合并；Mock 不替代真实 |
-| **E8** | 协议 0 漂移 | `1.0.0 / c5c358bf…a742` 在 canonical、`.agents` 副本、`.claude` 副本与加载路径全部 MATCH；全量清点 0 DRIFT |
+| **E8** | 协议 0 漂移 | 历史基线 `1.0.0 / c5c358bf…a742`，当前 canonical `1.1.0 / 256baa3f…6451`（本次未重跑）。要求在 canonical、`.agents` 副本、`.claude` 副本与加载路径全部 MATCH；全量清点 0 DRIFT |
 
 **状态迁移（单向、不得跳级）**：
 `pending:PG-1` →（E1–E8 全绿 + 操作者按 HG-F 显式同意）→ `REAL-PENDING`（工具在、证据待跑）→ 真实运行证据落盘 + 独立验收 → `REAL ✓`。
@@ -149,7 +154,7 @@
 
 ---
 
-## 7. 责任分工与登记状态
+## 7. 责任分工与登记状态（初始快照）
 
 | Owner | 范围 | 状态 |
 |---|---|---|
@@ -173,7 +178,7 @@
 | 版本升级导致布局/规则变化 | 未验证 | 每次换版本重跑 E2；能力矩阵按版本记录 |
 | 模型调用成本/审批 | 未授权真实调用 | 付费 leg 需预算批准；未批准不跑 |
 
-**未决问题**：M6-07 的关闭是否要求 direct-PR 场景（当前按 M4-05 另议）；`.claude` 副本清点总数在安装后才能确定；`~/.claude/skills` 残留是否需要操作者清理尚无结论（不影响 `pending:PG-1` 判定）。
+**初始登记时的未决问题**：M6-07 的关闭是否要求 direct-PR 场景（当前按 M4-05 另议）；`.claude` 副本清点总数在安装后才能确定；`~/.claude/skills` 残留是否需要操作者清理尚无结论（不影响 `pending:PG-1` 判定）。
 
 ---
 
@@ -187,4 +192,4 @@
 
 ---
 
-*本文件为 M6-07 文档登记，状态 `in progress`。真实 Claude leg 为 `pending:PG-1`；未 commit/push；不代表验收通过。*
+*历史页脚（2026-11-27）：本文件为 M6-07 文档登记，状态 `in progress`。真实 Claude leg 为 `pending:PG-1`；未 commit/push；不代表验收通过。*

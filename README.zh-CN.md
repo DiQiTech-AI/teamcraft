@@ -111,7 +111,9 @@ bash scripts/install.sh --target /path/to/project --force
 
 `--force` 也绝不会覆盖已有的 `opencode.json`、用户自有 CEO 入口或用户自有 `CLAUDE.md`。相同内容可以安全重复安装，结果保持幂等。安装脚本不会安装依赖、访问网络、安装或探测 Claude Code 二进制，也不会修改全局配置。
 
-`teamcraft-ceo` Skill 供 Codex、OpenCode 和 Claude Code 共用。Codex 和 OpenCode 从 `.agents/skills/` 发现它；Claude Code 从安装器管理的字节一致副本 `.claude/skills/teamcraft-ceo/` 发现。唯一协议位于 `references/CEO_PROTOCOL.md`，版本和正文精确 UTF-8 字节的 SHA-256 由 `references/protocol.manifest.json` 固定，安装器在写入前对任何协议版本或 hash 漂移 fail-closed。若当前 Attempt 绑定的协议无法恢复或校验，必须停止并请求人工处理。Claude Code 已在 install/协议层面登记（M6-07，`doc/M6_07_CLAUDE_ADAPTER.md`）：真实 local-only 腿在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` §12.47/§12.48 中登记为通过，使用 Claude Code 2.1.332 和本地非云端模型后端（`prompt_ack=unknown`、无 host-trusted receipt），但运行时兼容门保持关闭——`CLAUDE_COMPATIBLE_VERSIONS` 仍为空——且 Claude 云端侧验证（真实云调用、真实格式 attestation、账单对账、正式对照）仍 PENDING。
+`teamcraft-ceo` Skill 供 Codex、OpenCode 和 Claude Code 共用。Codex 和 OpenCode 从 `.agents/skills/` 发现它；Claude Code 从安装器管理的字节一致副本 `.claude/skills/teamcraft-ceo/` 发现。唯一协议位于 `references/CEO_PROTOCOL.md`，版本和正文精确 UTF-8 字节的 SHA-256 由 `references/protocol.manifest.json` 固定，安装器在写入前对任何协议版本或 hash 漂移 fail-closed。若当前 Attempt 绑定的协议无法恢复或校验，必须停止并请求人工处理。
+
+M6-07 于 2026-11-28 关闭。Claude Code 2.1.332 使用本地非云端后端通过 local-only 验证（`prompt_ack=unknown`，无 host-trusted receipt）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。E7/E8 本次未重跑。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。运行时兼容门保持关闭，`CLAUDE_COMPATIBLE_VERSIONS` 仍为空。 [M6-07](doc/M6_07_CLAUDE_ADAPTER.md) · [§12.47/§12.48, §12.74](doc/TEAMCRAFT_2_0_M0_REVIEW.md)
 
 安装完成后：
 
