@@ -869,7 +869,8 @@ class NextUsageAssetTests(unittest.TestCase):
         self.assertIn("节省预估费用", js)
         self.assertIn("预估节省比例", js)
         # useless explanatory/coverage/version noise is not rendered
-        self.assertNotIn("price_version", js)
+        savings_block = js[js.index("function usageSavingsPanel("):js.index("function usageView()")]
+        self.assertNotIn("price_version", savings_block)
         self.assertNotIn("覆盖度", js)
         self.assertNotIn("estimated — derived from", js)
         self.assertNotIn("never exact, never a fixed percentage", js)

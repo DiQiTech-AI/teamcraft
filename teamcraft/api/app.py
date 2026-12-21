@@ -49,6 +49,7 @@ from .errors import (
 )
 from .health import HealthRegistry, register_health_routes
 from .middleware import RequestIdMiddleware, SecurityMiddleware
+from .model_prices import ModelPricesService, build_model_prices_router
 from .query import build_query_router
 from .redaction import install_redaction
 from .request_context import new_request_id
@@ -221,6 +222,14 @@ def create_app(
             build_query_router(
                 query_service,
                 secret_provider=_stream_secrets,
+            )
+        )
+        model_prices_service = ModelPricesService(query_service)
+        app.state.model_prices_service = model_prices_service
+        app.include_router(
+            build_model_prices_router(
+                model_prices_service,
+                secret_provider=_response_secrets,
             )
         )
 

@@ -6,8 +6,8 @@ const I18N = {
   zh: {
     docTitle: "TeamCraft · 项目运行台",
     navAria: "运行台导航",
-    pages: {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本"},
-    nav: {overview:"总览", agents:"成员", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本"},
+    pages: {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本", prices:"模型费用"},
+    nav: {overview:"总览", agents:"成员", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本", prices:"模型费用"},
     "shell.project": "项目",
     "shell.refresh": "刷新",
     "shell.access": "连接设置",
@@ -224,13 +224,43 @@ const I18N = {
     "relations.unassigned": "未分配成员",
     "relations.upstreamTask": "前置任务",
     "relations.depSatisfied": "已满足依赖",
-    "relations.depUpstream": "前置依赖"
+    "relations.depUpstream": "前置依赖",
+    "prices.card.title": "模型费用（USD / 1M tokens）",
+    "prices.desc": "单位：USD / 1M tokens（按整数 microunits 存储）。以下费率仅用于费用估算；保存或恢复默认后会立即重算历史估算，不修改原始 token 或精确账单。留空表示未知（非 0），0 表示明确免费。",
+    "prices.loading": "正在加载模型费用…",
+    "prices.reload": "重新加载",
+    "prices.unavailable": "模型费用当前不可用（{code}）：{message}",
+    "prices.col.model": "模型",
+    "prices.col.input": "输入 (USD/1M)",
+    "prices.col.output": "输出 (USD/1M)",
+    "prices.col.cache": "缓存读取 (USD/1M)",
+    "prices.col.source": "来源与版本",
+    "prices.col.actions": "操作",
+    "prices.badge.used": "已使用",
+    "prices.source.default": "默认",
+    "prices.source.override": "项目覆盖",
+    "prices.source.registered": "已注册快照（只读）",
+    "prices.source.unavailable": "不可用",
+    "prices.defaultNote": "默认：{value}",
+    "prices.readonlyHint": "只读（已注册快照优先）",
+    "prices.action.edit": "编辑",
+    "prices.action.reset": "恢复默认",
+    "prices.action.save": "保存调整",
+    "prices.action.cancel": "取消",
+    "prices.editor.title": "调整模型费用 · {model}",
+    "prices.editor.aliases": "同步生效别名：{aliases}",
+    "prices.editor.defaultSummary": "默认价：输入 {input} · 输出 {output} · 缓存 {cache}",
+    "prices.editor.placeholder": "留空 = 未知",
+    "prices.editor.invalidRate": "请输入非负十进制数字，最多 6 位小数（留空 = 未知，0 = 免费）。",
+    "prices.editor.allEmpty": "至少填写一项费率；如需移除覆盖请点击恢复默认。",
+    "prices.editor.saving": "正在保存…",
+    "prices.editor.conflict": "冲突（409）：{message} — 请重新加载最新价格后再重试。"
   },
   en: {
     docTitle: "TeamCraft · Project Console",
     navAria: "Console navigation",
-    pages: {overview:"Project Overview", agents:"Members & Runtime", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost"},
-    nav: {overview:"Overview", agents:"Members", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost"},
+    pages: {overview:"Project Overview", agents:"Members & Runtime", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost", prices:"Model Prices"},
+    nav: {overview:"Overview", agents:"Members", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost", prices:"Model Prices"},
     "shell.project": "Project",
     "shell.refresh": "Refresh",
     "shell.access": "Connection",
@@ -447,7 +477,37 @@ const I18N = {
     "relations.unassigned": "Unassigned member",
     "relations.upstreamTask": "Upstream task",
     "relations.depSatisfied": "Dependency met",
-    "relations.depUpstream": "Upstream dependency"
+    "relations.depUpstream": "Upstream dependency",
+    "prices.card.title": "Model Prices (USD / 1M tokens)",
+    "prices.desc": "Units: USD per 1M tokens (stored as integer microunits). Rates are for estimation only; saving or resetting recalculates historical estimates without modifying recorded tokens or exact bills. Blank = unknown (never 0); 0 = explicitly free.",
+    "prices.loading": "Loading model prices...",
+    "prices.reload": "Reload",
+    "prices.unavailable": "Model prices unavailable ({code}): {message}",
+    "prices.col.model": "Model",
+    "prices.col.input": "Input (USD/1M)",
+    "prices.col.output": "Output (USD/1M)",
+    "prices.col.cache": "Cache Read (USD/1M)",
+    "prices.col.source": "Source & Version",
+    "prices.col.actions": "Actions",
+    "prices.badge.used": "used",
+    "prices.source.default": "default",
+    "prices.source.override": "project override",
+    "prices.source.registered": "registered (read-only)",
+    "prices.source.unavailable": "unavailable",
+    "prices.defaultNote": "default: {value}",
+    "prices.readonlyHint": "read-only (registered snapshot)",
+    "prices.action.edit": "Edit",
+    "prices.action.reset": "Reset default",
+    "prices.action.save": "Save adjustment",
+    "prices.action.cancel": "Cancel",
+    "prices.editor.title": "Adjust Model Price · {model}",
+    "prices.editor.aliases": "Affected aliases: {aliases}",
+    "prices.editor.defaultSummary": "Default: Input {input} · Output {output} · Cache {cache}",
+    "prices.editor.placeholder": "blank = unknown",
+    "prices.editor.invalidRate": "Enter a non-negative decimal with up to 6 decimal places (blank = unknown, 0 = free).",
+    "prices.editor.allEmpty": "At least one rate must be set; use Reset default to remove an override.",
+    "prices.editor.saving": "Saving...",
+    "prices.editor.conflict": "Conflict (409): {message} — reload latest prices before retrying."
   }
 };
 function readStoredLang() {
@@ -510,6 +570,14 @@ let refreshTimer;
 let busy = false;
 let filter = "";
 let usageOffset = 0;
+let modelPrices = null;
+let modelPricesError = "";
+let modelPricesLoading = false;
+let modelPricesTicket = 0;
+let editingPriceModel = null;
+let priceDraft = null;
+let priceActionError = "";
+let priceConflict = false;
 let signalKey = "signal.waitingConnect";
 let signalLive = false;
 let lastSyncedAt = null;
@@ -589,9 +657,25 @@ async function api(path, opts={}) {
   if (!r.ok) {
     if (r.status === 401) $("connection").hidden = false;
     const problem = await r.json().catch(() => ({}));
-    throw new Error(r.status+" · "+(problem.message || t("error.requestFailed")));
+    const err = new Error(r.status+" · "+(problem.message || t("error.requestFailed")));
+    err.status = r.status;
+    err.code = problem.code || "";
+    err.rawMessage = problem.message || "";
+    throw err;
   }
   return r.json();
+}
+async function writeApi(path, body, key) {
+  const token = sessionStorage.getItem("tc.token") || "";
+  return api(path, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": token,
+      "Idempotency-Key": key || crypto.randomUUID()
+    }
+  });
 }
 async function allPages(path, key="items") {
   const items = [];
@@ -1069,13 +1153,280 @@ function localizeRelationshipsPanel(panel) {
   panel.querySelector(".relation-picker")?.addEventListener("change", applyPanel);
   return panel;
 }
+const MAX_RATE_MICROUNITS = 1000000000000n;
+const USD_DECIMAL_RE = /^\d+(?:\.\d{1,6})?$/;
+
+function formatUsdInput(microunits) {
+  if (microunits === null || microunits === undefined) return "";
+  if (typeof microunits !== "number" || !Number.isInteger(microunits) || microunits < 0) {
+    return "";
+  }
+  const whole = Math.floor(microunits / 1000000);
+  const frac = String(microunits % 1000000).padStart(6, "0").replace(/0+$/, "");
+  return frac ? whole + "." + frac : String(whole);
+}
+function formatUsdRate(microunits) {
+  if (microunits === null || microunits === undefined) return "unavailable";
+  if (typeof microunits !== "number" || !Number.isInteger(microunits) || microunits < 0) {
+    return "unavailable";
+  }
+  return "$" + formatUsdInput(microunits);
+}
+function parseUsdRate(raw) {
+  const text = raw === null || raw === undefined ? "" : String(raw).trim();
+  if (text === "") return {ok: true, value: null};
+  if (!USD_DECIMAL_RE.test(text)) {
+    return {ok: false, error: "invalid"};
+  }
+  const parts = text.split(".");
+  const whole = BigInt(parts[0]);
+  const frac = BigInt((parts[1] || "").padEnd(6, "0"));
+  const microunits = whole * 1000000n + frac;
+  if (microunits > MAX_RATE_MICROUNITS) {
+    return {ok: false, error: "overflow"};
+  }
+  return {ok: true, value: Number(microunits)};
+}
+async function loadModelPrices() {
+  if (!project || !sessionStorage.getItem("tc.token")) return;
+  const ticket = ++modelPricesTicket;
+  modelPricesLoading = true;
+  modelPricesError = "";
+  if (view === "prices") paint();
+  try {
+    const res = await api("/projects/" + enc(project) + "/model-prices?limit=200");
+    if (ticket !== modelPricesTicket) return;
+    modelPrices = res;
+    modelPricesError = "";
+  } catch (err) {
+    if (ticket !== modelPricesTicket) return;
+    modelPricesError = err.message;
+  } finally {
+    if (ticket === modelPricesTicket) {
+      modelPricesLoading = false;
+      if (view === "prices") paint();
+    }
+  }
+}
+function priceSourceTag(source) {
+  if (source === "project_override") return el("span", t("prices.source.override"), "tag ok");
+  if (source === "registered") return el("span", t("prices.source.registered"), "tag warn");
+  if (source === "default") return el("span", t("prices.source.default"), "tag muted");
+  return el("span", t("prices.source.unavailable"), "tag bad");
+}
+function modelPriceEditorCard(item, revision) {
+  const form = el("form");
+  const draft = priceDraft || {
+    input: formatUsdInput(item.rates_effective?.input),
+    output: formatUsdInput(item.rates_effective?.output),
+    cache: formatUsdInput(item.rates_effective?.cache)
+  };
+  const def = item.rates_default || {};
+  const inp = el("input"); inp.type = "text"; inp.setAttribute("inputmode", "decimal");
+  inp.placeholder = t("prices.editor.placeholder"); inp.value = draft.input;
+  const out = el("input"); out.type = "text"; out.setAttribute("inputmode", "decimal");
+  out.placeholder = t("prices.editor.placeholder"); out.value = draft.output;
+  const cache = el("input"); cache.type = "text"; cache.setAttribute("inputmode", "decimal");
+  cache.placeholder = t("prices.editor.placeholder"); cache.value = draft.cache;
+  const syncDraft = () => { priceDraft = {input: inp.value, output: out.value, cache: cache.value}; };
+  inp.oninput = syncDraft; out.oninput = syncDraft; cache.oninput = syncDraft;
+
+  const addField = (labelText, node) => { const l = el("label", labelText); l.append(node); form.append(l); };
+  if (item.aliases && item.aliases.length) {
+    form.append(el("p", t("prices.editor.aliases", {aliases: item.aliases.join(", ")}), "muted"));
+  }
+  form.append(el("p", t("prices.editor.defaultSummary", {
+    input: formatUsdRate(def.input),
+    output: formatUsdRate(def.output),
+    cache: formatUsdRate(def.cache)
+  }), "muted"));
+  addField(t("prices.col.input"), inp);
+  addField(t("prices.col.output"), out);
+  addField(t("prices.col.cache"), cache);
+
+  const submit = el("button", t("prices.action.save"));
+  const cancel = button(t("prices.action.cancel"), () => {
+    editingPriceModel = null; priceDraft = null; priceActionError = ""; priceConflict = false; paint();
+  }, "ghost");
+  const controls = el("div", null, "row");
+  controls.append(submit, cancel);
+  if (priceConflict) {
+    controls.append(button(t("prices.reload"), () => {
+      priceConflict = false; priceActionError = ""; loadModelPrices();
+    }, "ghost"));
+  }
+  const msg = el("p", priceActionError, priceActionError ? "bad" : "muted");
+  form.append(controls, msg);
+
+  let prevBody = "";
+  let reqKey = "";
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    syncDraft();
+    const pIn = parseUsdRate(inp.value);
+    const pOut = parseUsdRate(out.value);
+    const pCache = parseUsdRate(cache.value);
+    if (!pIn.ok || !pOut.ok || !pCache.ok) {
+      priceActionError = t("prices.editor.invalidRate");
+      priceConflict = false;
+      msg.className = "bad";
+      msg.textContent = priceActionError;
+      return;
+    }
+    if (pIn.value === null && pOut.value === null && pCache.value === null) {
+      priceActionError = t("prices.editor.allEmpty");
+      priceConflict = false;
+      msg.className = "bad";
+      msg.textContent = priceActionError;
+      return;
+    }
+    const payload = {
+      action: "set",
+      model: item.model,
+      expected_revision: revision,
+      rates: {input: pIn.value, output: pOut.value, cache: pCache.value}
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized !== prevBody) { reqKey = crypto.randomUUID(); prevBody = serialized; }
+    submit.disabled = true;
+    msg.className = "muted";
+    msg.textContent = t("prices.editor.saving");
+    try {
+      await writeApi("/projects/" + enc(project) + "/model-prices", payload, reqKey);
+      editingPriceModel = null;
+      priceDraft = null;
+      priceActionError = "";
+      priceConflict = false;
+      await loadModelPrices();
+      refresh();
+    } catch (err) {
+      priceConflict = err.status === 409;
+      priceActionError = priceConflict
+        ? t("prices.editor.conflict", {message: err.rawMessage || err.message})
+        : err.message;
+      msg.className = "bad";
+      msg.textContent = priceActionError;
+      submit.disabled = false;
+      if (priceConflict) paint();
+    }
+  };
+  return card(t("prices.editor.title", {model: item.display_model}), form);
+}
+function modelPricesView() {
+  const intro = el("p", t("prices.desc"), "muted");
+  const reloadBtn = button(t("prices.reload"), () => loadModelPrices(), "ghost");
+  if (modelPricesLoading && !modelPrices) {
+    return [card(t("prices.card.title"), el("p", t("prices.loading"), "muted"), reloadBtn)];
+  }
+  if (modelPricesError && !modelPrices) {
+    const body = el("div", null, "block");
+    body.append(intro, el("p", modelPricesError, "bad"));
+    return [card(t("prices.card.title"), body, reloadBtn)];
+  }
+  if (!modelPrices) {
+    return [card(t("prices.card.title"), el("p", t("prices.loading"), "muted"), reloadBtn)];
+  }
+  if (modelPrices.pricing_status !== "available") {
+    const body = el("div", null, "block");
+    body.append(
+      intro,
+      el("p", t("prices.unavailable", {
+        code: modelPrices.error_code || "PRICE_SOURCE_INVALID",
+        message: modelPrices.error_message || ""
+      }), "bad")
+    );
+    return [card(t("prices.card.title"), body, reloadBtn)];
+  }
+
+  const items = modelPrices.items || [];
+  const cards = [];
+  if (editingPriceModel) {
+    const target = items.find(x => x.model === editingPriceModel);
+    if (target && target.editable) {
+      cards.push(modelPriceEditorCard(target, modelPrices.revision));
+    }
+  }
+
+  const rows = items.map(item => {
+    const eff = item.rates_effective || {};
+    const def = item.rates_default || null;
+    const modelCell = el("div", null, "block");
+    const titleRow = el("div", null, "row");
+    titleRow.append(el("code", item.display_model));
+    if (item.used) titleRow.append(el("span", t("prices.badge.used"), "tag ok"));
+    modelCell.append(titleRow);
+    if (item.aliases && item.aliases.length) {
+      modelCell.append(el("small", item.aliases.join(", "), "muted"));
+    }
+
+    const rateCell = field => {
+      const box = el("div", null, "block");
+      const valText = formatUsdRate(eff[field]);
+      box.append(el("span", valText, valText === "unavailable" ? "muted" : ""));
+      if (item.source === "project_override" && def) {
+        box.append(el("small", t("prices.defaultNote", {value: formatUsdRate(def[field])}), "muted"));
+      }
+      return box;
+    };
+
+    const sourceBox = el("div", null, "block");
+    sourceBox.append(priceSourceTag(item.source));
+    if (item.price_version) sourceBox.append(el("small", item.price_version, "muted"));
+    if (!item.editable && item.reason) sourceBox.append(el("small", item.reason, "muted"));
+
+    const actionBox = el("div", null, "row");
+    const editBtn = button(t("prices.action.edit"), () => {
+      editingPriceModel = item.model;
+      priceDraft = {
+        input: formatUsdInput(eff.input),
+        output: formatUsdInput(eff.output),
+        cache: formatUsdInput(eff.cache)
+      };
+      priceActionError = "";
+      priceConflict = false;
+      paint();
+    }, "ghost");
+    editBtn.disabled = !item.editable;
+    const resetBtn = button(t("prices.action.reset"), async () => {
+      resetBtn.disabled = true;
+      try {
+        await writeApi("/projects/" + enc(project) + "/model-prices", {
+          action: "reset_default",
+          model: item.model,
+          expected_revision: modelPrices.revision
+        });
+        if (editingPriceModel === item.model) { editingPriceModel = null; priceDraft = null; }
+        priceActionError = "";
+        priceConflict = false;
+        await loadModelPrices();
+        refresh();
+      } catch (err) {
+        error(err.message);
+        resetBtn.disabled = false;
+      }
+    }, "ghost");
+    resetBtn.disabled = !item.editable || !item.can_reset_default;
+    actionBox.append(editBtn, resetBtn);
+    if (!item.editable) actionBox.append(el("small", t("prices.readonlyHint"), "muted"));
+
+    return [modelCell, rateCell("input"), rateCell("output"), rateCell("cache"), sourceBox, actionBox];
+  });
+
+  const body = el("div", null, "block");
+  body.append(intro, table([
+    t("prices.col.model"), t("prices.col.input"), t("prices.col.output"),
+    t("prices.col.cache"), t("prices.col.source"), t("prices.col.actions")
+  ], rows));
+  cards.push(card(t("prices.card.title"), body, reloadBtn));
+  return cards;
+}
 function paint() {
   if (!data) {
     if (emptyProjectsShown) $("main").replaceChildren(el("p",t("shell.noProjects"),"empty"));
     return;
   }
   const renderers={overview,agents:()=>[card(t("members.cardTitle"),membersTable(data.members)),localizeRelationshipsPanel(window.teamRelationships(data.members,{nodes:data.nodes}))],
-    milestones:plans,events:activity,usage:usageView};
+    milestones:plans,events:activity,usage:usageView,prices:modelPricesView};
   $("main").replaceChildren(...renderers[view]());
 }
 function navigate(next) {
@@ -1085,6 +1436,7 @@ function navigate(next) {
     b.textContent=navLabel(b.dataset.view);
     b.setAttribute("aria-current",b.dataset.view===next?"page":"false");
   });
+  if (next === "prices") loadModelPrices();
   paint();
 }
 async function refresh() {
@@ -1114,6 +1466,7 @@ async function refresh() {
     }
     data={snapshot,members,nodes,stages:plan.items,events:events.items,wakes,usage,tasks:new Map(nodes.map(item=>[item.id,item]))};
     emptyProjectsShown=false;
+    if (view==="prices" && !modelPrices && !modelPricesLoading) loadModelPrices();
     if (!$("main").contains(document.activeElement) || !document.activeElement.matches("input,select")) paint();
     lastSyncedAt=new Date();
     renderSynced();
@@ -1170,7 +1523,7 @@ async function subscribe(after) {
 function reset() {
   version++; clearTimeout(refreshTimer);refreshTimer=null;
   const previous=stream;stream=null;previous?.abort();
-  data=null;filter="";usageOffset=0;lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
+  data=null;filter="";usageOffset=0;modelPrices=null;modelPricesError="";modelPricesLoading=false;modelPricesTicket++;editingPriceModel=null;priceDraft=null;priceActionError="";priceConflict=false;lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
   signal("signal.waitingSync",false);if ($("detail").open) $("detail").close();
 }
 async function connect() {

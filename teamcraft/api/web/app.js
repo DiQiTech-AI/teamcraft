@@ -40,6 +40,7 @@ const CLASSIC_NAV = {
   overview: ["Overview", "总览"], tasks: ["Tasks", "任务"], dag: ["DAG", "依赖图"],
   agents: ["Agents", "成员"], ceo: ["CEO", "CEO"], events: ["Events", "事件"],
   wakes: ["Wakes", "通知"], usage: ["Usage", "用量与成本"],
+  prices: ["Model prices", "模型费用"],
   approvals: ["Approvals", "审批"], verifications: ["Verifications", "验收"],
   diff: ["Diff", "差异"], timeline: ["Timeline", "时间线"]
 };
@@ -612,6 +613,7 @@ function renderView() {
     events: viewEvents,
     wakes: viewWakes,
     usage: viewUsage,
+    prices: viewModelPrices,
     approvals: viewApprovals,
     verifications: viewVerifications,
     diff: viewDiff,
@@ -3662,6 +3664,369 @@ async function viewTimeline(m) {
   m.appendChild(para("This page merges durable rows from five read " +
     "routes; it writes nothing and never implies completion from a live " +
     "signal.", "muted"));
+}
+
+/* ------------------------------------------------------------------ *
+ * Model prices (USD per 1M tokens — default catalog + project override).
+ * ------------------------------------------------------------------ */
+
+const MAX_RATE_MICROUNITS = 1000000000000n;
+const USD_DECIMAL_RE = /^\d+(?:\.\d{1,6})?$/;
+
+function formatUsdInput(microunits) {
+  if (microunits === null || microunits === undefined) return "";
+  if (typeof microunits !== "number" || !Number.isInteger(microunits) ||
+      microunits < 0) {
+    return "";
+  }
+  const whole = Math.floor(microunits / 1000000);
+  const frac = String(microunits % 1000000).padStart(6, "0").replace(/0+$/, "");
+  return frac ? whole + "." + frac : String(whole);
+}
+
+function formatUsdRate(microunits) {
+  if (microunits === null || microunits === undefined) return "unavailable";
+  if (typeof microunits !== "number" || !Number.isInteger(microunits) ||
+      microunits < 0) {
+    return "unavailable";
+  }
+  return "$" + formatUsdInput(microunits);
+}
+
+function parseUsdRate(raw) {
+  const text = raw === null || raw === undefined ? "" : String(raw).trim();
+  if (text === "") return { ok: true, value: null };
+  if (!USD_DECIMAL_RE.test(text)) {
+    return {
+      ok: false,
+      error: "Enter a non-negative decimal with up to 6 decimal places (blank = unknown, 0 = free).",
+    };
+  }
+  const parts = text.split(".");
+  const whole = BigInt(parts[0]);
+  const frac = BigInt((parts[1] || "").padEnd(6, "0"));
+  const microunits = whole * 1000000n + frac;
+  if (microunits > MAX_RATE_MICROUNITS) {
+    return {
+      ok: false,
+      error: "Rate exceeds the maximum allowed value (1,000,000 USD / 1M tokens).",
+    };
+  }
+  return { ok: true, value: Number(microunits) };
+}
+
+function priceSourceBadge(source) {
+  if (source === "project_override") {
+    return badge(tr("project override", "项目覆盖"), "ok");
+  }
+  if (source === "registered") {
+    return badge(tr("registered (read-only)", "已注册快照（只读）"), "warn");
+  }
+  if (source === "default") {
+    return badge(tr("default", "默认"), "muted");
+  }
+  return badge(tr("unavailable", "不可用"), "bad");
+}
+
+async function viewModelPrices(m) {
+  const seq = renderSeq;
+  if (!needProject(clear(m))) return;
+  const pid = state.projectId;
+  const enc = encodeURIComponent(pid);
+  m.appendChild(spinner(tr("Loading model prices…", "正在加载模型费用…")));
+  let payload = null;
+  let err = null;
+  try {
+    payload = (await api("/projects/" + enc + "/model-prices?limit=200")).data;
+  } catch (e) { err = e; }
+  if (seq !== renderSeq) return;
+  clear(m);
+  if (err) {
+    failInto(m, err, function () { renderView(); });
+    return;
+  }
+
+  m.appendChild(heading(tr("Model prices", "模型费用"), [
+    badge(payload.unit_label || "USD per 1M tokens", "muted"),
+    badge(tr("estimated only", "仅用于估算"), "warn"),
+  ]));
+  m.appendChild(para(tr(
+    "Prices are in USD per 1M tokens (stored as integer microunits). " +
+    "These rates are for cost estimation only — saving or resetting recalculates " +
+    "historical project estimates without altering recorded tokens or exact bills. " +
+    "Blank = unknown (never zero); 0 = explicitly free.",
+    "单位：USD / 1M tokens（底层按整数 microunits 存储）。" +
+    "以下费率仅用于费用估算 — 保存或恢复默认后会立即重算项目历史估算金额，不修改原始 token 或供应商 exact 账单。" +
+    "留空表示未知（绝不按 0 计）；0 表示明确免费。"
+  ), "muted"));
+
+  if (payload.pricing_status !== "available") {
+    const errBox = el("div", { class: "statebox s-conflict" }, [
+      el("strong", { text: tr(
+        "Pricing unavailable (" + fmt(payload.error_code) + ")",
+        "模型费用当前不可用（" + fmt(payload.error_code) + "）"
+      ) }),
+      para(payload.error_message || tr(
+        "The project price source is invalid. Fix or remove the override file to re-enable edits.",
+        "项目价格配置无效，请修复或移除覆盖文件后再编辑。"
+      ), "muted"),
+      el("button", { type: "button", text: tr("Reload", "重新加载"),
+        onclick: function () { renderView(); } }),
+    ]);
+    m.appendChild(errBox);
+    return;
+  }
+
+  const items = payload.items || [];
+  const editorHost = el("div", {});
+  m.appendChild(editorHost);
+
+  function openEditor(item) {
+    clear(editorHost);
+    const eff = item.rates_effective || {};
+    const def = item.rates_default || {};
+    const inpField = el("input", {
+      type: "text",
+      inputmode: "decimal",
+      value: formatUsdInput(eff.input),
+      placeholder: tr("blank = unknown", "留空 = 未知"),
+    });
+    const outField = el("input", {
+      type: "text",
+      inputmode: "decimal",
+      value: formatUsdInput(eff.output),
+      placeholder: tr("blank = unknown", "留空 = 未知"),
+    });
+    const cacheField = el("input", {
+      type: "text",
+      inputmode: "decimal",
+      value: formatUsdInput(eff.cache),
+      placeholder: tr("blank = unknown", "留空 = 未知"),
+    });
+    const statusMsg = el("p", { class: "muted", text: "" });
+    const reloadBtn = el("button", {
+      type: "button",
+      text: tr("Reload latest", "重新加载最新价格"),
+      onclick: function () { renderView(); },
+    });
+    reloadBtn.hidden = true;
+
+    const saveBtn = el("button", {
+      type: "submit",
+      text: tr("Save adjustment", "保存调整"),
+    });
+    const cancelBtn = el("button", {
+      type: "button",
+      text: tr("Cancel", "取消"),
+      onclick: function () { clear(editorHost); },
+    });
+
+    const form = el("form", {}, [
+      para(tr(
+        "Editing group: " + item.display_model +
+        (item.aliases && item.aliases.length
+          ? " (aliases: " + item.aliases.join(", ") + ")" : ""),
+        "正在调整模型组：" + item.display_model +
+        (item.aliases && item.aliases.length
+          ? "（同步生效别名：" + item.aliases.join("、") + "）" : "")
+      ), "muted"),
+      para(tr(
+        "Default: Input " + formatUsdRate(def.input) + " · Output " +
+        formatUsdRate(def.output) + " · Cache " + formatUsdRate(def.cache),
+        "默认价：输入 " + formatUsdRate(def.input) + " · 输出 " +
+        formatUsdRate(def.output) + " · 缓存 " + formatUsdRate(def.cache)
+      ), "muted"),
+      el("div", { class: "formrow" }, [
+        el("label", { text: tr("Input (USD/1M)", "输入 (USD/1M)") }),
+        inpField,
+        el("label", { text: tr("Output (USD/1M)", "输出 (USD/1M)") }),
+        outField,
+        el("label", { text: tr("Cache read (USD/1M)", "缓存读取 (USD/1M)") }),
+        cacheField,
+      ]),
+      el("div", { class: "formrow" }, [saveBtn, cancelBtn, reloadBtn]),
+      statusMsg,
+    ]);
+
+    form.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      const parsedIn = parseUsdRate(inpField.value);
+      const parsedOut = parseUsdRate(outField.value);
+      const parsedCache = parseUsdRate(cacheField.value);
+      if (!parsedIn.ok || !parsedOut.ok || !parsedCache.ok) {
+        statusMsg.className = "b-bad";
+        statusMsg.textContent =
+          (parsedIn.error || parsedOut.error || parsedCache.error);
+        return;
+      }
+      if (parsedIn.value === null && parsedOut.value === null &&
+          parsedCache.value === null) {
+        statusMsg.className = "b-bad";
+        statusMsg.textContent = tr(
+          "At least one rate must be set; use Reset default to remove an override.",
+          "至少填写一项费率；如需移除覆盖请点击恢复默认。"
+        );
+        return;
+      }
+      saveBtn.disabled = true;
+      reloadBtn.hidden = true;
+      statusMsg.className = "muted";
+      statusMsg.textContent = tr("Saving…", "正在保存…");
+      const reqBody = {
+        action: "set",
+        model: item.model,
+        expected_revision: payload.revision,
+        rates: {
+          input: parsedIn.value,
+          output: parsedOut.value,
+          cache: parsedCache.value,
+        },
+      };
+      try {
+        const res = await api("/projects/" + enc + "/model-prices", {
+          method: "POST",
+          body: reqBody,
+        });
+        reportWrite("model-prices/set", "/api/v1/projects/" + pid +
+          "/model-prices", res);
+        renderView();
+      } catch (e) {
+        reportFailure("model-prices/set", e);
+        statusMsg.className = "b-bad";
+        if (e.status === 409) {
+          statusMsg.textContent = tr(
+            "Conflict (409): " + (e.message || "prices changed") +
+            " — reload latest prices before saving again.",
+            "冲突（409）：" + (e.message || "价格已变更") +
+            " — 请重新加载最新价格后再重试。"
+          );
+          reloadBtn.hidden = false;
+        } else {
+          statusMsg.textContent = describeFailure(e);
+        }
+        saveBtn.disabled = false;
+      }
+    });
+
+    editorHost.appendChild(section(
+      tr("Adjust model price · ", "调整模型费用 · ") + item.display_model,
+      [form]
+    ));
+  }
+
+  async function resetGroup(item, btn) {
+    btn.disabled = true;
+    try {
+      const res = await api("/projects/" + enc + "/model-prices", {
+        method: "POST",
+        body: {
+          action: "reset_default",
+          model: item.model,
+          expected_revision: payload.revision,
+        },
+      });
+      reportWrite("model-prices/reset_default", "/api/v1/projects/" + pid +
+        "/model-prices", res);
+      renderView();
+    } catch (e) {
+      reportFailure("model-prices/reset_default", e);
+      clear(editorHost);
+      failInto(editorHost, e, function () { renderView(); });
+      btn.disabled = false;
+    }
+  }
+
+  if (!items.length) {
+    m.appendChild(emptyNote("model prices"));
+    return;
+  }
+
+  const headerRow = el("tr", {}, [
+    tr("Model", "模型"),
+    tr("Input (USD/1M)", "输入 (USD/1M)"),
+    tr("Output (USD/1M)", "输出 (USD/1M)"),
+    tr("Cache (USD/1M)", "缓存读取 (USD/1M)"),
+    tr("Source & version", "来源与版本"),
+    tr("Actions", "操作"),
+  ].map(function (h) { return el("th", { text: h }); }));
+  const rows = [headerRow];
+
+  for (const item of items) {
+    const eff = item.rates_effective || {};
+    const def = item.rates_default || null;
+    const modelCell = [el("code", { text: item.display_model })];
+    if (item.used) modelCell.push(" ", badge(tr("used", "已使用"), "ok"));
+    if (item.aliases && item.aliases.length) {
+      modelCell.push(el("div", {
+        class: "muted",
+        text: item.aliases.join(", "),
+      }));
+    }
+
+    function rateCell(field) {
+      const text = formatUsdRate(eff[field]);
+      const cell = [el("span", {
+        class: text === "unavailable" ? "muted" : "",
+        text: text,
+      })];
+      if (item.source === "project_override" && def) {
+        cell.push(el("div", {
+          class: "muted",
+          text: tr("default: ", "默认：") + formatUsdRate(def[field]),
+        }));
+      }
+      return cell;
+    }
+
+    const sourceCell = [priceSourceBadge(item.source)];
+    if (item.price_version) {
+      sourceCell.push(el("div", {
+        class: "muted",
+        text: item.price_version,
+      }));
+    }
+    if (!item.editable && item.reason) {
+      sourceCell.push(el("div", {
+        class: "muted",
+        text: item.reason,
+      }));
+    }
+
+    const editBtn = el("button", {
+      type: "button",
+      text: tr("Edit", "编辑"),
+      disabled: !item.editable,
+      onclick: function () { openEditor(item); },
+    });
+    const resetBtn = el("button", {
+      type: "button",
+      text: tr("Reset default", "恢复默认"),
+      disabled: !item.editable || !item.can_reset_default,
+      onclick: function () { resetGroup(item, resetBtn); },
+    });
+    const actionsCell = [editBtn, " ", resetBtn];
+    if (!item.editable) {
+      actionsCell.push(el("div", {
+        class: "muted",
+        text: tr("read-only (registered snapshot)", "只读（已注册快照优先）"),
+      }));
+    }
+
+    rows.push(el("tr", {}, [
+      el("td", {}, modelCell),
+      el("td", {}, rateCell("input")),
+      el("td", {}, rateCell("output")),
+      el("td", {}, rateCell("cache")),
+      el("td", {}, sourceCell),
+      el("td", {}, actionsCell),
+    ]));
+  }
+
+  m.appendChild(section(
+    tr("Model price catalog (" + items.length + " groups)",
+       "模型费用目录（" + items.length + " 组）"),
+    [el("table", { class: "list" }, rows)]
+  ));
 }
 
 /* ------------------------------------------------------------------ *

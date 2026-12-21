@@ -84,9 +84,15 @@ the repository root.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
 import json
+import os
+import secrets
+import stat
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 from .errors import ValidationError
 from .usage import (
@@ -113,6 +119,11 @@ OVERRIDE_SOURCE = "project_override"
 
 #: File name of the override catalog inside ``<project_root>/.teamcraft``.
 OVERRIDE_FILENAME = "model_prices.json"
+
+#: Hard bounds for the project override file and rate entries.
+OVERRIDE_MAX_BYTES = 1024 * 1024
+MAX_RATE_MICROUNITS = 10**12
+MAX_MODEL_NAME_LENGTH = 128
 
 #: Closed top-level schema of the override file.
 _OVERRIDE_TOP_KEYS = frozenset(
@@ -305,6 +316,50 @@ def default_price_snapshot(model: str) -> PriceSnapshot | None:
     return default_price_snapshots().get(model)
 
 
+def default_model_groups() -> tuple[dict[str, Any], ...]:
+    """Canonical default model groups with their rates and known aliases."""
+
+    groups: list[dict[str, Any]] = []
+    for canonical, ((inp, out, cache), aliases) in _DEFAULT_RATES.items():
+        groups.append({
+            "model": canonical,
+            "aliases": tuple(aliases),
+            "rates": {"input": inp, "output": out, "cache": cache},
+        })
+    return tuple(groups)
+
+
+def resolve_default_group(model: str) -> tuple[str, tuple[str, ...]] | None:
+    """Resolve a canonical name or alias to ``(canonical, all_group_names)``."""
+
+    if not isinstance(model, str) or not model:
+        return None
+    if model in _DEFAULT_RATES:
+        _, aliases = _DEFAULT_RATES[model]
+        return model, (model, *aliases)
+    for canonical, (_rates, aliases) in _DEFAULT_RATES.items():
+        if model in aliases:
+            return canonical, (canonical, *aliases)
+    return None
+
+
+def expand_model_group(model: str) -> tuple[str, tuple[str, ...]]:
+    """Expand a safe model name to ``(canonical, affected_names)``.
+
+    Built-in default models and any of their known aliases expand to the
+    canonical name plus every known alias in that group.  Custom safe model
+    names affect only that exact model name.
+    """
+
+    if not isinstance(model, str) or not model or len(model) > MAX_MODEL_NAME_LENGTH:
+        raise ValidationError("model name must be a bounded safe identifier")
+    _safe_name(model, "model")
+    resolved = resolve_default_group(model)
+    if resolved is not None:
+        return resolved
+    return model, (model,)
+
+
 def default_cloud_models() -> frozenset[str]:
     """The explicit default cloud-model list (canonical names AND aliases).
 
@@ -345,34 +400,140 @@ def override_path(project_root: str | Path) -> Path:
     return Path(str(project_root)) / ".teamcraft" / OVERRIDE_FILENAME
 
 
-def load_project_price_overrides(
-        project_root: str | Path | None) -> dict[str, PriceSnapshot]:
-    """Strictly parse the project's override file into PriceSnapshots.
+@dataclass(frozen=True)
+class OverrideFileState:
+    """Validated snapshot of a project's ``.teamcraft/model_prices.json``."""
 
-    A missing file (or an unknown/empty project root) returns ``{}`` — there
-    is simply no override.  ANY other failure raises
-    :class:`teamcraft.errors.ValidationError`: the file's contents are never
-    partially applied, printed, logged, or echoed.
-    """
+    exists: bool
+    raw_sha256: str | None
+    price_version: str
+    currency: str
+    source: str
+    observed_at: str
+    models: dict[str, dict[str, int | None]]
+    snapshots: dict[str, PriceSnapshot]
 
-    if project_root is None or str(project_root) == "":
-        return {}
-    path = override_path(project_root)
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValidationError(
+                "the project price override file has duplicate JSON key(s)")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(_value: str) -> Any:
+    raise ValidationError(
+        "the project price override file contains non-finite numbers")
+
+
+def _strict_json_loads(text: str) -> Any:
     try:
-        if not path.is_file():
-            return {}
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as exc:
+        return json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_json_constant,
+        )
+    except ValidationError:
+        raise
+    except (json.JSONDecodeError, ValueError) as exc:
         raise ValidationError(
-            "the project price override file is not valid UTF-8") from exc
+            "the project price override file is not valid JSON") from exc
+
+
+def _read_override_bytes(project_root: str | Path) -> bytes | None:
+    root = Path(str(project_root))
+    tc_dir = root / ".teamcraft"
+    if tc_dir.is_symlink():
+        raise ValidationError(
+            "the project price override directory must not be a symlink")
+    if not tc_dir.exists():
+        return None
+    if not tc_dir.is_dir():
+        raise ValidationError(
+            "the project price override directory is not a directory")
+    path = tc_dir / OVERRIDE_FILENAME
+    if path.is_symlink():
+        raise ValidationError(
+            "the project price override file must not be a symlink")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except FileNotFoundError:
+        return None
     except OSError as exc:
         raise ValidationError(
             "the project price override file cannot be read") from exc
     try:
-        document = json.loads(text)
-    except (json.JSONDecodeError, ValueError) as exc:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValidationError(
+                "the project price override file must be a regular file")
+        if st.st_size > OVERRIDE_MAX_BYTES:
+            raise ValidationError(
+                "the project price override file exceeds the 1 MiB limit")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > OVERRIDE_MAX_BYTES:
+                raise ValidationError(
+                    "the project price override file exceeds the 1 MiB limit")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except ValidationError:
+        raise
+    except OSError as exc:
         raise ValidationError(
-            "the project price override file is not valid JSON") from exc
+            "the project price override file cannot be read") from exc
+    finally:
+        os.close(fd)
+
+
+def read_project_price_override_state(
+        project_root: str | Path | None) -> OverrideFileState:
+    """Strictly read and validate ``<project_root>/.teamcraft/model_prices.json``.
+
+    Missing file (or unknown/empty project root) returns an empty
+    :class:`OverrideFileState` with ``exists=False``.  Symlinks, oversized
+    files, duplicate keys, bad schemas, or secret-shaped content all raise
+    :class:`teamcraft.errors.ValidationError`.
+    """
+
+    if project_root is None or str(project_root) == "":
+        return OverrideFileState(
+            exists=False,
+            raw_sha256=None,
+            price_version=OVERRIDE_PRICE_VERSION,
+            currency=DEFAULT_CURRENCY,
+            source=OVERRIDE_SOURCE,
+            observed_at=DEFAULT_OBSERVED_AT,
+            models={},
+            snapshots={},
+        )
+    raw = _read_override_bytes(project_root)
+    if raw is None:
+        return OverrideFileState(
+            exists=False,
+            raw_sha256=None,
+            price_version=OVERRIDE_PRICE_VERSION,
+            currency=DEFAULT_CURRENCY,
+            source=OVERRIDE_SOURCE,
+            observed_at=DEFAULT_OBSERVED_AT,
+            models={},
+            snapshots={},
+        )
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValidationError(
+            "the project price override file is not valid UTF-8") from exc
+    document = _strict_json_loads(text)
     if not isinstance(document, Mapping):
         raise ValidationError(
             "the project price override file must be a JSON object")
@@ -402,6 +563,7 @@ def load_project_price_overrides(
     models = document.get("models", {})
     if not isinstance(models, Mapping):
         raise ValidationError("price override models must be a JSON object")
+    normalized_models: dict[str, dict[str, int | None]] = {}
     snapshots: dict[str, PriceSnapshot] = {}
     for key, value in models.items():
         _safe_name(key, "price override model")
@@ -414,10 +576,190 @@ def load_project_price_overrides(
                 "price override model rates have unknown field(s)")
         rates = {rate: _nullable_int(value.get(rate), "price override rate")
                  for rate in _RATE_KEYS}
+        normalized_models[key] = rates
         snapshots[key] = _snapshot(
             key, rates, currency=currency, price_version=price_version,
             source=source, observed_at=observed_at)
-    return snapshots
+    return OverrideFileState(
+        exists=True,
+        raw_sha256=hashlib.sha256(raw).hexdigest(),
+        price_version=price_version,
+        currency=currency,
+        source=source,
+        observed_at=observed_at,
+        models=normalized_models,
+        snapshots=snapshots,
+    )
+
+
+def load_project_price_overrides(
+        project_root: str | Path | None) -> dict[str, PriceSnapshot]:
+    """Strictly parse the project's override file into PriceSnapshots.
+
+    A missing file (or an unknown/empty project root) returns ``{}`` — there
+    is simply no override.  ANY other failure raises
+    :class:`teamcraft.errors.ValidationError`: the file's contents are never
+    partially applied, printed, logged, or echoed.
+    """
+
+    return read_project_price_override_state(project_root).snapshots
+
+
+def write_project_price_overrides(
+    project_root: str | Path,
+    models: Mapping[str, Mapping[str, int | None]],
+    *,
+    price_version: str = OVERRIDE_PRICE_VERSION,
+    currency: str = DEFAULT_CURRENCY,
+    source: str = OVERRIDE_SOURCE,
+    observed_at: str | None = None,
+) -> OverrideFileState:
+    """Safely and atomically write ``<project_root>/.teamcraft/model_prices.json``.
+
+    Validates the closed schema, rejects symlinks and secret-shaped content,
+    writes to a ``0o600`` temp file in the same directory with ``fsync``, and
+    replaces the target atomically via ``os.replace``.  Any failure cleans up
+    the temp file and leaves the existing file untouched.
+    """
+
+    if project_root is None or str(project_root) == "":
+        raise ValidationError("project root is required")
+    root = Path(str(project_root))
+    if not root.exists() or not root.is_dir():
+        raise ValidationError("project root must be an existing directory")
+    tc_dir = root / ".teamcraft"
+    if tc_dir.is_symlink():
+        raise ValidationError(
+            "the project price override directory must not be a symlink")
+    if tc_dir.exists() and not tc_dir.is_dir():
+        raise ValidationError(
+            "the project price override directory is not a directory")
+    if not tc_dir.exists():
+        try:
+            tc_dir.mkdir(mode=0o755, exist_ok=True)
+        except OSError as exc:
+            raise ValidationError(
+                "the project price override directory cannot be created") from exc
+        if tc_dir.is_symlink() or not tc_dir.is_dir():
+            raise ValidationError(
+                "the project price override directory is invalid")
+
+    target = tc_dir / OVERRIDE_FILENAME
+    if target.is_symlink():
+        raise ValidationError(
+            "the project price override file must not be a symlink")
+    if target.exists() and not target.is_file():
+        raise ValidationError(
+            "the project price override file must be a regular file")
+
+    stamp = observed_at or datetime.now(timezone.utc).replace(
+        microsecond=0).isoformat()
+    if not isinstance(currency, str) or not _CURRENCY.fullmatch(currency):
+        raise ValidationError(
+            "price override currency must be an ISO-4217 uppercase code")
+    if not isinstance(price_version, str) or not _SAFE_PRICE_VERSION.fullmatch(
+            price_version):
+        raise ValidationError(
+            "price override price_version must be a bounded safe identifier")
+    _safe_name(source, "price override source")
+    if not isinstance(stamp, str):
+        raise ValidationError("price override observed_at must be a string")
+    _parse_time(stamp, "price override observed_at")
+
+    if not isinstance(models, Mapping):
+        raise ValidationError("price override models must be a JSON object")
+    normalized_models: dict[str, dict[str, int | None]] = {}
+    snapshots: dict[str, PriceSnapshot] = {}
+    for key, value in models.items():
+        if not isinstance(key, str) or not key or len(key) > MAX_MODEL_NAME_LENGTH:
+            raise ValidationError("price override model name is invalid")
+        _safe_name(key, "price override model")
+        if not isinstance(value, Mapping):
+            raise ValidationError(
+                "price override model rates must be a JSON object")
+        rate_unknown = sorted(set(value) - _RATE_KEYS)
+        if rate_unknown:
+            raise ValidationError(
+                "price override model rates have unknown field(s)")
+        rates: dict[str, int | None] = {}
+        for rate_key in ("input", "output", "cache"):
+            rate_val = _nullable_int(value.get(rate_key), "price override rate")
+            if rate_val is not None and rate_val > MAX_RATE_MICROUNITS:
+                raise ValidationError(
+                    "price override rate exceeds maximum allowed value")
+            rates[rate_key] = rate_val
+        normalized_models[key] = rates
+        snapshots[key] = _snapshot(
+            key, rates, currency=currency, price_version=price_version,
+            source=source, observed_at=stamp)
+
+    document = {
+        "currency": currency,
+        "models": normalized_models,
+        "observed_at": stamp,
+        "price_version": price_version,
+        "source": source,
+    }
+    _reject_secrets(document, "model_prices_override")
+    encoded = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if len(encoded) > OVERRIDE_MAX_BYTES:
+        raise ValidationError(
+            "the project price override file exceeds the 1 MiB limit")
+
+    tmp_path = tc_dir / f".{OVERRIDE_FILENAME}.tmp.{os.getpid()}.{secrets.token_hex(8)}"
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+             | getattr(os, "O_NOFOLLOW", 0))
+    fd: int | None = None
+    try:
+        fd = os.open(str(tmp_path), flags, 0o600)
+        view = memoryview(encoded)
+        written = 0
+        while written < len(encoded):
+            count = os.write(fd, view[written:])
+            if count <= 0:
+                raise OSError("short write while saving price override file")
+            written += count
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        if target.is_symlink():
+            raise ValidationError(
+                "the project price override file must not be a symlink")
+        os.replace(str(tmp_path), str(target))
+    except ValidationError:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    except OSError as exc:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise ValidationError(
+            "the project price override file could not be written") from exc
+
+    return OverrideFileState(
+        exists=True,
+        raw_sha256=hashlib.sha256(encoded).hexdigest(),
+        price_version=price_version,
+        currency=currency,
+        source=source,
+        observed_at=stamp,
+        models=normalized_models,
+        snapshots=snapshots,
+    )
 
 
 def effective_price_snapshots(
@@ -451,14 +793,23 @@ __all__ = [
     "DEFAULT_OBSERVED_AT",
     "DEFAULT_PRICE_SOURCE",
     "DEFAULT_PRICE_VERSION",
+    "MAX_MODEL_NAME_LENGTH",
+    "MAX_RATE_MICROUNITS",
     "OVERRIDE_FILENAME",
+    "OVERRIDE_MAX_BYTES",
     "OVERRIDE_PRICE_VERSION",
     "OVERRIDE_SOURCE",
+    "OverrideFileState",
     "default_cloud_models",
+    "default_model_groups",
     "default_price_snapshot",
     "default_price_snapshots",
     "effective_price_snapshots",
+    "expand_model_group",
     "is_cloud_model",
     "load_project_price_overrides",
     "override_path",
+    "read_project_price_override_state",
+    "resolve_default_group",
+    "write_project_price_overrides",
 ]
