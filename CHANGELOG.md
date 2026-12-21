@@ -8,6 +8,7 @@
 
 ### Added
 
+- A7（§12.82，`46cfadc`）Classic 与 Next 在任务详情提供人工接管表单，支持 `ready/blocked/failed`，要求 actor、reason 和任务版本，禁止携带 attempt_id。
 - **Claude Phase-2 隔离真实 worker smoke（§12.81）** 终结采集得到 `exact` 用量 `input=2 output=207 total=209 cache=13244`。
 - **Claude worker Phase-2（§12.80）** 按 `message.id` 去重采集终结用量。总量只计非缓存输入与输出，缓存读取单列，`cache_creation_input_tokens` 仅留在 RolloutUsage。新增 Claude 连字符价格别名及 `anthropic/` 前缀形式，费率与版本不变。修复 M1 中 settled worker 补采跳过 Claude 的问题。
 - **A4 Slice 1（§12.79）** 按 D1–D4 方案 A 实现 Claude 真实格式 Phase-1 attestation reader，token 全 NULL。修复 tester_a4_slice1 初审发现的 R1–R3，强制组内 `apiBlockIndex` 从 0 连续递增，通过 `parse_float` 拒绝非有限浮点，并移除对 `serverClassifierRequest` 值的访问。
@@ -40,6 +41,7 @@
 
 ### Changed
 
+- Claude 交互会话（§12.82，`b41359e`）允许同一会话内的单根分支 DAG 和 file-history-delta，忽略 wireIngestContext 的值。主项目补采得到 25 次响应、15601 个非缓存输入输出 tokens，缓存读取 1312472 单列。
 - **用量控制台节省面板同步（`0a81870`、`6459c4a`、`75107f8`、`d971ff3`、`749409d`）**：新版“用量与成本”和经典控制台 Usage 页只在数据可用时展示本地 tokens、云端 tokens、节省预估费用与预估节省比例。比例由 UI 格式化为百分比，API JSON 不含百分号或 `percent`/`pct` 字段。local/cloud 用量标签分别采用绿色和蓝色。静态资源响应为 `Cache-Control: no-store`，新版资源 URL 使用 `?v=20261218b`。
 - **`matches_cloud_attestation` 泛化与时区检查（`8a30725`）**：`teamcraft/providers.py` 的 `matches_cloud_attestation` 泛化为 `harness_ledger/<harness>/<hex64>` 形态并保持 codex/claude 模型范围；`dispatch_routing.py` 时区检查改为 `utcoffset()`。
 - **Codex 默认 `--no-daemon`（`beea156`）**：使 Codex 的 `SessionStart` hook 在新创建的 pane 内运行，而不是继承共享 app-server daemon pane 身份。
@@ -51,6 +53,7 @@
 
 ### Fixed
 
+- Classic Usage（§12.82，`b8be109`）将读取上限从 50 提至 200，主项目第 58 条 Claude worker 记录已可见。超过 200 行仍可能截断。
 - **2026-12-18** A8 解决新任务同时设输入、输出和成本上限时需要手工 seed 的问题，未知用量仍为 NULL。CEO 复跑 173 passed、105 subtests passed。
 
 - **最小 launch 参数的手动云任务检查（`7a9bc44`）**：`teamctl._launch_operation` 对 `kind` 使用守卫读取，避免最小参数或缺少 `kind` 时出现 `AttributeError`，原有 `cloud_task_required` 拒绝语义保持。
@@ -59,6 +62,7 @@
 
 ### Docs
 
+- §12.82 登记主项目补采事件、API 与 Classic Chrome/CDP 只读核验。CEO 三组复跑分别通过 216、21、176 项，atower Qwen4 独立复验通过 216/216 与合成检查 11/11。
 - §12.81 登记 Classic Web 与项目、任务 API 核对结果。Web 显示 6797 microunits（estimated，不含缓存写入的保守下界），账单字段 `cost_microunits=NULL`。
 - §12.80 登记独立只读审查（有条件 PASS）与 CEO 复跑 418 tests OK。API 验证 Classic/Next 所用的分组、节省和估算（17434 microunits，USD，不含缓存写入）。预算验证输入输出扣减和成本未知时保守拒绝。
 - §12.79 登记 CEO 离线复跑 174 tests OK 和双版本真实样本本地只读 smoke（2.1.353 为 `response_count=3`，2.1.348 为 `response_count=9`）。
@@ -80,11 +84,12 @@
 
 ### Notes
 
+- **2026-12-21（§12.82）** A7 部分通过，真实样本仍为 needs_human v2、0 Attempt，完整人工接管与云 E2E 待验。A4 PENDING，双门禁关闭，账单成本 NULL，Web 费用为估算，独立对账及正式 cloud-vs-mixed 对照待验。GAP-7 OPEN，34/34 不变。三个提交登记时未推送，无新 CI 结论。
 - **2026-12-21（§12.81）** 隔离 smoke 未改主库或主 Web 数据。已停止隔离 API 并关闭两个 smoke pane，保留隔离目录和脱敏响应供复核。A4 仍 PENDING。
 - **2026-12-21（§12.80）** M2 仍待人工安全评审，ledger 的 cwd 和时间窗未与 worktree 和 Attempt 交叉校验。A4 PENDING，独立 harness 和云路由门禁关闭，当时尚未做真实 worker smoke、云 E2E 和独立账单对账。
 - **2026-12-21（§12.79）** A4 仍 PENDING。兼容门和独立 harness 门禁关闭，待独立人类安全签字和版本契约评审。真实云 E2E 与账单对账未做，须用户明确授权预算。
 
-- A7 仍部分通过。真实样本未改，仍为 `needs_human`，Web Console 表单未做。完整人工接管及云端 E2E 仍 PENDING，A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 不变。
+- A7 仍部分通过。真实样本未改，仍为 `needs_human`，§12.78 时尚无 Web Console 表单，§12.82 已补齐。完整人工接管及云端 E2E 仍 PENDING，A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 不变。
 - **M6-07** E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），未作为正式成员运行，未复跑 E3–E6 或 E7/E8，云侧仍 PENDING。兼容版本列表仍为空，门禁关闭，GAP-7 OPEN，34/34 不变。
 - **M6-07** 首次 Dev 验证产生越界 `__pycache__`，Diff Gate 拒绝后 Task 进入 `needs_human`。新 Task/Attempt 加 `-B` 后通过。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。
 

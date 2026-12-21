@@ -2596,7 +2596,7 @@ route 行键集为 `credential, provider, sessionId, type`，未读取或输出 
 - `tests/test_recovery_needs_human.py` **18 tests OK**（3.044s）。覆盖三种决定、已有终结 Attempt 时的 blocked/failed、幂等重放零写入、过期版本、错误状态、非法参数、占用中 Attempt、已有 Attempt 请求 ready、依赖未完成、键冲突、过期或跨项目租约、CLI 成功与退出码、API 200/422/409、重放及其他 action 非回归。
 - `PYTHONPATH=tests` 下回归 `tests.test_recovery_m205`、`tests.test_recovery_legacy_missing_report`、`tests.test_b4_approval`、`tests.test_api_m304`、`tests.test_teamctl` 共 **202 tests OK**（23.081s）。`tests.test_install` **23 OK**（3.410s）。未访问外部网络或调用真实模型。
 
-**A7 部分通过。** 未改动真实 Task 或 DB，样本仍为 `needs_human` v2、0 Attempt，等待人工执行恢复。Web Console 尚无表单，后续可对接 `human_reconcile`。审计事件 `recovery.needs_human_reconciled` 未加入 wake 忽略列表，后续 tick 可能产生 1 条去重 CEO Wake。完整人工接管和真实云端 E2E 仍 PENDING。A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 及其他 PENDING/OPEN 均不变。
+**A7 部分通过。** 未改动真实 Task 或 DB，样本仍为 `needs_human` v2、0 Attempt，等待人工执行恢复。当时 Web Console 尚无表单。后续更新（见 §12.82）Classic 与 Next 已对接 `human_reconcile`。审计事件 `recovery.needs_human_reconciled` 未加入 wake 忽略列表，后续 tick 可能产生 1 条去重 CEO Wake。完整人工接管和真实云端 E2E 仍 PENDING。A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 及其他 PENDING/OPEN 均不变。
 
 ### 12.79 A4 Slice 1 Claude 真实格式 Phase-1 attestation reader 实现（2026-12-21，CTO/Dev agy neon + 独立只读审查）
 
@@ -2604,7 +2604,7 @@ route 行键集为 `credential, provider, sessionId, type`，未读取或输出 
 
 **离线探针。** `teamcraft/harness_usage.py` 按以下三类处理真实 JSONL，未知行类型返回 `ledger_unattributed`。原路径与文件安全层及 Codex/OpenCode/Agy 行为不变。已同步 Git 忽略的 `.agents/skills/teamcraft/scripts/core/teamcraft/harness_usage.py`。
 
-- A 类图节点包括 `user`、`attachment`、`assistant`、`system`。仅接受单根严格线性链，要求 uuid 唯一、`isSidechain=false`、时间有效且带时区，拒绝非空 `forkedFromSessionId`。
+- A 类图节点包括 `user`、`attachment`、`assistant`、`system`。当时仅接受单根严格线性链（后续更新见 §12.82，已支持单根分支），要求 uuid 唯一、`isSidechain=false`、时间有效且带时区，拒绝非空 `forkedFromSessionId`。
 - B 类 `api-request-route` 至少一条，每条须满足 `provider="anthropic"` 且 `sessionId==native`。不读取、输出或持久化 `credential` 值。
 - C 类元数据白名单为 `mode`、`permission-mode`、`file-history-snapshot`、`atis-latch`、`last-prompt`、`api-request-shape`、`api-request-blob`、`api-request`、`session-owner`、`ai-title`、`tools-used`、`queue-operation`、`call-started`、`cost-state`。仅 `file-history-snapshot` 可缺 `sessionId`，其余缺失或任何不匹配均拒绝。
 
@@ -2681,7 +2681,7 @@ CEO 复跑共 418 tests OK，`git diff --check` 干净。
 | `tests.test_worker_settled_wake tests.test_claude_usage tests.test_usage_api_claude tests.test_teamctl tests.test_harness_usage` | 215 tests OK（18.303s） |
 | `tests.test_claude_attestation tests.test_providers_attested tests.test_model_prices tests.test_strict_budget_p3 tests.test_agy_usage tests.test_opencode_usage tests.test_usage_m504 tests.test_api_m302` | 203 tests OK（20.044s） |
 
-**A4 仍 PENDING**。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness 与 cloud route 门禁均关闭。人类安全评审、真实 cloud transport E2E、独立账单对账与正式 cloud-vs-mixed 对照仍 PENDING。独立临时项目的真实 Claude worker smoke 尚未执行，须用户明确授权预算。主 Web 对应库尚无 Claude worker Attempt 终结采集记录，因此不显示 Claude 行，不手工灌库或伪造零值。无 Schema 变更，未修改真实 A7/A4 样本或运行库。GAP-7 OPEN，34/34 不变。
+**A4 仍 PENDING**。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness 与 cloud route 门禁均关闭。人类安全评审、真实 cloud transport E2E、独立账单对账与正式 cloud-vs-mixed 对照仍 PENDING。独立临时项目的真实 Claude worker smoke 尚未执行，须用户明确授权预算。当时主 Web 尚无 Claude worker 终结采集记录。后续更新（见 §12.82）主项目已补采真实用量并显示。无 Schema 变更，未修改真实 A7/A4 样本或运行库。GAP-7 OPEN，34/34 不变。
 
 **后续更新（2026-12-21，见 §12.81）** 用户授权后在隔离项目完成真实 Claude worker smoke，采集→Classic Web 显示全链路已验证；主库/主 Web 数据未改，A4 仍 PENDING，门禁/云 E2E/账单对账不变。
 
@@ -2717,4 +2717,67 @@ CEO 复跑共 418 tests OK，`git diff --check` 干净。
 - 清理：停止隔离 API（PID 已终止）、关闭 Claude worker pane `w9:p4D` 与 smoke CEO pane `w9:p4C`；保留隔离项目目录与脱敏 JSON 响应供复核。
 
 #### 边界
-- 仅隔离项目与本地 Claude Code 交互 TUI smoke；未改主 DB/主项目 Web 数据；未打开 `CLAUDE_COMPATIBLE_VERSIONS`/cloud route gate；未做真实 TeamCraft cloud transport E2E/账单对账；`cost_microunits` 保持 NULL，Web 费用为不含 cache_creation 的 estimated 保守下界；主 Web 仍无 Claude 行，须待主库实际 Claude worker Attempt 终结采集。**A4 仍 PENDING**，独立人类安全评审与签字、真实云 E2E 和独立账单对账均待完成，GAP-7 OPEN，34/34 不变。
+- 仅隔离项目与本地 Claude Code 交互 TUI smoke；未改主 DB/主项目 Web 数据；未打开 `CLAUDE_COMPATIBLE_VERSIONS`/cloud route gate；未做真实 TeamCraft cloud transport E2E/账单对账；`cost_microunits` 保持 NULL，Web 费用为不含 cache_creation 的 estimated 保守下界；隔离验证时主 Web 尚无 Claude 行。**A4 仍 PENDING**，独立人类安全评审与签字、真实云 E2E 和独立账单对账均待完成，GAP-7 OPEN，34/34 不变。
+
+**后续更新（见 §12.82）** 用户单次授权 Claude Code 在主项目开发 A7 表单，修复交互分支解析后已补采真实 worker 用量，主项目 Classic Web 已可见。
+
+### 12.82 A7 Web 人工接管表单、主项目真实 Claude worker 用量与交互 DAG 修复（2026-12-21）
+
+#### 主项目执行与表单（`46cfadc`）
+
+用户仅本次授权 Claude Code 担任 Dev。主仓库成员 `claude_dev_a7web` 使用 Claude Code 2.1.353 / Opus 5.5（`kind=claude`，来源 `herdr:claude`，pane `w9:p4F`，native session `0228f6e8-71c7-47ae-b9fc-6314c12bc9d0`）实现两套表单。Task `e1c7a2bd-5c8f-4271-a905-de5a75b4fc5e` 的 Attempt `2cdd6a49-a6ff-4773-b4aa-abbfeaab741e` 从 `2026-12-21T07:16:07.443063+00:00` 运行至 `2026-12-21T07:21:39.394716+00:00`，经 `teamctl complete --force` 收尾。
+
+两端均向 `POST /tasks/{id}/commands` 提交 `{action:"human_reconcile", expected_version, actor, reason, resolution}`，**不含 `attempt_id`**。actor 和 reason 必填。API 最终裁定前置条件，`ready` 要求 0 Attempt 且依赖全部 DONE，`blocked` 和 `failed` 允许已终结 Attempt。
+
+- Classic 的 `viewTaskDetail` 在 `taskCommands(task)` 后挂载 `humanReconcileForm(task)`。仅 `needs_human` 启用，其他状态禁用并说明原因。actor 默认 `web-console`，版本取 `task.version`。现有 guarded `api()` 自动加入 Authorization、Content-Type、X-CSRF-Token 和 Idempotency-Key。成功调用 `reportWrite` 和 `renderView()`，失败调用 `reportFailure` 和 `failInto`。未增加危险 DOM 写入或外链。
+- Next 的 `taskDetails(task)` 仅为 `needs_human` 追加 `reconcileForm(task)`。先 GET `/tasks/{id}` 获取最新版本，加载期间禁用提交，读取失败不发送命令。校验 actor、reason、resolution，显式设置 Content-Type、X-CSRF-Token 和 Idempotency-Key，相同请求体复用键。成功关闭弹窗并 `refresh()`，失败显示错误并恢复按钮。中英文各新增 9 个 `task.reconcile.*` 键。
+
+主项目 Classic 经 headless Chrome/CDP 只读检查，真实任务 `3f1748c0-05b0-4413-bf03-d4b8b70332fe` 的 `ready/blocked/failed` 选择框与 `Submit human reconcile` 按钮均启用。**未提交表单，样本保持 `needs_human` v2、0 Attempt。**
+
+#### 首次采集失败与交互 DAG 修复（`b41359e`）
+
+自动终结事件 `usage.collection_finalized` seq15094 记录 `status=unavailable`、`reason_code=ledger_invalid`。真实 TUI 会话有一个根、两个各带两个子节点的父节点，还包含无 sessionId 的 `file-history-delta` 和 assistant 顶层键 `wireIngestContext`，超出旧线性链与字段约束。
+
+`dev_claude_p2_dagfix`（agy，`gemini-4-neon-medium`）按 CTO D4 方案 B 修改 `teamcraft/harness_usage.py`，并同步 Git 忽略的 bundled core 副本。
+
+- 单根无环树/DAG 的首个图节点要求 `parentUuid=None`，后续父引用必须是已出现的图节点 uuid 字符串。允许共享父节点。uuid 唯一，时间有效，`sessionId==native`、`isSidechain is False`、`forkedFromSessionId is None`。拒绝多根、悬空父、前向引用、自环、重复 uuid、sidechain、fork 与跨会话数据。
+- `_CLAUDE_METADATA_TYPES` 增加 `file-history-delta`。`_CLAUDE_METADATA_OPTIONAL_SESSION_ID` 仅允许 `file-history-snapshot` 与 `file-history-delta` 省略 sessionId，若提供仍须匹配 native。assistant 仅允许 `wireIngestContext` 键存在，不读取、不校验、不投影其值。
+
+#### CEO 补采与持久账本
+
+```sh
+teamctl usage-recollect --actor ceo --reason "M6 Phase-2 real Claude worker interactive session collection after DAG/legacy metadata fix" 2cdd6a49-a6ff-4773-b4aa-abbfeaab741e
+```
+
+| 序号 | 事件 | 核对字段 |
+|---|---|---|
+| 15621 | `usage.session_binding` | `evt-session-binding-3b064cc4054571562dc0a4c64a81fb644e0240ab`，digest `c6062bdd11e0cdc3f954ee0575f5b0514abadb51834825f47e94fdd6a22acc39` |
+| 15622 | `usage.recorded` | `usage_id=usage-2772cbaf303061f49669f33e9b029100d5b8a257`，`record_digest=2772cbaf303061f49669f33e9b029100d5b8a257e2b2ed39153d2e8af4565f32` |
+| 15623 | `usage.collection_reconciled` | `actor=ceo`，`status=exact`，引用上一行同一 usage_id，`superseded_status=unavailable`，`superseded_reason_code=ledger_invalid`，`supersedes_event_id=evt-ucf-bb56864b3d8342df9788830b51601bcf9e06c6ed` |
+
+seq15622 的 `recorded_at=2026-12-21T07:20:25.840000+00:00`，`role=worker`、`source=harness_session_ledger`、`harness=claude`、`provider=anthropic`、`model=claude-opus-5-5`、`precision=exact`。共 `response_count=25`，`input_tokens=50`、`output_tokens=15551`、`total_tokens=15601`，另计 `cache_tokens=1312472`。存储的 `locality`、`cost_microunits`、`currency`、`price_version` 均为 NULL。API 按 Claude harness 将 locality 投影为 `cloud`。
+
+#### API 与 Classic Usage（`b8be109`）
+
+- 主项目 62 条记录时，`/api/v1/projects/558a2f45-bdb4-4e04-a1c8-8fcbd0ea1b52/usage?limit=200` 返回上述 exact 记录，`by_harness.claude.record_count=1`，与 `/tasks/{tid}/usage` 一致。项目级 `estimates.exact_cloud_cost.cost_microunits=171671713` 为 USD 估算（`openrouter-2026-12-18`），覆盖 52 条 exact cloud，排除 1 条 unavailable cloud，不能作为 Claude 单条账单。
+- API 从旧到新排序，Claude 位于第 58 行（index 57）。Classic `viewUsage` 将 limit 从 50 提至 200，与 Next 一致，同步 `tests/test_web_m505.py` 静态断言，未增加过滤、危险 DOM 写入或外链。headless Chrome/CDP 确认 `showing 62 of 62 rows in scope`，可见 `worker claude / claude-opus-5-5 cloud exact exact harness_session_ledger input=50 output=15551 total=15601 cache=1312472 unavailable [unavailable] unknown usage-2772cbaf303061f496...`。Classic 仍无 offset 或分页控件，超过 200 行时最新记录可能落在窗口外。
+
+#### 验证证据
+
+- 新增 `tests/test_web_a7_reconcile_form.py`（254 行），覆盖双端静态接线、`node --check` 和 FastAPI 契约。三个合法 resolution 各返回 200，携带 attempt_id 或非法 resolution 返回 422，旧版本返回 409。
+- `tests/test_claude_attestation.py` 和 `tests/test_claude_usage.py` 合成 2.1.353 交互树，覆盖上述元数据与分支、Phase-1 token 全 NULL、Phase-2 正确求和、unread dict 断言和全部图负例（含外部会话 delta）。
+- CEO 以 `PYTHONPATH=tests PYTHONDONTWRITEBYTECODE=1 .teamcraft/venv/bin/python -B -m unittest` 复跑以下模块（省略 `tests.` 前缀）。各组有重叠，分别计数。
+
+| 模块 | 结果 |
+|---|---|
+| test_web_a7_reconcile_form、test_web_m305、test_web_m505、test_claude_attestation、test_claude_usage、test_providers_attested、test_harness_usage、test_recovery_needs_human | 216 tests OK（12.297s） |
+| test_web_m306 | 21 tests OK（48.749s） |
+| test_claude_attestation、test_claude_usage、test_providers_attested、test_harness_usage、test_usage_api_claude、test_model_prices、test_strict_budget_p3 | 176 tests OK（2.998s） |
+
+独立 tester `tester_a7_dag_q4b` 使用用户指定的 atower 本地 `qwen4/Qwen4-35B-A3B`（opencode，report_only，session `ses_d687b3359ffeIcYY8WzfXpSFN6`）只读复验 **PASS**。强制套件 216/216，verbose 确认新增用例执行且无跳过。独立合成复现 11/11，含分支接受、上述八类拒绝及 wireIngestContext 不读取、不投影。无 Critical/High/Medium/Low 缺陷。验证时工作树及 index 干净，领先 origin/main 三个提交，未写字节码。四项 INFO 为确定性幂等键重放、Next 读取版本失败时阻止提交、按设计计入已放弃分支的 tokens、Usage 无 offset 控件。
+
+#### 验收边界
+
+- **A7 部分通过**。Core/CLI/API 恢复路径与双 Web Console 表单均已补齐，已有离线测试与 Classic 真浏览器只读证据。真实样本尚未人工恢复，完整人工接管及真实云侧 E2E 仍 PENDING。
+- **A4 PENDING**。`CLAUDE_COMPATIBLE_VERSIONS` 为空，独立 harness 与 cloud route 门禁关闭。Slice 2 独立人类安全评审与签字（含 M2 残余评审）、Slice 3 版本契约与开门、Slice 4 真实 Claude cloud transport E2E 与独立账单对账均未完成。正式 cloud-vs-mixed 对照仍 PENDING。
+- 无 schema 变更，未手工灌库或伪造用量、账单，无 host-trusted receipt。Web 费用仍为 estimated。A5 BLOCKED、M5-06 正式本地对照 DEFERRED、GAP-7 OPEN、**34/34 不变**。登记时三个提交尚未推送，无新 CI 结论。
