@@ -2671,7 +2671,7 @@ async function viewUsage(m) {
   let proj, ceo, err = null;
   try {
     const results = await Promise.all([
-      api("/projects/" + encodeURIComponent(pid) + "/usage?limit=50" + filters),
+      api("/projects/" + encodeURIComponent(pid) + "/usage?limit=200" + filters),
       api("/projects/" + encodeURIComponent(pid) + "/ceo/usage").catch(
         function () { return { data: null }; }),
     ]);
