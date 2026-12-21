@@ -2,8 +2,8 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），未作为正式成员运行。§12.80 已离线完成 Phase-2 Claude worker 终结用量采集、界面显示与预算扣减。Claude CEO 沿用 wake 投影。门禁仍关闭，云侧仍 PENDING。 |
-| A4 云路径 | **PENDING**。§12.77 设计评审已完成，采用 D1–D4 方案 A。§12.79 记录了 Slice 1 真实格式 Phase-1 reader 的实现。离线验收和本机 2.1.348、2.1.353 真实样本只读 smoke 均通过。独立人类安全评审与签字仍 PENDING。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，§12.80 的 Phase-2 离线验证未开放独立 harness 或云路由门禁，真实 worker smoke、真实云 E2E 与独立账单对账仍 PENDING。 |
+| 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），该次复验未作为正式成员运行。§12.80 已离线完成 Phase-2 Claude worker 终结用量采集、界面显示与预算扣减。Claude CEO 沿用 wake 投影。用户授权后，Claude Code 2.1.353 在隔离项目完成真实 worker smoke（§12.81），用量采集到 Classic Web 显示全链路通过。主库和主 Web 数据未改。门禁仍关闭，云侧仍 PENDING。 |
+| A4 云路径 | **PENDING**。§12.77 设计评审已完成，采用 D1–D4 方案 A。§12.79 记录了 Slice 1 真实格式 Phase-1 reader 的实现。离线验收和本机 2.1.348、2.1.353 真实样本只读 smoke 均通过。独立人类安全评审与签字仍 PENDING。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，§12.80 的 Phase-2 离线验证未开放独立 harness 或云路由门禁。§12.81 隔离真实 worker smoke 已通过，真实云 E2E 与独立账单对账仍 PENDING。 |
 | 路线图条目 | M0 review §9.6 M6-06（Claude 行已转 M6-07，§12.46）；依赖 M1-08、M2-09、M3-06、M4-04、M5-03 |
 | 真实 Claude leg | M0 评审 §12.74。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实云端 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。 |
 | 历史暂停记录 | **`DEFERRED`（2026-12-20 用户确认暂不做；本机 Claude Code `no_credential` / `"Not logged in · run /login"`，E2–E6 真实云端 leg 当时待操作者登录后重启；见第 4、5 节）** |

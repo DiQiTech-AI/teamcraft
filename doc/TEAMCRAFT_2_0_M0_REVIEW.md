@@ -2682,3 +2682,39 @@ CEO 复跑共 418 tests OK，`git diff --check` 干净。
 | `tests.test_claude_attestation tests.test_providers_attested tests.test_model_prices tests.test_strict_budget_p3 tests.test_agy_usage tests.test_opencode_usage tests.test_usage_m504 tests.test_api_m302` | 203 tests OK（20.044s） |
 
 **A4 仍 PENDING**。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness 与 cloud route 门禁均关闭。人类安全评审、真实 cloud transport E2E、独立账单对账与正式 cloud-vs-mixed 对照仍 PENDING。独立临时项目的真实 Claude worker smoke 尚未执行，须用户明确授权预算。主 Web 对应库尚无 Claude worker Attempt 终结采集记录，因此不显示 Claude 行，不手工灌库或伪造零值。无 Schema 变更，未修改真实 A7/A4 样本或运行库。GAP-7 OPEN，34/34 不变。
+
+**后续更新（2026-12-21，见 §12.81）** 用户授权后在隔离项目完成真实 Claude worker smoke，采集→Classic Web 显示全链路已验证；主库/主 Web 数据未改，A4 仍 PENDING，门禁/云 E2E/账单对账不变。
+
+### 12.81 Claude Phase-2 隔离真实 worker smoke（2026-12-21，采集→Web 全链路）
+
+- 用户授权：在隔离项目跑一次最小 Claude worker，并验证采集→Web 显示全链路。
+- 隔离项目：`/private/var/folders/bs/5n8mn8f15_5bvg28xlsw65b00000gp/T/tc-claude-p2-smoke.YRnPsb`（git initial `8df3454`；由当前仓库 `scripts/install.sh` 安装 117 changes，含 Phase-2 代码）
+- 项目 ID：`d5ef5752-494e-4650-8a64-3fffdd6d1c32`
+- 主项目 `.teamcraft/teamcraft.db` 未写入；清理后主 Herdr workspace 仅余原 CEO pane。
+
+#### 环境与角色
+- CEO：`smoke_ceo`（Codex，`gpt-6.3-astra`，native session `01a2976e-b3f2-7672-ac82-6acb11180043`，protocol 1.1.0/256baa3f…6451，initialized/assumed_default）；仅用于满足 TeamCraft CEO 初始化门（未调用 Claude 作为 CEO）。
+- Claude worker：`claude_worker_smoke2`（Claude Code `2.1.353`，Opus 5.5，实际交互 TUI worker；native session `3b441292-de3b-4715-b6a3-41741f2042ef`，source `herdr:claude`，pane `w9:p4D`，terminal `term_6631f89b0f6f58d`）
+  - Task `f6cc10b3-476d-4ff2-be12-10537fb73873`，Attempt `b654eb01-9143-4970-873e-350e0af2d90c`（read-only developer，report_only）
+  - 提示：最小只读 smoke，回复 `CLAUDE_WORKER_SMOKE_OK` 且不修改文件；实际 pane 输出 `CLAUDE_WORKER_SMOKE_OK`
+  - `member.native_window` seq64 → `member.native_verified` seq69（harness=claude/source=herdr:claude）→ `prompt_submitted`
+  - Attempt started `2026-12-21T07:09:59.402556+00:00`，finished `2026-12-21T07:10:17.597644+00:00`（通过 `teamctl complete claude_worker_smoke2 --force`，非手工改库）
+
+#### 采集结果（自动终结采集）
+- `usage.collection_requested` seq75 → `member.completed` seq76 → `usage.session_binding` seq77 → `usage.recorded` seq78 → `usage.collection_finalized` seq79
+- 会话文件：`~/.claude/projects/-private-var-folders-bs-5n8mn8f15-5bvg28xlsw65b00000gp-T-tc-claude-p2-smoke-YRnPsb/3b441292-de3b-4715-b6a3-41741f2042ef.jsonl`
+- ledger digest：`fb0645cb1b1a89162d02362e42873efef88aa24cf89471c90c2ef4b8ca328a3d`
+- `usage.recorded`（exact）：`role=worker`, `source=harness_session_ledger`, `harness=claude`, `provider=anthropic`, `model=claude-opus-5-5`, `input_tokens=2`, `output_tokens=207`, `total_tokens=209`, `cache_tokens=13244`, `response_count=1`, `cost_microunits=null`, `currency=null`, `price_version=null`, `locality` 存储 null（读取投影按 `claude` cloud harness 归类 `cloud`）
+- `usage.collection_finalized`：`status=exact`, `reason_code=collected`, `usage_id=usage-94ae2cd72d96ee0c0aaacd4cbb60f1c695f1eb82`
+- 任务 Task 状态最终 `verifying`（worker_reported_done；未做 verifier/commit/local accept，符合 read-only smoke 范围）
+
+#### Web/API 显示验证
+- 启动隔离 API（`teamcraft.api --project-root <smoke> --host 127.0.0.1 --port 8766`，仅 local loopback）并用 HEADLESS Chrome（通过 CDP 驱动真实 Classic console，登录后选择隔离项目）验证：
+  - 登录后 Usage 页显示 `claude / claude-opus-5-5`、`cloud` 标签、`worker`、`exact`、`harness_session_ledger`、`input=2 output=207 total=209 cache=13244`、`usage-94ae2cd7…`
+  - Savings panel（estimated）显示 `Cloud tokens 209`、`Estimated cloud cost (estimated) 6797 microunits (~$0.0068 USD)`、exact-only estimated note
+  - `/api/v1/projects/{pid}/usage` 返回 `record_count=1`、item locality=cloud/precision=exact/provider=anthropic/model=claude-opus-5-5；`breakdown.by_harness["claude"].record_count=1`；`estimates.exact_cloud_cost.cost_microunits=6797`（estimated, USD, openrouter-2026-12-18）；`data_quality.counts.exact=1`
+  - `/api/v1/tasks/{tid}/usage` 返回 totals input=2/output=207/total=209/cache=13244；estimated exact_cloud 6797 microunits
+- 清理：停止隔离 API（PID 已终止）、关闭 Claude worker pane `w9:p4D` 与 smoke CEO pane `w9:p4C`；保留隔离项目目录与脱敏 JSON 响应供复核。
+
+#### 边界
+- 仅隔离项目与本地 Claude Code 交互 TUI smoke；未改主 DB/主项目 Web 数据；未打开 `CLAUDE_COMPATIBLE_VERSIONS`/cloud route gate；未做真实 TeamCraft cloud transport E2E/账单对账；`cost_microunits` 保持 NULL，Web 费用为不含 cache_creation 的 estimated 保守下界；主 Web 仍无 Claude 行，须待主库实际 Claude worker Attempt 终结采集。**A4 仍 PENDING**，独立人类安全评审与签字、真实云 E2E 和独立账单对账均待完成，GAP-7 OPEN，34/34 不变。
