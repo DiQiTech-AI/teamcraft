@@ -2462,6 +2462,8 @@ Claude pane 真实收到 bootstrap prompt 并处理（command confirmed/submitte
 - E3–E6 运行固定/记录为 Claude Code `2.1.348`（binary sha256 `a95db1e78c6bc8c8554f5b88f3db8876b0990f60947bfc394bfd6aab237dedfc`；保留版本文件仍存在且哈希一致）。
 - 复核时 `which claude` 已指向 `~/.local/share/claude/versions/2.1.353`（`claude --version` = `2.1.353 (Claude Code)`，binary sha256 `c4b5965ddbc5a048f030e4a4ffc7afe572c85de113ecaf26f1ed1dbe2b125de5`）。本次 E7/E8 未在 2.1.353 上重跑 E1/E2 发现或真实调用；不宣称 2.1.353 已验证。
 
+**后续更新（2026-12-21，见 §12.76）** 2.1.353 已完成直接 CLI E1/E2 最小发现复验（未作为正式成员；E3–E6 仍绑定 2.1.348），门禁/云侧 PENDING 不变。
+
 #### 复核结论与边界
 
 - E7：PASS（同一场景 real/mock 分栏成立，不合并）
@@ -2469,3 +2471,44 @@ Claude pane 真实收到 bootstrap prompt 并处理（command confirmed/submitte
 - 本次补跑不改变：`CLAUDE_COMPATIBLE_VERSIONS` 仍为空、运行时门禁仍关闭；TeamCraft Claude cloud transport、真实 attestation reader/contract E2E、独立账单对账、正式 cloud-vs-mixed 对照仍 PENDING；GAP-7 OPEN；34/34 里程碑统计不变。
 - 环境观察：当前默认 `claude` 已为 2.1.353（未验证）；E3–E6 证据绑定 2.1.348（保留二进制哈希一致）。
 - 独立只读 tester `tester_m607_e7e8`（Codex `gpt-6.3-astra`）除上述默认版本升级外，未发现与既有证据不一致项。
+
+### 12.76 M6-07 Claude Code 2.1.353 E1/E2 最小发现复验（2026-12-21，CTO/Dev agy neon + CEO 宿主机复核）
+
+CTO `cto_claude353` 与 Dev `dev_claude353` 按用户要求均使用 agy `gemini-4-neon-medium`。本地记录见 `.teamcraft/claude_m607_353_validation.md`。Dev 完成 E2 静态核对，标准沙箱禁止访问 `~/.local/share/claude`、`~/.claude` 及出网，真实调用在启动时即被阻断（BLOCKED，rc 127，未产生会话）。Dev 未绕过沙箱，未写仓库 tracked 文件。CEO 在授权宿主机 shell（agy 沙箱外）补跑一次真实 CLI 并复核 JSONL，临时目录保留供复核。
+
+#### E1（CTO 只读确认，CEO 宿主机复核，通过）
+- `/Users/baiyu10/.local/bin/claude` → `/Users/baiyu10/.local/share/claude/versions/2.1.353`
+- `claude --version`：`2.1.353 (Claude Code)`
+- binary sha256：`c4b5965ddbc5a048f030e4a4ffc7afe572c85de113ecaf26f1ed1dbe2b125de5`
+- `claude auth status`（仅白名单字段）：`{"loggedIn": true, "authMethod": "oauth_token", "apiProvider": "firstParty"}`
+
+#### E2（Dev 安装 + 字节/协议静态核对，通过；CEO 复核临时目录存在）
+- 临时项目：`/var/folders/bs/5n8mn8f15_5bvg28xlsw65b00000gp/T/tc-claude-m607-353.N5kYOm`（canonical `/private/var/...` 同路径）
+- `scripts/install.sh --target`：rc 0，117 changes；`.claude/skills/{teamcraft,teamcraft-ceo}` 与 `.agents/skills/...` `diff -rq` rc 0；无 symlink；`CLAUDE.md` 第 1 行为 `<!-- teamcraft-managed: claude-instructions v1 -->`
+- `discover_protocol(tmp, "claude")` = `1.1.0 / 256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451`，与 manifest 一致
+
+#### CEO 宿主机真实 `claude -p` 最小发现（2026-12-21T05:09:35–05:09:47Z，单次，通过）
+- 命令：在临时项目 cwd 运行
+  `/Users/baiyu10/.local/bin/claude -p --output-format json --tools Read,Skill --allowedTools=Read,Skill -- 'Load the project teamcraft-ceo skill, read its pinned CEO_PROTOCOL.md / protocol.manifest.json, and return ONLY compact JSON: {"loaded": true, "protocol_version": "<ver>", "sha256": "<hex>"}. Do not modify any files.'`
+- 结果：rc 0；`is_error=false`；`subtype=success`；`stop_reason=end_turn`；`num_turns=5`；`duration_ms=9439`；`duration_api_ms=8594`；`permission_denials=[]`
+- `session_id`：`3ad264dd-41c8-46a8-a36e-6ab826567241`
+- 模型：`claude-opus-5-5`（provider `firstParty`，costBasis `list`）
+- `total_cost_usd`：`0.0665888`
+- usage：`input_tokens=8`、`cache_creation_input_tokens=9831`、`cache_read_input_tokens=19509`、`output_tokens=675`（其中 thinking 275）
+- `result`：`{"loaded":true,"protocol_version":"1.1.0","sha256":"256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451","hash_verified":false}`
+  - 观察：模型在要求的 3 个字段外额外返回 `"hash_verified":false`；`loaded/protocol_version/sha256` 与 canonical/manifest 精确一致，实际工具调用已 Read manifest 与 protocol，未修改文件。不据此把 `hash_verified` 当作受信回执。
+
+#### 会话 JSONL 与全局技能核对（通过）
+- 会话文件：`/Users/baiyu10/.claude/projects/-private-var-folders-bs-5n8mn8f15-5bvg28xlsw65b00000gp-T-tc-claude-m607-353-N5kYOm/3ad264dd-41c8-46a8-a36e-6ab826567241.jsonl`（127,006 bytes）
+- attachment `skill_listing`：`skillCount=20`，`names` 包含 `teamcraft` 与 `teamcraft-ceo`
+- attachment `instructions`：`files` 含 `<tmp>/CLAUDE.md`（`type=Project`），内容为受管薄指针
+- 工具调用：仅 `Skill(teamcraft-ceo)` ×2 与 `Read(protocol.manifest.json)` ×2、`Read(CEO_PROTOCOL.md)` ×2；无 Write/Edit；`permission_denials=[]`
+- `~/.claude/skills` 仅 `oneskill-recommend-search`、`oneskill-version-manager`、`skill-recommender`，无 teamcraft 干扰
+
+#### 结论与边界
+- **2.1.353 E1/E2 最小发现复验 PASS**（直接 CLI、隔离临时项目；E1 固定版本证据 + E2 安装/协议/Skill/CLAUDE.md 发现 + 单次真实 CLI 闭环）。
+- 仅直接 CLI 测试，未作为正式 TeamCraft 成员（未创建 Claude pane/CEO/worker，未写 TeamCraft 运行库）；不宣称 2.1.353 已完成 E3–E6、E7/E8 或 cloud/transport/attestation 验证。
+- 未修改 `CLAUDE_COMPATIBLE_VERSIONS`（仍为空）、未放宽门禁、未修改全局配置或仓库 tracked 文件。
+- 2.1.348 历史 E1–E6 证据及 2.1.353 未跑正式成员的旧结论按历史保留；本补充仅更新 2.1.353 直接 CLI E1/E2 最小复验事实。
+- 2.1.348 的 E1/E2 见 §12.74 与 `.teamcraft/claude_m607_discovery_validation.md`，正式成员 E3–E6 仍绑定 2.1.348。§12.75 的 E7/E8 补跑单独登记。
+- TeamCraft Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账和正式 cloud-vs-mixed 对照仍 PENDING。GAP-7 OPEN，34/34 不变。

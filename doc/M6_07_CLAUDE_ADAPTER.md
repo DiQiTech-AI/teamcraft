@@ -2,7 +2,7 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。E3–E6 证据绑定 2.1.348，复核时默认 `claude` 已升级至 2.1.353（未验证）。 |
+| 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），未作为正式成员运行。门禁仍关闭，云侧仍 PENDING。 |
 | 路线图条目 | M0 review §9.6 M6-06（Claude 行已转 M6-07，§12.46）；依赖 M1-08、M2-09、M3-06、M4-04、M5-03 |
 | 真实 Claude leg | M0 评审 §12.74。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。 |
 | 历史暂停记录 | **`DEFERRED`（2026-12-20 用户确认暂不做；本机 Claude Code `no_credential` / `"Not logged in · run /login"`，E2–E6 真实云端 leg 当时待操作者登录后重启；见第 4、5 节）** |
@@ -104,6 +104,8 @@
 ## 4. 当前状态（2026-12-21）
 
 M0 评审 §12.74 记录了两次独立测试。直接 CLI 的 `skill_listing` 包含两项项目技能。正式 CEO `claude_ceo_m607` 以 native 身份初始化（`assumed_default`，无 host-trusted receipt），处理 Wake 至 `processed`。Dev `dev_e6_agy2` 首次通过的交付对应 Task `6228e80f…`、提交 `8057b174`。此前 Task `9f14b45a…` 因未授权的字节码缓存进入 `needs_human`，新 Task 使用 `-B` 通过验证。直接启动未扩大 router/probe 版本契约。
+
+同日 E7/E8 补跑通过（§12.75）。§12.76 仅确认 2.1.353 在隔离临时项目通过直接 CLI E1/E2 最小发现复验，未跑正式成员 E3–E6，也未在该版本复跑 E7/E8。E3–E6 仍绑定 2.1.348，兼容版本列表为空，门禁关闭，云侧仍 PENDING。
 
 ### 4.1 初始状态（2026-11-27，历史快照）
 

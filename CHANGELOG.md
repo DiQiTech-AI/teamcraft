@@ -8,6 +8,7 @@
 
 ### Added
 
+- **M6-07** 2026-12-21 Claude Code 2.1.353 在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），单次 CLI 报告成本 `$0.0665888`。
 - **M6-07** 2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。
 
 - **2026-12-18** 本地提交 `0dd7f07` 新增 `teamctl task-usage-baseline --task-id ID --actor ACTOR --reason REASON`。首次写入 `budget_baseline` 要求无 Attempt、无 usage，事件保留审计信息，重放幂等。
@@ -52,6 +53,7 @@
 
 ### Docs
 
+- **M6-07** §12.76 登记 JSONL 中的两项项目技能、项目级 `CLAUDE.md` 和 Skill/Read 调用。协议版本与摘要匹配，模型额外返回的 `"hash_verified":false` 不作为受信回执。
 - **M6-07** §12.75 登记独立只读复核及离线 130 tests OK，协议与 manifest 均为 7/7 MATCH，0 DRIFT。
 - **M6-07** M0 评审 §12.74 登记 Wake `f638d78e`（processed）、Attempt `b3e9f929` 和本地提交 `8057b174`（验证 pass、审批 accept）。
 
@@ -67,7 +69,7 @@
 
 ### Notes
 
-- **M6-07** E3–E6 证据绑定 2.1.348，复核时默认 `claude` 已升级至 2.1.353（未验证）。兼容版本列表仍为空，门禁关闭，GAP-7 OPEN，34/34 不变。
+- **M6-07** E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），未作为正式成员运行，未复跑 E3–E6 或 E7/E8，云侧仍 PENDING。兼容版本列表仍为空，门禁关闭，GAP-7 OPEN，34/34 不变。
 - **M6-07** 首次 Dev 验证产生越界 `__pycache__`，Diff Gate 拒绝后 Task 进入 `needs_human`。新 Task/Attempt 加 `-B` 后通过。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。
 
 - **2026-12-18** A4 Claude 格式不兼容，门禁关闭。A5 账单对账阻塞，正式对照 PENDING。A7 样本在首次云审批前尚无 Attempt，缺少适用的恢复路径和产品 CLI 表单化入口，仍处于 `needs_human`。
