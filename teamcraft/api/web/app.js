@@ -495,19 +495,28 @@ function forgetToken() {
   location.reload();
 }
 
+let projectsSeq = 0;
+
 async function loadProjects(seq) {
-  const select = clear(q("project-select"));
+  const pSeq = ++projectsSeq;
   let items;
   try {
     const res = await api("/projects?limit=200");
     items = res.data.items || [];
   } catch (err) {
-    if (err.kind === "auth") banner("bad", describeFailure(err));
-    else if (err.kind === "unavailable" || err.kind === "offline") {
+    if (pSeq !== projectsSeq) return;
+    if (err.kind === "auth") {
+      clear(q("project-select"));
       banner("bad", describeFailure(err));
-    } else banner("bad", describeFailure(err));
+    } else if (err.kind === "unavailable" || err.kind === "offline") {
+      banner("bad", describeFailure(err));
+    } else {
+      banner("bad", describeFailure(err));
+    }
     return;
   }
+  if (pSeq !== projectsSeq) return;
+  const select = clear(q("project-select"));
   banner("", "");
   if (!items.length) {
     select.appendChild(el("option", { value: "",

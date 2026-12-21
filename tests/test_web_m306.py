@@ -1384,13 +1384,21 @@ class _E2EBase(unittest.TestCase):
                 if retry == 2:
                     raise
 
-    def select_project(self) -> None:
-        # The select is cleared and refilled by loadProjects(); assert only
-        # after a bounded wait so an in-flight refetch is not read as absence.
-        values = self._wait_option_value(self.project_id)
-        self.assertIn(self.project_id, values)
-        self.assertEqual("ok", self.page.rpc("setSelect", "#project-select",
-                                            self.project_id))
+    def select_project(self, *, timeout: float = 25.0) -> None:
+        # Retry setSelect directly until the project option is populated and
+        # selected in the same evaluation, avoiding check-then-act races.
+        deadline = time.monotonic() + timeout
+        last_status = ""
+        while time.monotonic() < deadline:
+            last_status = str(self.page.rpc(
+                "setSelect", "#project-select", self.project_id))
+            if last_status == "ok":
+                return
+            time.sleep(0.1)
+        self.fail(
+            f"select_project({self.project_id!r}) did not succeed within "
+            f"{timeout}s; last status: {last_status!r}, "
+            f"options: {self._option_values()!r}")
 
     def create_task_via_ui(self, *, title: str, description: str = "",
                           kind: str = "ship", priority: int = 50,
@@ -2356,7 +2364,7 @@ class M306BackendRestartTests(_E2EBase):
         # The tab's auto-reconnect resumes from the durable cursor; point it
         # at the restarted process (the console probes the new port via
         # Refresh after we hand it the new URL).
-        self.page.open(self.backend.console_url)
+        self.open_console()
         self.login()
         self.select_project()
         self.goto_view("Events")
