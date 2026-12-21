@@ -1302,6 +1302,7 @@ async function viewTaskDetail(m) {
   m.appendChild(editTaskForm(task));
   m.appendChild(policyForm(task));
   m.appendChild(taskCommands(task));
+  m.appendChild(humanReconcileForm(task));
 
   const depRows = [];
   if (!DEPENDENCY_EDITABLE.has(task.status)) {
@@ -1537,6 +1538,77 @@ function taskCommands(task) {
       para("pause/resume/cancel-attempt-free/retry apply synchronously; " +
         "cancel-with-occupied-attempt, wait and reconcile are recorded " +
         "durable intents (202) for the fenced executor.", "muted")]);
+}
+
+/* A7 human takeover: resolve a NEEDS_HUMAN task to ready/blocked/failed
+   through the same guarded Command API (action allowlist, expected_version
+   CAS, Idempotency-Key, lease, uniform errors).  attempt_id is never sent —
+   the API forbids it for human_reconcile.  The API remains the authority
+   on the ready/blocked/failed preconditions; the hint below is advisory. */
+const HUMAN_RECONCILE_RESOLUTIONS = ["ready", "blocked", "failed"];
+
+function humanReconcileForm(task) {
+  const enc = encodeURIComponent(task.id);
+  const enabled = task.status === "needs_human";
+  const resolution = el("select", { class: "in",
+    "aria-label": tr("resolution", "处置结果"), disabled: !enabled },
+  HUMAN_RECONCILE_RESOLUTIONS.map(function (v) {
+    return el("option", { value: v, text: v });
+  }));
+  const actor = el("input", { type: "text", class: "in", required: "required",
+    placeholder: tr("actor (required)", "操作人（必填）"),
+    value: "web-console", disabled: !enabled });
+  const reason = el("input", { type: "text", class: "in wide",
+    required: "required", disabled: !enabled,
+    placeholder: tr("reason (required)", "原因（必填）") });
+  const submit = el("button", { type: "button",
+    text: tr("Submit human reconcile", "提交人工接管"),
+    disabled: !enabled,
+    onclick: async function () {
+      if (task.status !== "needs_human") return;
+      const actorText = actor.value.trim();
+      const reasonText = reason.value.trim();
+      const choice = resolution.value;
+      if (!actorText || !reasonText ||
+          !HUMAN_RECONCILE_RESOLUTIONS.includes(choice)) {
+        banner("warn", tr("Human reconcile needs a resolution, an actor " +
+          "and a reason.", "人工接管需要选择处置结果并填写操作人与原因。"));
+        return;
+      }
+      this.disabled = true;
+      const body = { action: "human_reconcile",
+        expected_version: task.version, actor: actorText,
+        reason: reasonText, resolution: choice };
+      try {
+        const res = await api("/tasks/" + enc + "/commands",
+          { method: "POST", body: body });
+        reportWrite("task/human_reconcile", "/api/v1/tasks/" + task.id +
+          "/commands", res);
+        renderView();
+      } catch (e) {
+        reportFailure("task/human_reconcile", e);
+        failInto(main(), e, function () { renderView(); });
+        this.disabled = false;
+      }
+    } });
+  const notes = [
+    para(tr("ready requires zero Attempts and every dependency DONE; " +
+      "blocked/failed also accept tasks whose prior Attempts are terminal. " +
+      "The Command API validates and decides.",
+      "ready 要求该任务没有任何 Attempt 且依赖全部 DONE；blocked/failed " +
+      "也允许已有终结 Attempt 的任务。最终以 Command API 校验为准。"),
+    "muted"),
+  ];
+  if (!enabled) {
+    notes.unshift(para(tr("Disabled: human reconcile applies only to " +
+      "needs_human tasks — status is " + task.status + ".",
+      "已禁用：人工接管仅适用于 needs_human 状态的任务 — 当前状态为 " +
+      task.status + "。"), "muted"));
+  }
+  return section(tr("Human reconcile (needs_human takeover)",
+    "人工接管（needs_human 处置）"),
+  [el("div", { class: "formrow" }, [resolution, actor, reason, submit])]
+    .concat(notes));
 }
 
 function depList(label, ids, task, removable) {

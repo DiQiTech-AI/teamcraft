@@ -144,6 +144,15 @@ const I18N = {
     "task.field.upstream": "前置任务",
     "task.field.blockingPath": "阻塞路径",
     "task.field.taskId": "任务 ID",
+    "task.reconcile.title": "人工接管",
+    "task.reconcile.resolution": "处置结果",
+    "task.reconcile.actor": "操作人",
+    "task.reconcile.reason": "原因",
+    "task.reconcile.submit": "提交人工接管",
+    "task.reconcile.loading": "正在读取任务版本…",
+    "task.reconcile.required": "操作人与原因均为必填。",
+    "task.reconcile.notNeedsHuman": "任务当前状态为 {status}，人工接管仅适用于需要人工处理的任务。",
+    "task.reconcile.hint": "ready 要求无 Attempt 且依赖全部完成；blocked/failed 允许已终结 Attempt。最终以 API 校验为准。",
     "overview.metric.members": "团队成员",
     "overview.metric.membersInfo": "已登记成员",
     "overview.metric.running": "运行任务",
@@ -354,6 +363,15 @@ const I18N = {
     "task.field.upstream": "Dependencies",
     "task.field.blockingPath": "Blocking Path",
     "task.field.taskId": "Task ID",
+    "task.reconcile.title": "Human Reconcile",
+    "task.reconcile.resolution": "Resolution",
+    "task.reconcile.actor": "Actor",
+    "task.reconcile.reason": "Reason",
+    "task.reconcile.submit": "Submit Human Reconcile",
+    "task.reconcile.loading": "Loading task version…",
+    "task.reconcile.required": "Actor and reason are required.",
+    "task.reconcile.notNeedsHuman": "Task status is {status}; human reconcile applies only to needs-human tasks.",
+    "task.reconcile.hint": "ready requires zero Attempts and all dependencies done; blocked/failed accept terminal prior Attempts. The API decides.",
     "overview.metric.members": "Team Members",
     "overview.metric.membersInfo": "registered members",
     "overview.metric.running": "Running Tasks",
@@ -610,6 +628,44 @@ function taskDetails(task) {
   modal(task.title, fields([[t("task.field.status"),labelOf(task.status) || task.status],[t("task.field.owner"),owners.join(t("common.listSep")) || t("task.field.unassigned")],
     [t("task.field.upstream"),upstream.join(t("common.listSep")) || t("common.none")],[t("task.field.blockingPath"),task.blocking_path.map(x=>x.title).join(" ← ") || t("common.none")],
     [t("task.field.taskId"),task.id]]));
+  if (task.status==="needs_human") $("detail-body").append(reconcileForm(task));
+}
+const RECONCILE_RESOLUTIONS=["ready","blocked","failed"];
+function reconcileForm(task) {
+  const form=el("form",null,"reconcile-form");
+  form.append(el("h3",t("task.reconcile.title")));
+  const resolution=el("select");
+  for (const v of RECONCILE_RESOLUTIONS) resolution.append(new Option(labelOf(v)+" ("+v+")",v));
+  const actor=el("input"); actor.required=true; actor.value="web-console";
+  const reason=el("input"); reason.required=true;
+  const input=(label,node)=>{const l=el("label",label);l.append(node);form.append(l);};
+  input(t("task.reconcile.resolution"),resolution);input(t("task.reconcile.actor"),actor);input(t("task.reconcile.reason"),reason);
+  const submit=el("button",t("task.reconcile.submit"));
+  submit.disabled=true;
+  const message=el("p",t("task.reconcile.loading"),"muted");
+  form.append(submit,el("p",t("task.reconcile.hint"),"muted"),message);
+  let current=null, previousBody, key;
+  // expected_version comes from the guarded task read, never from the graph.
+  api("/tasks/"+enc(task.id)).then(fresh=>{
+    current=fresh;
+    if (fresh.status!=="needs_human") {message.textContent=t("task.reconcile.notNeedsHuman",{status:labelOf(fresh.status)||fresh.status}); return;}
+    message.textContent=""; message.className="bad"; submit.disabled=false;
+  }).catch(err=>{message.className="bad"; message.textContent=err.message;});
+  form.onsubmit=async ev=>{
+    ev.preventDefault();
+    if (!current || current.status!=="needs_human" || submit.disabled) return;
+    if (!actor.value.trim() || !reason.value.trim() || !RECONCILE_RESOLUTIONS.includes(resolution.value)) {message.textContent=t("task.reconcile.required"); return;}
+    const body=JSON.stringify({action:"human_reconcile",expected_version:current.version,actor:actor.value.trim(),reason:reason.value.trim(),resolution:resolution.value});
+    if (body!==previousBody) {key=crypto.randomUUID(); previousBody=body;}
+    submit.disabled=true;
+    try {
+      await api("/tasks/"+enc(task.id)+"/commands",{method:"POST",body,headers:{
+        "Content-Type":"application/json","X-CSRF-Token":sessionStorage.getItem("tc.token"),"Idempotency-Key":key
+      }});
+      $("detail").close(); await refresh();
+    } catch (err) {message.textContent=err.message; submit.disabled=false;}
+  };
+  return form;
 }
 function overview() {
   const metrics = el("div",null,"metrics");
