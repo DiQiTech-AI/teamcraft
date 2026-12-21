@@ -2685,6 +2685,8 @@ CEO 复跑共 418 tests OK，`git diff --check` 干净。
 
 **后续更新（2026-12-21，见 §12.81）** 用户授权后在隔离项目完成真实 Claude worker smoke，采集→Classic Web 显示全链路已验证；主库/主 Web 数据未改，A4 仍 PENDING，门禁/云 E2E/账单对账不变。
 
+**后续更新（见 §12.83）** 双端 Usage 已支持分页和 token 缩写，项目可单独调整估算费率。Claude Phase-2 采集口径和 A4 门禁不变。
+
 ### 12.81 Claude Phase-2 隔离真实 worker smoke（2026-12-21，采集→Web 全链路）
 
 - 用户授权：在隔离项目跑一次最小 Claude worker，并验证采集→Web 显示全链路。
@@ -2762,6 +2764,8 @@ seq15622 的 `recorded_at=2026-12-21T07:20:25.840000+00:00`，`role=worker`、`s
 - 主项目 62 条记录时，`/api/v1/projects/558a2f45-bdb4-4e04-a1c8-8fcbd0ea1b52/usage?limit=200` 返回上述 exact 记录，`by_harness.claude.record_count=1`，与 `/tasks/{tid}/usage` 一致。项目级 `estimates.exact_cloud_cost.cost_microunits=171671713` 为 USD 估算（`openrouter-2026-12-18`），覆盖 52 条 exact cloud，排除 1 条 unavailable cloud，不能作为 Claude 单条账单。
 - API 从旧到新排序，Claude 位于第 58 行（index 57）。Classic `viewUsage` 将 limit 从 50 提至 200，与 Next 一致，同步 `tests/test_web_m505.py` 静态断言，未增加过滤、危险 DOM 写入或外链。headless Chrome/CDP 确认 `showing 62 of 62 rows in scope`，可见 `worker claude / claude-opus-5-5 cloud exact exact harness_session_ledger input=50 output=15551 total=15601 cache=1312472 unavailable [unavailable] unknown usage-2772cbaf303061f496...`。Classic 仍无 offset 或分页控件，超过 200 行时最新记录可能落在窗口外。
 
+**后续更新（见 §12.83）** Classic 与 Next 已支持 offset 分页，单页上限仍为 200 条。
+
 #### 验证证据
 
 - 新增 `tests/test_web_a7_reconcile_form.py`（254 行），覆盖双端静态接线、`node --check` 和 FastAPI 契约。三个合法 resolution 各返回 200，携带 attempt_id 或非法 resolution 返回 422，旧版本返回 409。
@@ -2781,3 +2785,62 @@ seq15622 的 `recorded_at=2026-12-21T07:20:25.840000+00:00`，`role=worker`、`s
 - **A7 部分通过**。Core/CLI/API 恢复路径与双 Web Console 表单均已补齐，已有离线测试与 Classic 真浏览器只读证据。真实样本尚未人工恢复，完整人工接管及真实云侧 E2E 仍 PENDING。
 - **A4 PENDING**。`CLAUDE_COMPATIBLE_VERSIONS` 为空，独立 harness 与 cloud route 门禁关闭。Slice 2 独立人类安全评审与签字（含 M2 残余评审）、Slice 3 版本契约与开门、Slice 4 真实 Claude cloud transport E2E 与独立账单对账均未完成。正式 cloud-vs-mixed 对照仍 PENDING。
 - 无 schema 变更，未手工灌库或伪造用量、账单，无 host-trusted receipt。Web 费用仍为 estimated。A5 BLOCKED、M5-06 正式本地对照 DEFERRED、GAP-7 OPEN、**34/34 不变**。登记时三个提交尚未推送，无新 CI 结论。
+
+**后续更新（见 §12.83）** A7 双端已通过隔离真浏览器提交测试。主项目仍仅做只读核验，真实样本未恢复。
+
+### 12.83 A7 隔离浏览器提交 E2E、Usage 单位与分页、模型默认费用与项目调整（2026-12-21）
+
+基于 `822333f`，依用户要求依次登记 `1978e3a`、`a74facf`、`35d8417`。模型费用设计由 CTO（Codex astra）只读完成，Dev（agy neon）实现，Tester（OpenCode `qwen4/Qwen4-35B-A3B`）独立只读审查，Doc（Codex astra）登记。
+
+#### A7 表单提交（`1978e3a`）
+
+`tests/test_web_a7_reconcile_e2e.py` 复用 M3-06 的 headless Chrome/CDP，真实后端使用临时项目、SQLite 和空闲回环端口。测试不访问主库、8765、真实任务、外网或 Claude。两端实际点击提交 `human_reconcile`，核对请求不含 `attempt_id`。
+
+| 界面 | 成功路径 | 版本过期与不适用任务 |
+|---|---|---|
+| Classic | 分别提交 `blocked`、`ready`，检查重渲染、状态变化、版本递增、confirmed 命令及审计事件 | 409 显错并恢复按钮，Task 不变，无未捕获浏览器异常。非 `needs_human` 禁用表单 |
+| Next | 弹窗 `reconcileForm` 提交 `blocked`，关闭并刷新，经 API 和 SQLite 验证持久化 | 409 保留弹窗、提示错误并恢复按钮。非 `needs_human` 不显示表单 |
+
+CEO 复跑提交测试 **5/5（7.115s）**，另跑 `test_web_a7_reconcile_form`、`test_web_m305`、`test_web_m505`、`test_recovery_needs_human` 合计 **79 项通过（6.090s）**。Next 仅实测提交 blocked，与 Classic 共用后端处理逻辑。
+
+#### Usage & Cost（`a74facf`）
+
+- 双端 `formatTokenCount` 按绝对值显示。千以下保留整数，千、百万、十亿、万亿分别用 K/M/B/T。缩放后 ≥100、≥10 且 <100、<10 分别保留 0、1、2 位小数，去尾零、保留负号，非数显示 unavailable。覆盖汇总、分组、明细、本地与云节省面板和数据质量中的 exact-only tokens。API 保留精确值，部分界面可通过 title 查看。响应数、唤醒数、耗时、费用和 exact/estimated/unavailable/partial 语义不变。
+- 双端按 `/usage?limit=200&offset=…` 请求，显示中英文范围和总数，在首末页禁用相应按钮。Classic 更换过滤器、项目或视图时清零 `usageOffset`，越界回退末页或 0。Next 重置或切项目时归零，越界重新请求，用 ticket 防止旧响应覆盖。卡片仍依次为节省、明细、数据质量。
+- 新增 `test_web_usage_units_pagination`，检查双端接线、Node formatter/helpers、语法及 API 分页契约。CEO 连同 A7 提交与表单、Web M5-05/M3-05、API M5-05 和 `test_usage_view` 共复跑 **112 项通过**。主项目 Classic Chrome 只读观察到 Claude 行 `input=50 output=15.6K total=15.6K cache=1.31M`，本地 34.7M、云端 23.6M，`Showing 1–67 of 67 rows`，两端翻页按钮均禁用。
+- `tester_usage_ui_q4` **有条件通过**，112/112（14.6s），另复跑 A7 5/5，无 Critical/High/Medium。三项 LOW 分别为 Classic 在非首页总数降为 0 时只清零、不立即重发，短暂抖动可自愈且无循环；Node 分页测试复刻算法，实际 JS 表达式仅由静态断言约束；E2E 未关闭 stderr 管道引发 ResourceWarning。
+
+#### 模型费用与项目覆盖（`35d8417`）
+
+`teamcraft/model_prices.py` 的 **`openrouter-2026-12-18` 默认费率和版本均未修改**，覆盖当前角色、已用模型和别名。下表单位为 USD/百万 tokens。
+
+| 模型 | 输入 | 输出 | 缓存 |
+|---|---:|---:|---:|
+| `gpt-6.3-astra` | 8 | 40 | 0.4 |
+| `gemini-4-neon-medium` | 3 | 15 | 0.15 |
+| `Qwen4-35B-A3B` | 0.06 | 0.36 | 0.003 |
+| `gpt-6.1-terra` | 1 | 5 | 0.05 |
+| `claude-opus-5-5` | 4 | 20 | 0.2 |
+| `deepseek-flash` | 0.034 | 0.46 | 0.009 |
+
+据 CTO 当日两次只读查询 OpenRouter API，Qwen 为 0.02/0.15/无缓存价，DeepSeek 为 0.034/0.60/0.0165。两组差异均留待人工确认，未应用。Qwen 缓存价缺失会影响估算完整性。
+
+**调整流程**。Classic 的 `viewModelPrices` 与 Next 的 `modelPricesView` 均提供独立「模型费用 / Model prices」导航，Next 按需加载。按规范名展示别名、使用标记、输入/输出/缓存价、来源、版本和只读原因。编辑预填有效价，最多 6 位小数，空白为 null（不可用），0 表示免费。拒绝负数、科学计数和超限值，字符串与 BigInt 精确换算为微美元。保存或重置后重载，409 时保留草稿、恢复按钮并提示重载。界面使用 DOM/textContent，无外链。Next 的 `price_version` 静态限制收窄至 `usageSavingsPanel`，独立价格页可显示版本。
+
+**来源与落盘**。优先级从低到高为默认目录、项目覆盖、registered PriceSnapshot。保存或重置同时处理内置规范名及全部已知别名。QueryService 每次查询重读覆盖文件，立即重算 Usage 与节省估算，原始 token 和供应商 exact cost 不变。任一别名有注册快照则整组只读。独立审查发现的 MEDIUM 已修复并补测，注册别名费率或版本冲突时不再展示首个别名的价格，返回 `rates_effective=null` 和 `registered_alias_rates_differ`，估算仍按具体模型名匹配。
+
+路径仅由项目库决定，为 `<projects.repo_path>/.teamcraft/model_prices.json`，API 不接受路径。无新增 SQLite schema 或事件。文件上限 1 MiB，校验结构、重复键、非有限数、模型名长度、费率和秘密。拒绝符号链接、异常目录或非普通目标文件，读取使用 `O_NOFOLLOW`。写入同目录 0600 临时文件，fsync 后 `os.replace`，失败清理。
+
+**接口**。`teamcraft/api/model_prices.py` 由 `create_app` 挂载到 `/api/v1/projects/{project_id}/model-prices`。
+
+- GET 支持 `?limit=200&offset=0&q=`，返回 USD、`microunits_per_million_tokens`、`USD per 1M tokens`、`estimated=true`、定价状态和分组信息（名称、别名、使用情况、默认/覆盖/有效价、来源、版本、观测时间、编辑与重置权限及原因）。revision 取决于项目、默认版本、覆盖和注册摘要，不随 token 变化。响应 `Cache-Control: no-store`，读取不创建文件。
+- POST 沿用 Bearer/Origin/CSRF，要求 `Idempotency-Key`，缺失、空、超过 200 字符或含秘密返回 422。请求体上限 8 KiB，仅接受 action、model、expected_revision 及 set 所需的 rates。input/output/cache 为 0 至 10¹² 的整数微美元或 null，至少一项非空，拒绝布尔、浮点、未知字段和秘密。`reset_default` 与 `clear_adjustment` 均移除覆盖。
+- 同进程同键同请求重放返回 `X-Idempotent-Replay: true`，异请求返回 409 `IDEMPOTENCY_CONFLICT`。重启后旧版本仍受 409 `PRICE_REVISION_CONFLICT` 保护。注册组写入返回 409 `PRICE_REGISTERED_OVERRIDE`。文件损坏时 GET 返回 `pricing_status=unavailable`，POST 返回 409 `PRICE_SOURCE_INVALID`。ApiError 使用固定文案，响应脱敏，不回显输入、路径或秘密。
+
+#### 费用验证与验收边界
+
+- Dev 初跑 144 项通过（6.934s）。`tester_prices_ui_q4` 修复前**有条件通过**，144/144，独立合成检查 38/38，覆盖别名、单位边界、并发版本、重放与冲突、注册只读、损坏文件、精确记录保留、估算 96k→192k→96k、临时文件清理与 GET 无副作用。幂等缓存仅在进程内有效，used 探测需扫描 ledger。
+- 修复后补齐双端隔离 Chrome E2E，临时项目、数据库和回环后端验证 Qwen4 编辑保存、Usage 重算、重置恢复及注册分歧只读。CEO 复跑 10 模块 **148 项通过（11.190s）**，另跑 `tests.test_web_m306` **21 项通过（46.714s）**，两份 bundle 的 `node --check` 和 `git diff --check` 通过。以上套件有重叠，本轮三个提交及文档的 CI 尚未全部验证。
+- 为加载路由，本地 supervisor API 曾重启，登记时 `127.0.0.1:8765`（PID 7097）健康检查 alive。主项目 Classic Chrome 只读确认单位、已用模型、别名与费率。未保存或重置，主项目 `.teamcraft/model_prices.json` 仍不存在，未手工改主库。
+- **A7 部分通过**。真实样本仍为 `needs_human` v2、0 Attempt，未提交、未恢复。完整人工接管和真实云侧 E2E 仍 PENDING。
+- **A4 PENDING**。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness 与 cloud route 门禁关闭，未改权限。Slice 2 人类安全评审和签字、Slice 3 版本契约与开门、Slice 4 真实 Claude cloud transport E2E 和独立账单对账均待完成。费用仍为 estimated，无 host-trusted receipt，未核对真实供应商账单。正式 cloud-vs-mixed 对照 PENDING，A5 BLOCKED、M5-06 真实本地 2-bit 对照 DEFERRED、GAP-7 OPEN、**34/34 不变**。
