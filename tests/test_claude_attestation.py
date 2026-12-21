@@ -250,6 +250,44 @@ def _session_21348():
     ]
 
 
+def _session_21353_interactive():
+    """Realistic 2.1.353 interactive worker shape: single-root branching tree/DAG
+    (one parent with two children), file-history-delta without sessionId, and
+    assistant wireIngestContext key."""
+    u1, u2, u3, u4, u5, u6, u7 = (_uid(i) for i in range(41, 48))
+    usage_1 = _usage_21353(inp=10, out=100, cache_create=1000, cache_read=2000)
+    usage_2 = _usage_21353(inp=20, out=200, cache_create=500, cache_read=3000)
+    return [
+        {"type": "file-history-snapshot", "messageId": u1, "snapshot": {}},
+        _route("anthropic"),
+        _graph_node("user", u1, None, "2026-12-21T06:00:00.000Z",
+                    cwd="/synthetic/repo", message={"role": "user", "content": "hi"}),
+        # Parent u1 has two children (u2 attachment + u3 assistant) -> single-root tree/DAG.
+        _graph_node("attachment", u2, u1, "2026-12-21T06:00:01.000Z",
+                    attachment={"type": "environment", "body": "SYNTHETIC_ATTACH_SECRET"}),
+        _assistant_21353(
+            u3, u1, "2026-12-21T06:00:02.000Z", "msg_int_1",
+            block_index=0, stop_reason="tool_use", usage=usage_1,
+            wireIngestContext={"secret": "SYNTHETIC_WIRE_INGEST_SECRET"},
+        ),
+        {"type": "file-history-delta", "messageId": u3, "delta": {"files": []}},
+        # Parent u3 also has two children (u4, u5 parallel tool results).
+        _graph_node("user", u4, u3, "2026-12-21T06:00:03.000Z",
+                    toolUseResult={"stdout": "SYNTHETIC_TOOL_RESULT_SECRET"}),
+        _graph_node("user", u5, u3, "2026-12-21T06:00:03.500Z",
+                    toolUseResult={"stdout": "SYNTHETIC_TOOL_RESULT_SECRET"}),
+        _route("anthropic"),
+        _assistant_21353(
+            u6, u5, "2026-12-21T06:00:05.000Z", "msg_int_2",
+            block_index=0, stop_reason="end_turn", usage=usage_2,
+            wireIngestContext={"nested": ["SYNTHETIC_WIRE_INGEST_SECRET"]},
+        ),
+        {"type": "file-history-delta", "messageId": u6, "delta": {"files": []}},
+        _graph_node("system", u7, u6, "2026-12-21T06:05:00.000Z",
+                    subtype="stop_hook_summary"),
+    ]
+
+
 def _minimal_valid():
     """Smallest valid real-shape session for targeted mutation tests."""
     u1, u2, u3, u4 = (_uid(i) for i in range(1, 5))
@@ -339,20 +377,113 @@ class ClaudeProjectionTests(ClaudeLedgerCase):
 
     def test_optional_allowed_fields_and_finite_floats_accepted(self):
         entries = _minimal_valid()
-        # file-history-snapshot with matching sessionId is allowed.
+        # file-history-snapshot and file-history-delta with matching sessionId are allowed.
         entries.insert(0, {"type": "file-history-snapshot", "sessionId": SESSION})
+        entries.insert(1, {"type": "file-history-delta", "sessionId": SESSION})
         # route without credential key is allowed.
-        entries[1] = _route("anthropic", include_credential=False)
+        entries[2] = _route("anthropic", include_credential=False)
         # assistant with explicit message.provider="anthropic", forkedFromSessionId=None,
-        # isApiErrorMessage=False, and finite float in optional usage metadata.
-        entries[3]["forkedFromSessionId"] = None
-        entries[3]["isApiErrorMessage"] = False
-        entries[3]["message"]["provider"] = "anthropic"
-        entries[3]["message"]["usage"]["iterations"] = [1.5]
+        # isApiErrorMessage=False, wireIngestContext, and finite float in optional usage metadata.
+        entries[4]["forkedFromSessionId"] = None
+        entries[4]["isApiErrorMessage"] = False
+        entries[4]["wireIngestContext"] = {"ignored": True}
+        entries[4]["message"]["provider"] = "anthropic"
+        entries[4]["message"]["usage"]["iterations"] = [1.5]
         self.write(entries)
         result = self.read()
         self.assertTrue(result.available)
         self.assertEqual(result.response_count, 2)
+
+    def test_interactive_single_root_branch_delta_and_wire_ingest_context_phase1_and_phase2(self):
+        raw = self.write(_session_21353_interactive())
+        # Phase-1 probe: available=True, response_count=2, tokens stay NULL.
+        phase1 = self.read()
+        self.assertTrue(phase1.available)
+        self.assertIsNone(phase1.reason)
+        self.assertEqual(phase1.session_id, SESSION)
+        self.assertEqual(phase1.provider, "anthropic")
+        self.assertEqual(phase1.model, "claude-opus-5-5")
+        self.assertEqual(phase1.attested_model, "claude-opus-5-5")
+        self.assertEqual(phase1.attested_response_at, "2026-12-21T06:00:05+00:00")
+        self.assertEqual(phase1.response_count, 2)
+        self.assertIsNone(phase1.input_tokens)
+        self.assertIsNone(phase1.output_tokens)
+        self.assertIsNone(phase1.total_tokens)
+        self.assertIsNone(phase1.cached_input_tokens)
+        self.assertIsNone(phase1.cache_write_input_tokens)
+        self.assertEqual(phase1.ledger_digest, hashlib.sha256(raw).hexdigest())
+        self.assertNotIn("SYNTHETIC_WIRE_INGEST_SECRET", repr(phase1))
+
+        # Phase-2 projection: available=True with exact summed token counts.
+        phase2 = harness_usage._read_claude_rollout(
+            self.path, sessions_root=self.root, include_usage=True)
+        self.assertTrue(phase2.available)
+        self.assertEqual(phase2.response_count, 2)
+        self.assertEqual(phase2.input_tokens, 30)
+        self.assertEqual(phase2.output_tokens, 300)
+        self.assertEqual(phase2.total_tokens, 330)
+        self.assertEqual(phase2.cached_input_tokens, 5000)
+        self.assertEqual(phase2.cache_write_input_tokens, 1500)
+        self.assertNotIn("SYNTHETIC_WIRE_INGEST_SECRET", repr(phase2))
+
+    def test_single_root_branching_shared_parent_uuid_is_accepted(self):
+        # Two graph nodes sharing the same previously-seen parentUuid (single-root tree/DAG).
+        entries = _minimal_valid()
+        entries[3]["parentUuid"] = entries[1]["uuid"]
+        self.write(entries)
+        phase1 = self.read()
+        self.assertTrue(phase1.available)
+        self.assertEqual(phase1.response_count, 2)
+        self.assertIsNone(phase1.input_tokens)
+        phase2 = harness_usage._read_claude_rollout(
+            self.path, sessions_root=self.root, include_usage=True)
+        self.assertTrue(phase2.available)
+        self.assertEqual(phase2.input_tokens, 40)
+        self.assertEqual(phase2.output_tokens, 60)
+        self.assertEqual(phase2.total_tokens, 100)
+
+    def test_wire_ingest_context_is_allowed_unread_and_unprojected(self):
+        for value in (
+            None,
+            123,
+            True,
+            "SYNTHETIC_WIRE_INGEST_STR",
+            {"nested": "SYNTHETIC_WIRE_INGEST_OBJ"},
+            ["SYNTHETIC_WIRE_INGEST_LIST"],
+        ):
+            with self.subTest(wireIngestContext=value):
+                entries = _minimal_valid()
+                entries[2]["wireIngestContext"] = value
+                self.write(entries)
+                result = self.read()
+                self.assertTrue(result.available)
+                self.assertEqual(result.response_count, 2)
+                self.assertNotIn("SYNTHETIC_WIRE_INGEST_", repr(result))
+
+        class _UnreadWireDict(dict):
+            def __getitem__(self, key):
+                if key == "wireIngestContext":
+                    raise AssertionError("wireIngestContext value must not be read")
+                return super().__getitem__(key)
+
+            def get(self, key, default=None):
+                if key == "wireIngestContext":
+                    raise AssertionError("wireIngestContext value must not be read")
+                return super().get(key, default)
+
+        def _hook(pairs):
+            obj = _UnreadWireDict(pairs)
+            if len(obj) != len(pairs):
+                raise ValueError("duplicate JSON key")
+            return obj
+
+        entries = _minimal_valid()
+        entries[2]["wireIngestContext"] = {"secret": "SYNTHETIC_WIRE_INGEST_UNREAD"}
+        self.write(entries)
+        with mock.patch.object(harness_usage, "_unique_object", _hook):
+            result = self.read()
+        self.assertTrue(result.available)
+        self.assertNotIn("SYNTHETIC_WIRE_INGEST_UNREAD", repr(result))
 
     def test_server_classifier_request_is_allowed_unread_and_unprojected(self):
         for value in (
@@ -450,8 +581,8 @@ class ClaudeInvalidLedgerTests(ClaudeLedgerCase):
                 entries = _minimal_valid()
                 entries.append({"type": meta_type})
                 self.assert_unattributed(entries)
-        # Metadata row with mismatched sessionId (including file-history-snapshot)
-        for meta_type in ("file-history-snapshot", "cost-state", "last-prompt"):
+        # Metadata row with mismatched sessionId (including file-history-snapshot / delta)
+        for meta_type in ("file-history-snapshot", "file-history-delta", "cost-state", "last-prompt"):
             with self.subTest(wrong_sid=meta_type):
                 entries = _minimal_valid()
                 entries.append({"type": meta_type, "sessionId": OTHER_SESSION})
@@ -504,9 +635,13 @@ class ClaudeInvalidLedgerTests(ClaudeLedgerCase):
         entries = _minimal_valid()
         entries[3]["parentUuid"] = _uid(99)
         self.assert_unattributed(entries)
-        # Branching / fork (two graph nodes share same parentUuid)
+        # Self-loop (parentUuid == own uuid)
         entries = _minimal_valid()
-        entries[3]["parentUuid"] = entries[1]["uuid"]
+        entries[3]["parentUuid"] = entries[3]["uuid"]
+        self.assert_unattributed(entries)
+        # Forward reference (parentUuid points to a later graph node)
+        entries = _minimal_valid()
+        entries[2]["parentUuid"] = entries[3]["uuid"]
         self.assert_unattributed(entries)
         # Duplicate uuid
         entries = _minimal_valid()

@@ -745,10 +745,14 @@ _CLAUDE_MAX_INT = 2**63 - 1
 _CLAUDE_GRAPH_TYPES = frozenset({"user", "attachment", "assistant", "system"})
 _CLAUDE_ROUTE_TYPE = "api-request-route"
 _CLAUDE_METADATA_TYPES = frozenset({
-    "mode", "permission-mode", "file-history-snapshot", "atis-latch",
+    "mode", "permission-mode", "file-history-snapshot", "file-history-delta",
+    "atis-latch",
     "last-prompt", "api-request-shape", "api-request-blob", "api-request",
     "session-owner", "ai-title", "tools-used", "queue-operation",
     "call-started", "cost-state",
+})
+_CLAUDE_METADATA_OPTIONAL_SESSION_ID = frozenset({
+    "file-history-snapshot", "file-history-delta",
 })
 _CLAUDE_ROUTE_REQUIRED = frozenset({"type", "sessionId", "provider"})
 _CLAUDE_ROUTE_FIELDS = _CLAUDE_ROUTE_REQUIRED | frozenset({"credential"})
@@ -763,7 +767,7 @@ _CLAUDE_ASSISTANT_FIELDS = _CLAUDE_ASSISTANT_REQUIRED | frozenset({
     "perTurnEffort", "requestId", "requestRef", "requestedModel", "userType",
     "version", "attributionSkill", "madeBy", "promptCacheRequested",
     "thinkingDisplay", "thinkingDurationMs", "toolInputStreamMs",
-    "wireToolInputs", "forkedFromSessionId", "isApiErrorMessage",
+    "wireToolInputs", "wireIngestContext", "forkedFromSessionId", "isApiErrorMessage",
     # 2.1.348 legacy top-level metadata keys (allowed structurally, not used for attestation).
     "serverClassifierRequest", "session_id",
 })
@@ -849,10 +853,10 @@ def _parse_claude_handle(stream, path_text: str, native: str, *,
     size = route_count = 0
     total_inputs = total_outputs = total_cache_create = total_cache_read = 0
     all_cache_create = all_cache_read = True
-    parent = model = timestamp = active_mid = None
+    model = timestamp = active_mid = None
     last_assistant_dt: datetime | None = None
     end_turn_seen = False
-    entries: set[str] = set()
+    seen_graph_uuids: set[str] = set()
     closed_mids: set[str] = set()
     groups: dict[str, list[Any]] = {}
     invalid = _unavailable(path_text, "ledger_invalid")
@@ -881,7 +885,7 @@ def _parse_claude_handle(stream, path_text: str, native: str, *,
             if "sessionId" in row:
                 if row["sessionId"] != native:
                     return unattributed
-            elif kind != "file-history-snapshot":
+            elif kind not in _CLAUDE_METADATA_OPTIONAL_SESSION_ID:
                 return unattributed
             continue
         if kind == _CLAUDE_ROUTE_TYPE:
@@ -895,16 +899,22 @@ def _parse_claude_handle(stream, path_text: str, native: str, *,
         if not (_CLAUDE_GRAPH_REQUIRED <= row.keys()):
             return unattributed
         uid = row["uuid"]
-        if (not isinstance(uid, str) or not re.fullmatch(_UUID, uid) or uid in entries
-                or row["parentUuid"] != parent or row["sessionId"] != native
+        parent_uid = row["parentUuid"]
+        if (not isinstance(uid, str) or not re.fullmatch(_UUID, uid)
+                or uid in seen_graph_uuids
+                or row["sessionId"] != native
                 or row["isSidechain"] is not False
                 or row.get("forkedFromSessionId") is not None):
+            return unattributed
+        if not seen_graph_uuids:
+            if parent_uid is not None:
+                return unattributed
+        elif not isinstance(parent_uid, str) or parent_uid not in seen_graph_uuids:
             return unattributed
         current = _claude_timestamp(row["timestamp"])
         if current is None:
             return unattributed
-        entries.add(uid)
-        parent = uid
+        seen_graph_uuids.add(uid)
         if kind != "assistant":
             continue
         if (not (_CLAUDE_ASSISTANT_REQUIRED <= row.keys() <= _CLAUDE_ASSISTANT_FIELDS)

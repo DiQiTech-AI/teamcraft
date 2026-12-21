@@ -146,6 +146,26 @@ class ClaudePhase2ReaderTests(unittest.TestCase):
         self.assertEqual(result.cache_write_input_tokens, 6997)
         self.assertEqual(result.response_count, 1)
 
+    def test_phase2_interactive_dag_delta_and_wire_ingest_context(self) -> None:
+        _write_jsonl(self.path, claude_fixtures._session_21353_interactive())
+        with mock.patch.object(
+            harness_usage, "default_claude_sessions_root",
+            return_value=self.root,
+        ):
+            result = harness_usage._claude_worker_ledger(
+                self._identity(), self.root)
+        self.assertTrue(result.available, result.reason)
+        self.assertEqual(result.session_id, SESSION)
+        self.assertEqual(result.provider, "anthropic")
+        self.assertEqual(result.model, "claude-opus-5-5")
+        self.assertEqual(result.input_tokens, 30)
+        self.assertEqual(result.output_tokens, 300)
+        self.assertEqual(result.total_tokens, 330)
+        self.assertEqual(result.cached_input_tokens, 5000)
+        self.assertEqual(result.cache_write_input_tokens, 1500)
+        self.assertEqual(result.response_count, 2)
+        self.assertNotIn("SYNTHETIC_WIRE_INGEST_SECRET", repr(result))
+
     def test_missing_cache_fields_stay_none_and_zero_is_preserved(self) -> None:
         # Missing cache_read / cache_creation in all groups -> None (never 0).
         _write_jsonl(self.path, claude_fixtures._minimal_valid())
@@ -519,6 +539,33 @@ class ClaudeWorkerCollectorTests(unittest.TestCase):
             ).aggregate,
             "unknown",
         )
+
+    def test_collect_terminal_usage_interactive_dag_session_exact(self) -> None:
+        attempt = self._managed_terminal(agent_args=["--model", "claude-opus-5-5"])
+        rollout_path = self.project_dir / f"{SESSION}.jsonl"
+        _write_jsonl(rollout_path, claude_fixtures._session_21353_interactive())
+
+        with mock.patch.object(
+            harness_usage, "default_claude_sessions_root",
+            return_value=self.claude_root,
+        ):
+            final = harness_usage.collect_terminal_usage(
+                self.conn, self.project.id, attempt.id,
+                sessions_root=self.root / "codex-unused", clock=self.clock)
+
+        payload = json.loads(final.payload_json)
+        self.assertEqual(payload["status"], "exact")
+        self.assertEqual(payload["reason_code"], "collected")
+        self.assertEqual(payload["harness"], "claude")
+        records = usage.list_usage(self.conn, self.project.id)
+        self.assertEqual(len(records), 1)
+        rec = records[0]
+        self.assertEqual(rec.precision, "exact")
+        self.assertEqual(rec.input_tokens, 30)
+        self.assertEqual(rec.output_tokens, 300)
+        self.assertEqual(rec.total_tokens, 330)
+        self.assertEqual(rec.cache_tokens, 5000)
+        self.assertEqual(rec.response_count, 2)
 
     def test_worktree_backed_and_empty_args_claude_worker_collects(self) -> None:
         wt = str(self.root / "worktrees" / "dev-1")
