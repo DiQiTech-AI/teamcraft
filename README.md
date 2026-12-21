@@ -115,6 +115,8 @@ The `teamcraft-ceo` Skill is shared by Codex, OpenCode, and Claude Code. Codex a
 
 M6-07 closed on 2026-11-28 after Claude Code 2.1.332 passed the local-only run against a local model backend (`prompt_ack=unknown`, no host-trusted receipt). On 2026-12-21, isolated tests covered direct CLI discovery (E1/E2) and real TeamCraft member validation (E3–E6). Claude Code 2.1.348 served as CEO. The CTO and developer used agy 1.6.1 with `gemini-4-neon-medium`. The CTO attempt was cancelled after a read-only check. The developer completed `local_only` delivery. The same-day E7/E8 rerun passed (§12.75). Real and mock evidence stayed separate. All seven protocol copies matched (0 DRIFT). E3–E6 used 2.1.348. Version 2.1.353 passed only the minimal E1/E2 discovery recheck via the direct CLI in an isolated temporary project (§12.76). It did not run as a TeamCraft member. The CLI used OAuth for Opus 5.5. TeamCraft Claude cloud transport, real attestation reader and contract E2E, independent billing reconciliation and a formal cloud-vs-mixed comparison remain PENDING. The runtime gate stays closed (`CLAUDE_COMPATIBLE_VERSIONS` is empty). GAP-7 OPEN. [M6-07](doc/M6_07_CLAUDE_ADAPTER.md) · [§12.47/§12.48, §12.74–§12.76](doc/TEAMCRAFT_2_0_M0_REVIEW.md)
 
+The [A4 reader design review (§12.77)](doc/TEAMCRAFT_2_0_M0_REVIEW.md) is complete. **A4 remains PENDING** and the gate stays closed. The offline probe requires human decisions on D1–D4 and independent security review. Cloud E2E requires explicit user budget approval.
+
 After installation:
 
 1. If the installer created `opencode.json`, edit its provider, `baseURL`, and model for the target machine. If the project already had this file, review it manually; the installer leaves it untouched.

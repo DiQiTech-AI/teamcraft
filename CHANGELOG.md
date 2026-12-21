@@ -8,6 +8,7 @@
 
 ### Added
 
+- **A4 文档** 2026-12-21 登记 Claude 云路径 reader 设计评审（§12.77）、Stage 0 的 provider 与 `message.id` 去重证据及 D1–D7 待决事项。离线 Phase-1 探针为 Conditional GO，生产门禁开放与云 E2E 为 NO-GO。未改代码或门禁，A4 仍为 PENDING。
 - **M6-07** 2026-12-21 Claude Code 2.1.353 在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），单次 CLI 报告成本 `$0.0665888`。
 - **M6-07** 2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。
 

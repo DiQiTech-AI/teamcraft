@@ -2512,3 +2512,60 @@ CTO `cto_claude353` 与 Dev `dev_claude353` 按用户要求均使用 agy `gemini
 - 2.1.348 历史 E1–E6 证据及 2.1.353 未跑正式成员的旧结论按历史保留；本补充仅更新 2.1.353 直接 CLI E1/E2 最小复验事实。
 - 2.1.348 的 E1/E2 见 §12.74 与 `.teamcraft/claude_m607_discovery_validation.md`，正式成员 E3–E6 仍绑定 2.1.348。§12.75 的 E7/E8 补跑单独登记。
 - TeamCraft Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账和正式 cloud-vs-mixed 对照仍 PENDING。GAP-7 OPEN，34/34 不变。
+
+**后续更新（2026-12-21，见 §12.77）** A4 设计评审完成，状态仍为 PENDING。实施前需决定 D1–D4，门禁、云 E2E 与账单对账状态不变。
+
+### 12.77 A4 Claude 云路径 attestation reader 设计评审（2026-12-21，CTO agy neon）
+
+**A4 仍为 PENDING。** CTO `cto_a4_review`（agy `gemini-4-neon-medium`）给出 **Conditional GO for Offline Design & Phase-1 Probe Reader；NO-GO for Production Gate Opening / Cloud E2E**。本轮仅做设计与安全评审，未调用真实 Claude 或网络，未改代码、测试、协议、运行库或门禁。
+
+**证据与 C1 判定**
+
+本地只读证据（Git 忽略）包括 CTO 评审 `.teamcraft/a4_claude_cloud_design_review.md`、CEO 脱敏补采 `.teamcraft/claude_a4_stage0_facts.json`、格式清单 `.teamcraft/claude_2_1_353_format_inventory.json` 与 `.teamcraft/claude_real_format_report.md`。
+
+C1 严格输入假设不适用于真实 Claude 会话。2.1.348/2.1.353 JSONL 有 15+ 种行类型，顶层、`message` 和 `usage` 字段远超 C1，缺少 `message.provider`，`parentUuid` 跨图节点类型，同一 assistant 消息可拆成多块。2.1.353 样本共 127,006 bytes、52 行，6 行 assistant 的 `stop_reason` 中有 4 条 `tool_use`、2 条 `end_turn`。
+
+**Stage 0 只读补采**
+
+| 观察项 | 2.1.353 | 2.1.348 |
+|---|---|---|
+| `api-request-route.provider` | 5/5 为 `"anthropic"` | 7/7 为 `"anthropic"` |
+| assistant 按 `message.id` 分组 | 6 行 → 3 个唯一 ID，组大小 1/2/3，`apiBlockIndex` 为 0..n-1 | 16 行 → 9 个唯一 ID，组大小 1/2 |
+| `sessionId` 不匹配 | 0 | 0，另有 4 行缺失，4/4 均为 `file-history-snapshot` |
+| 图节点符合单根严格线性链 | 21/21 | 47/47 |
+
+route 行键集为 `credential, provider, sessionId, type`，未读取或输出 `credential` 值。两样本的图节点（`user`、`attachment`、`assistant`、`system`）均无分叉或悬空，`isSidechain=false` 且 `sessionId` 匹配。两样本均未出现 `isApiErrorMessage`。
+
+两样本同一 ID 组内的 usage 一致。2.1.348 的 `cost-state.modelUsage` 另含辅助模型 `claude-haiku-5-5`。2.1.353 逐行累加会重复计数，按消息去重后四项与 CLI 精确一致。
+
+| 2.1.353 用量口径 | input | output | cache_creation | cache_read |
+|---|---:|---:|---:|---:|
+| JSONL 直接求和 | 18 | 1607 | 14820 | 44813 |
+| 按 `message.id` 去重 | 8 | 675 | 9831 | 19509 |
+| CLI `result.usage` | 8 | 675 | 9831 | 19509 |
+
+**离线探针设计与待决事项**
+
+建议按 A 类图节点、B 类 `api-request-route`、C 类已知可跳过元数据分层处理，未知类型 fail-closed。assistant 按允许列表校验，要求单模型一致，`stop_reason` 仅允许 `tool_use` 和 `end_turn`，至少一条为 `end_turn`。这些本地记录不构成 host-trusted receipt。
+
+以下事项待人类操作者与独立安全评审决定，**D1–D4 阻塞 Slice 1**。
+
+| 决定点 | 建议或当前边界 |
+|---|---|
+| D1 provider 归属证据标准 | 建议方案 A，强制 `api-request-route.provider == "anthropic"`，绝不读取 `credential` 值 |
+| D2 Usage/Cache 口径 | CTO 强烈建议 Phase-1 的 `RolloutUsage` token 字段保持 NULL，仅按唯一 `message.id` 统计 `response_count` |
+| D3 未知行与缺失 `sessionId` | 建议拒绝未知行，需决定哪些元数据允许缺失，区分缺失与不匹配 |
+| D4 `parentUuid` 链 | 建议仅接受单根严格线性图链 |
+| D5 版本与独立 harness gate | `CLAUDE_COMPATIBLE_VERSIONS` 仍为空，门禁关闭，开放需独立审批 |
+| D6 真实 Cloud E2E 预算与账单对账范围 | 云 E2E 为 NO-GO，独立对账 PENDING |
+| D7 Claude 终结用量 | A4 阶段不纳入 `_WORKER_POLICIES` |
+
+**实施切片建议**
+
+- Slice 0 已完成脱敏事实补采。
+- Slice 1 待设计通过且 D1–D4 决定后，再实施 `harness_usage.py` 及测试 `test_claude_attestation.py`、`test_providers_attested.py`。
+- Slice 2 进行独立安全复审与本地只读 smoke。
+- Slice 3 独立审批 harness 版本契约。
+- Slice 4 须取得用户预算授权后才能进行受控云 E2E 与账单对账。
+
+**验收边界不变。** TeamCraft 真实 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。GAP-7 OPEN，34/34 不变。
