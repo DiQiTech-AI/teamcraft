@@ -92,7 +92,11 @@ const I18N = {
     "usage.card.byModel": "按 model 分组",
     "usage.card.byHarnessModel": "按 harness / model 分组",
     "usage.card.details": "用量明细",
-    "usage.card.detailsMore": "（仅第一页；分组与节省聚合覆盖全部筛选记录）",
+    "usage.card.detailsMore": "（分页展示；分组与节省聚合覆盖全部筛选记录）",
+    "usage.page.prev": "上一页",
+    "usage.page.next": "下一页",
+    "usage.page.range": "显示第 {start}–{end} 条，共 {total} 条记录",
+    "usage.page.empty": "显示 0 / {total} 条记录",
     labels: {
       active:"执行中", running:"进行中", idle:"空闲", working:"工作中", done:"已完成",
       planned:"计划中", completed:"已完成", pending:"待处理", submitted:"已提交",
@@ -311,7 +315,11 @@ const I18N = {
     "usage.card.byModel": "By Model",
     "usage.card.byHarnessModel": "By Harness / Model",
     "usage.card.details": "Usage Details",
-    "usage.card.detailsMore": " (first page only; groupings & savings cover all filtered records)",
+    "usage.card.detailsMore": " (paginated; groupings & savings cover all filtered records)",
+    "usage.page.prev": "Previous",
+    "usage.page.next": "Next",
+    "usage.page.range": "Showing {start}–{end} of {total} rows",
+    "usage.page.empty": "Showing 0 of {total} rows",
     labels: {
       active:"Active", running:"Running", idle:"Idle", working:"Working", done:"Done",
       planned:"Planned", completed:"Completed", pending:"Pending", submitted:"Submitted",
@@ -501,6 +509,7 @@ let stream;
 let refreshTimer;
 let busy = false;
 let filter = "";
+let usageOffset = 0;
 let signalKey = "signal.waitingConnect";
 let signalLive = false;
 let lastSyncedAt = null;
@@ -784,13 +793,43 @@ function activity() {
  * shows a ratio when both sides are comparable.
  * Rendering stays createElement/textContent only (el/table helpers). */
 
+function formatTokenCount(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return "unavailable";
+  }
+  const sign = value < 0 ? "-" : "";
+  const abs = Math.abs(value);
+  if (abs < 1000) return sign + String(abs);
+  const tiers = [
+    [1e12, "T"],
+    [1e9, "B"],
+    [1e6, "M"],
+    [1e3, "K"]
+  ];
+  for (let i = 0; i < tiers.length; i++) {
+    const unitVal = tiers[i][0];
+    const unit = tiers[i][1];
+    if (abs >= unitVal) {
+      const scaled = abs / unitVal;
+      const decimals = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
+      const formatted = scaled.toFixed(decimals)
+        .replace(/\.0+$|(\.\d*[1-9])0+$/, "$1");
+      if (Number(formatted) >= 1000 && i > 0) {
+        return sign + "1" + tiers[i - 1][1];
+      }
+      return sign + formatted + unit;
+    }
+  }
+  return sign + String(abs);
+}
 function usageDimText(d) {
   if (!d || d.completeness === "unavailable") return t("usage.dim.unavailable");
-  if (d.completeness === "partial") return t("usage.dim.partial", {sum: d.known_sum, count: d.unknown_count});
-  return String(d.known_sum);
+  const val = formatTokenCount(d.known_sum);
+  if (d.completeness === "partial") return t("usage.dim.partial", {sum: val, count: d.unknown_count});
+  return val;
 }
 function usageQtyText(q) {
-  return q && q.available ? String(q.value) : "unavailable";
+  return q && q.available ? formatTokenCount(q.value) : "unavailable";
 }
 function usageCostText(totals) {
   const by = (totals && totals.cost_by_currency) || {};
@@ -814,7 +853,7 @@ function usageGroupTable(bucket) {
     }));
 }
 function usageExactVal(v) {
-  return v == null ? t("usage.dim.unavailable") : String(v);
+  return v == null ? t("usage.dim.unavailable") : formatTokenCount(v);
 }
 function usageDataQualityCard(dq, estimates) {
   if (!dq) return card(t("usage.dq.title"), el("p", t("usage.dq.empty"), "empty"));
@@ -917,10 +956,10 @@ function usageSavingsPanel(s, estimates) {
 
   const rows = [];
   if (s.local_tokens && s.local_tokens.known_count > 0) {
-    rows.push([t("usage.savings.localTokens"), String(s.local_tokens.known_sum)]);
+    rows.push([t("usage.savings.localTokens"), formatTokenCount(s.local_tokens.known_sum)]);
   }
   if (s.cloud_tokens && s.cloud_tokens.known_count > 0) {
-    rows.push([t("usage.savings.cloudTokens"), String(s.cloud_tokens.known_sum)]);
+    rows.push([t("usage.savings.cloudTokens"), formatTokenCount(s.cloud_tokens.known_sum)]);
   }
   if (cost != null) {
     rows.push([
@@ -976,13 +1015,35 @@ function usageView() {
   }
   const overall = el("p", t("usage.overall.prefix", {label: totals.total_label || t("common.unreported")}) +
     (u.corrupt_records ? t("usage.overall.corrupt", {count: u.corrupt_records}) : ""), "muted");
+  const savingsCard = usageSavingsPanel(u.savings, u.estimates);
+  const pageLimit = u.limit || 200;
+  const totalRows = typeof u.total === "number" ? u.total : (u.record_count || 0);
+  const pageOffset = typeof u.offset === "number" ? u.offset : usageOffset;
+  const items = u.items || [];
+  const rangeText = items.length
+    ? t("usage.page.range", {start: pageOffset + 1, end: pageOffset + items.length, total: totalRows})
+    : t("usage.page.empty", {total: totalRows});
+  const prevBtn = button(t("usage.page.prev"), () => {
+    usageOffset = Math.max(0, pageOffset - pageLimit);
+    refresh();
+  }, "ghost");
+  prevBtn.disabled = pageOffset <= 0;
+  const nextBtn = button(t("usage.page.next"), () => {
+    usageOffset = pageOffset + pageLimit;
+    refresh();
+  }, "ghost");
+  nextBtn.disabled = !u.has_more;
+  const pager = el("div", null, "row");
+  pager.append(prevBtn, el("span", rangeText, "muted"), nextBtn);
+  const detailsBody = el("div", null, "block");
+  detailsBody.append(usageRowsTable(u.items), pager);
   return [metrics, overall,
-    usageSavingsPanel(u.savings, u.estimates),
+    savingsCard,
     card(t("usage.card.byHarness"), usageGroupTable(bd.by_harness)),
     card(t("usage.card.byModel"), usageGroupTable(bd.by_model)),
     card(t("usage.card.byHarnessModel"), usageGroupTable(bd.by_harness_model)),
-    card(t("usage.card.details") + (u.has_more ? t("usage.card.detailsMore") : ""),
-      usageRowsTable(u.items)),
+    card(t("usage.card.details") + (u.has_more || pageOffset > 0 ? t("usage.card.detailsMore") : ""),
+      detailsBody),
     usageDataQualityCard(u.data_quality, u.estimates)];
 }
 function localizeRelationshipsPanel(panel) {
@@ -1032,12 +1093,25 @@ async function refresh() {
   const path="/projects/"+enc(project);
   try {
     const snapshot=await api(path+"/snapshot");
-    const [members,nodes,plan,events,wakes,usage]=await Promise.all([
+    let [members,nodes,plan,events,wakes,usage]=await Promise.all([
       allPages(path+"/roster"),allPages(path+"/dependency-graph","nodes"),api(path+"/milestones"),
       api("/events?newest_first=true&limit=100&project_id="+enc(project)),allPages("/wakes?project_id="+enc(project)),
-      api(path+"/usage?limit=200").catch(()=>null)
+      api(path+"/usage?limit=200&offset="+usageOffset).catch(()=>null)
     ]);
     if (ticket!==version) return;
+    const usageLimit = (usage && usage.limit) || 200;
+    const usageTotal = usage ? (typeof usage.total === "number" ? usage.total : (usage.record_count || 0)) : 0;
+    if (usage && usageTotal === 0 && usageOffset > 0) {
+      usageOffset = 0;
+    } else if (usage && usageTotal > 0 && usageOffset >= usageTotal) {
+      const clamped = Math.floor((usageTotal - 1) / usageLimit) * usageLimit;
+      if (clamped !== usageOffset) {
+        usageOffset = clamped;
+        const fallbackUsage = await api(path+"/usage?limit=200&offset="+usageOffset).catch(()=>null);
+        if (ticket!==version) return;
+        if (fallbackUsage) usage = fallbackUsage;
+      }
+    }
     data={snapshot,members,nodes,stages:plan.items,events:events.items,wakes,usage,tasks:new Map(nodes.map(item=>[item.id,item]))};
     emptyProjectsShown=false;
     if (!$("main").contains(document.activeElement) || !document.activeElement.matches("input,select")) paint();
@@ -1096,7 +1170,7 @@ async function subscribe(after) {
 function reset() {
   version++; clearTimeout(refreshTimer);refreshTimer=null;
   const previous=stream;stream=null;previous?.abort();
-  data=null;filter="";lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
+  data=null;filter="";usageOffset=0;lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
   signal("signal.waitingSync",false);if ($("detail").open) $("detail").close();
 }
 async function connect() {

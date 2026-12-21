@@ -857,7 +857,7 @@ class NextUsageAssetTests(unittest.TestCase):
         self.assertEqual(html.count('data-view="usage"'), 1)
         js = self.read("app.js")
         self.assertIn("usage:usageView", js)  # renderer registered exactly once
-        self.assertIn('api(path+"/usage?limit=200")', js)  # guarded api() only
+        self.assertIn('api(path+"/usage?limit=200&offset="+usageOffset)', js)  # guarded api() only
         self.assertIn("usage:\"用量与成本\"", js)  # page title mapped
 
     def test_savings_panel_only_renders_tokens_cost_and_ratio(self) -> None:

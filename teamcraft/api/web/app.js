@@ -129,6 +129,7 @@ const state = {
   wakeFilter: "",
   usageRole: "",
   usageLocality: "",
+  usageOffset: 0,
   dagFilter: { status: "", kind: "" },
   dagFocus: "",
   dagOffset: 0,
@@ -223,7 +224,10 @@ function fmtUsage(u) {
   if (u.available === false) return "unknown (not recorded — not zero)";
   const parts = ["input_tokens", "output_tokens", "total_tokens",
     "cost_microunits"].map(function (k) {
-    return k + "=" + fmt(u[k]);
+    const v = u[k];
+    const formatted = k !== "cost_microunits" && typeof v === "number" && Number.isFinite(v)
+      ? formatTokenCount(v) : fmt(v);
+    return k + "=" + formatted;
   });
   return parts.join("  ");
 }
@@ -532,6 +536,7 @@ async function loadProjects(seq) {
   }
   if (!items.some(function (p) { return p.id === state.projectId; })) {
     state.projectId = items[0].id;
+    state.usageOffset = 0;
   }
   select.value = state.projectId;
   sessionStorage.setItem("tc.project", state.projectId);
@@ -569,6 +574,7 @@ function setView(view) {
   state.view = view;
   state.pageOffset = 0;
   state.dagOffset = 0;
+  state.usageOffset = 0;
   renderView();
 }
 
@@ -2399,17 +2405,50 @@ function totalLabelKind(label) {
   return "muted";
 }
 
+function formatTokenCount(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return "unavailable";
+  }
+  const sign = value < 0 ? "-" : "";
+  const abs = Math.abs(value);
+  if (abs < 1000) return sign + String(abs);
+  const tiers = [
+    [1e12, "T"],
+    [1e9, "B"],
+    [1e6, "M"],
+    [1e3, "K"],
+  ];
+  for (let i = 0; i < tiers.length; i++) {
+    const unitVal = tiers[i][0];
+    const unit = tiers[i][1];
+    if (abs >= unitVal) {
+      const scaled = abs / unitVal;
+      const decimals = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
+      const formatted = scaled.toFixed(decimals)
+        .replace(/\.0+$|(\.\d*[1-9])0+$/, "$1");
+      if (Number(formatted) >= 1000 && i > 0) {
+        return sign + "1" + tiers[i - 1][1];
+      }
+      return sign + formatted + unit;
+    }
+  }
+  return sign + String(abs);
+}
+
 function usageAmountText(totals, name) {
   const d = totals && totals.dimensions && totals.dimensions[name];
   if (!d || d.completeness === "unavailable") {
     return tr("unavailable — not recorded (not zero)", "unavailable — 未记录（非 0）");
   }
+  const isToken = name === "input_tokens" || name === "output_tokens" ||
+    name === "total_tokens" || name === "cache_tokens";
+  const amount = isToken ? formatTokenCount(d.known_sum) : String(d.known_sum);
   if (d.completeness === "partial") {
-    return String(d.known_sum) + tr(
+    return amount + tr(
       "  (partial — " + d.unknown_count + " of " + (d.known_count + d.unknown_count) + " records unknown)",
       "（部分 — 共 " + (d.known_count + d.unknown_count) + " 条中 " + d.unknown_count + " 条未知）");
   }
-  return String(d.known_sum);
+  return amount;
 }
 
 function usageCostText(totals) {
@@ -2461,8 +2500,12 @@ function usageRowsTable(items) {
     const qText = ["input_tokens", "output_tokens", "total_tokens",
       "cache_tokens"].map(function (k) {
       return k.replace("_tokens", "") + "=" + ((q[k] && q[k].available)
-        ? q[k].value : "unavailable");
+        ? formatTokenCount(q[k].value) : "unavailable");
     }).join("  ");
+    const qRawTitle = ["input_tokens", "output_tokens", "total_tokens",
+      "cache_tokens"].filter(function (k) { return q[k] && q[k].available; })
+      .map(function (k) { return k.replace("_tokens", "") + "=" + q[k].value; })
+      .join("  ");
     const outcome = r.attempt_outcome || "unknown";
     const identityCell = r.non_model
       ? el("td", {}, badge(tr("non-model local command", "非模型本地命令"), "muted"))
@@ -2486,7 +2529,7 @@ function usageRowsTable(items) {
           : r.precision === "estimated" ? "warn" : "bad")),
       governanceCell,
       el("td", { text: r.source }),
-      el("td", { text: qText }),
+      el("td", { text: qText, title: qRawTitle || null }),
       el("td", { text: (q.cost_microunits && q.cost_microunits.available
           ? q.cost_microunits.value : "unavailable") +
         "  [" + r.currency_label + "]" +
@@ -2516,10 +2559,10 @@ function usageDataQualitySection(dq, estimates) {
   const ec = estimates && estimates.exact_cloud_cost;
 
   const exactTokensText = et.records > 0
-    ? (tr("input=", "输入=") + (et.input_tokens != null ? et.input_tokens : "unavailable") +
-      tr("  output=", "  输出=") + (et.output_tokens != null ? et.output_tokens : "unavailable") +
-      tr("  cache=", "  缓存=") + (et.cache_tokens != null ? et.cache_tokens : "unavailable") +
-      tr("  total=", "  总计=") + (et.total_tokens != null ? et.total_tokens : "unavailable") +
+    ? (tr("input=", "输入=") + (et.input_tokens != null ? formatTokenCount(et.input_tokens) : "unavailable") +
+      tr("  output=", "  输出=") + (et.output_tokens != null ? formatTokenCount(et.output_tokens) : "unavailable") +
+      tr("  cache=", "  缓存=") + (et.cache_tokens != null ? formatTokenCount(et.cache_tokens) : "unavailable") +
+      tr("  total=", "  总计=") + (et.total_tokens != null ? formatTokenCount(et.total_tokens) : "unavailable") +
       tr("  (" + et.records + " exact record(s))", "（" + et.records + " 条 exact 记录）"))
     : tr("unavailable — no exact usage records (not zero)", "unavailable — 无 exact 用量记录（非 0）");
 
@@ -2612,10 +2655,14 @@ function usageSavingsPanel(s, estimates) {
 
   const rows = [];
   if (s.local_tokens && s.local_tokens.known_count > 0) {
-    rows.push([tr("Local tokens", "本地 tokens"), String(s.local_tokens.known_sum)]);
+    rows.push([tr("Local tokens", "本地 tokens"),
+      el("span", { text: formatTokenCount(s.local_tokens.known_sum),
+        title: String(s.local_tokens.known_sum) })]);
   }
   if (s.cloud_tokens && s.cloud_tokens.known_count > 0) {
-    rows.push([tr("Cloud tokens", "云端 tokens"), String(s.cloud_tokens.known_sum)]);
+    rows.push([tr("Cloud tokens", "云端 tokens"),
+      el("span", { text: formatTokenCount(s.cloud_tokens.known_sum),
+        title: String(s.cloud_tokens.known_sum) })]);
   }
   if (cost != null) {
     rows.push([
@@ -2671,7 +2718,8 @@ async function viewUsage(m) {
   let proj, ceo, err = null;
   try {
     const results = await Promise.all([
-      api("/projects/" + encodeURIComponent(pid) + "/usage?limit=200" + filters),
+      api("/projects/" + encodeURIComponent(pid) + "/usage?limit=200&offset=" +
+        state.usageOffset + filters),
       api("/projects/" + encodeURIComponent(pid) + "/ceo/usage").catch(
         function () { return { data: null }; }),
     ]);
@@ -2682,16 +2730,29 @@ async function viewUsage(m) {
   clear(m);
   if (err) { failInto(m, err, function () { renderView(); }); return; }
 
+  const pageLimit = proj.limit || 200;
+  const totalCount = typeof proj.total === "number" ? proj.total : (proj.record_count || 0);
+  if (totalCount === 0 && state.usageOffset > 0) {
+    state.usageOffset = 0;
+  } else if (totalCount > 0 && state.usageOffset >= totalCount) {
+    const clamped = Math.floor((totalCount - 1) / pageLimit) * pageLimit;
+    if (clamped !== state.usageOffset) {
+      state.usageOffset = clamped;
+      renderView();
+      return;
+    }
+  }
+
   const totals = proj.totals || {};
   m.appendChild(heading(tr("Usage & cost", "用量与成本"), [badge(pid, "muted"),
     badge(tr("durable ledger · exact vs estimated vs unavailable",
              "持久账本 · exact / estimated / unavailable"), "muted")]));
   m.appendChild(el("div", { class: "formrow" }, [
     selectOf(USAGE_ROLES, state.usageRole, function () {
-      state.usageRole = this.value; renderView();
+      state.usageRole = this.value; state.usageOffset = 0; renderView();
     }),
     selectOf(USAGE_LOCALITIES, state.usageLocality, function () {
-      state.usageLocality = this.value; renderView();
+      state.usageLocality = this.value; state.usageOffset = 0; renderView();
     }),
     badge(tr("failed attempts included", "失败尝试已计入"), "muted"),
     badge(tr(proj.record_count + " ledger row(s) in scope",
@@ -2777,12 +2838,32 @@ async function viewUsage(m) {
   }
 
   const items = proj.items || [];
+  const pageOffset = typeof proj.offset === "number" ? proj.offset : state.usageOffset;
+  const rangeText = items.length
+    ? tr("Showing " + (pageOffset + 1) + "–" + (pageOffset + items.length) +
+        " of " + totalCount + " rows",
+      "显示第 " + (pageOffset + 1) + "–" + (pageOffset + items.length) +
+        " 条，共 " + totalCount + " 条记录")
+    : tr("Showing 0 of " + totalCount + " rows", "显示 0 / " + totalCount + " 条记录");
+  const pager = el("div", { class: "formrow" }, [
+    el("button", { type: "button", text: tr("Previous", "上一页"),
+      disabled: pageOffset <= 0,
+      onclick: function () {
+        state.usageOffset = Math.max(0, pageOffset - pageLimit);
+        renderView();
+      } }),
+    para(rangeText, "muted"),
+    el("button", { type: "button", text: tr("Next", "下一页"),
+      disabled: !proj.has_more,
+      onclick: function () {
+        state.usageOffset = pageOffset + pageLimit;
+        renderView();
+      } }),
+  ]);
   m.appendChild(section(tr("Ledger records (traceable to usage_id + event)",
     "账本记录（可追溯到 usage_id + event）"),
-    items.length ? [usageRowsTable(items),
-      para(tr("showing " + items.length + " of " + proj.record_count +
-        " rows in scope", "显示 " + items.length + " / " + proj.record_count + " 条记录"), "muted")]
-      : [emptyNote(tr("usage record for this filter", "当前筛选的用量记录"))]));
+    items.length ? [usageRowsTable(items), pager]
+      : [emptyNote(tr("usage record for this filter", "当前筛选的用量记录")), pager]));
   m.appendChild(section(tr("How to read these numbers", "如何阅读这些数字"),
     (proj.notes || []).map(function (n) { return para(n, "muted"); })));
   m.appendChild(usageDataQualitySection(proj.data_quality, proj.estimates));
@@ -3597,6 +3678,7 @@ q("project-select").addEventListener("change", function () {
   state.projectId = this.value;
   sessionStorage.setItem("tc.project", this.value);
   state.lastSeq = 0;
+  state.usageOffset = 0;
   renderView();
 });
 q("token-input").addEventListener("keydown", function (ev) {

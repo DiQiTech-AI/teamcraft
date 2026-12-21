@@ -67,7 +67,7 @@ class UsageConsoleM505Tests(unittest.TestCase):
         usage_block = self.js[self.js.index("async function viewUsage(m)"):]
         usage_block = usage_block[:usage_block.index("async function "
                                                     "viewApprovals")]
-        for path in ('"/usage?limit=200"', '"/ceo/usage"'):
+        for path in ('"/usage?limit=200&offset="', '"/ceo/usage"'):
             self.assertIn(path, usage_block)
         self.assertIn('api("/tasks/" + enc + "/usage")', self.js)
         # every fetch still goes through API (relative /api/v1) only

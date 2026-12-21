@@ -301,7 +301,8 @@ class UsageCostM505Tests(unittest.TestCase):
             self.skipTest("node unavailable")
         js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
         helpers = []
-        for sig in ("function usageAmountText(totals, name) {",
+        for sig in ("function formatTokenCount(value) {",
+                    "function usageAmountText(totals, name) {",
                     "function usageCostText(totals) {"):
             start = js.index(sig)
             helpers.append(js[start:js.index("\n}", start) + 2])
