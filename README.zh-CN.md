@@ -113,9 +113,9 @@ bash scripts/install.sh --target /path/to/project --force
 
 `teamcraft-ceo` Skill 供 Codex、OpenCode 和 Claude Code 共用。Codex 和 OpenCode 从 `.agents/skills/` 发现它；Claude Code 从安装器管理的字节一致副本 `.claude/skills/teamcraft-ceo/` 发现。唯一协议位于 `references/CEO_PROTOCOL.md`，版本和正文精确 UTF-8 字节的 SHA-256 由 `references/protocol.manifest.json` 固定，安装器在写入前对任何协议版本或 hash 漂移 fail-closed。若当前 Attempt 绑定的协议无法恢复或校验，必须停止并请求人工处理。
 
-M6-07 于 2026-11-28 关闭。Claude Code 2.1.332 使用本地非云端后端通过 local-only 验证（`prompt_ack=unknown`，无 host-trusted receipt）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），未作为正式成员运行。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。运行时兼容门保持关闭，`CLAUDE_COMPATIBLE_VERSIONS` 仍为空。GAP-7 仍为 OPEN。 [M6-07](doc/M6_07_CLAUDE_ADAPTER.md) · [§12.47/§12.48, §12.74–§12.76](doc/TEAMCRAFT_2_0_M0_REVIEW.md)
+M6-07 于 2026-11-28 关闭。Claude Code 2.1.332 使用本地非云端后端通过 local-only 验证（`prompt_ack=unknown`，无 host-trusted receipt）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），未作为正式成员运行。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实云端 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。运行时兼容门保持关闭，`CLAUDE_COMPATIBLE_VERSIONS` 仍为空。GAP-7 仍为 OPEN。 [M6-07](doc/M6_07_CLAUDE_ADAPTER.md) · [§12.47/§12.48, §12.74–§12.76](doc/TEAMCRAFT_2_0_M0_REVIEW.md)
 
-[A4 reader 设计评审（§12.77）](doc/TEAMCRAFT_2_0_M0_REVIEW.md) 已完成。**A4 仍为 PENDING**，门禁关闭。离线探针需人类决定 D1–D4 并经独立安全评审，云 E2E 需用户明确授权预算。
+[A4 reader 设计评审（§12.77）](doc/TEAMCRAFT_2_0_M0_REVIEW.md) 后，团队采用 D1–D4 方案 A。§12.79 记录了 Slice 1 真实格式 Phase-1 reader 的实现。离线验收和本机 2.1.348、2.1.353 真实样本只读 smoke 均通过。**A4 仍为 PENDING**，门禁关闭。独立人类安全复审与签字尚未完成，云 E2E 与账单对账须用户明确授权预算。
 
 安装完成后：
 

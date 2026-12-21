@@ -2572,6 +2572,8 @@ route 行键集为 `credential, provider, sessionId, type`，未读取或输出 
 
 **验收边界不变。** TeamCraft 真实 Claude cloud transport、真实 attestation reader / contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。GAP-7 OPEN，34/34 不变。
 
+**后续更新（2026-12-21，见 §12.79）** Slice 1 Phase-1 reader 已实现并离线测试/本地只读 smoke 通过；A4 仍为 PENDING，Slice 2 人类安全签字、Slice 3 门禁、Slice 4 云 E2E/账单对账未做。
+
 ### 12.78 A7 needs_human 人工接管恢复路径实现（2026-12-21，CTO/Dev agy neon）
 
 §12.73 的 `scout` Task `3f1748c0-05b0-4413-bf03-d4b8b70332fe` 在首次云审批前因 `cloud.review_requested` 进入 `needs_human`（v2，0 Attempt）。原有 `recovery.approve_retry` 要求已有 Attempt，无法处理该样本。CTO `cto_a7_design` 完成只读设计（`.teamcraft/cto_a7_design.md`，Git 忽略），Dev `dev_a7_recovery` 实现，两者均使用 agy `gemini-4-neon-medium`。
@@ -2595,3 +2597,48 @@ route 行键集为 `credential, provider, sessionId, type`，未读取或输出 
 - `PYTHONPATH=tests` 下回归 `tests.test_recovery_m205`、`tests.test_recovery_legacy_missing_report`、`tests.test_b4_approval`、`tests.test_api_m304`、`tests.test_teamctl` 共 **202 tests OK**（23.081s）。`tests.test_install` **23 OK**（3.410s）。未访问外部网络或调用真实模型。
 
 **A7 部分通过。** 未改动真实 Task 或 DB，样本仍为 `needs_human` v2、0 Attempt，等待人工执行恢复。Web Console 尚无表单，后续可对接 `human_reconcile`。审计事件 `recovery.needs_human_reconciled` 未加入 wake 忽略列表，后续 tick 可能产生 1 条去重 CEO Wake。完整人工接管和真实云端 E2E 仍 PENDING。A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 及其他 PENDING/OPEN 均不变。
+
+### 12.79 A4 Slice 1 Claude 真实格式 Phase-1 attestation reader 实现（2026-12-21，CTO/Dev agy neon + 独立只读审查）
+
+按用户指定顺序 3（A7）→ 1（CI）→ 2（A4 Slice 1）实施，采用 CTO 设计评审 `.teamcraft/a4_claude_cloud_design_review.md` 的 D1–D4 推荐方案 A。CTO/Dev 均使用 agy `gemini-4-neon-medium`。本地证据见 `.teamcraft/a4_slice1_evidence.md`（Git 忽略）。
+
+**离线探针。** `teamcraft/harness_usage.py` 按以下三类处理真实 JSONL，未知行类型返回 `ledger_unattributed`。原路径与文件安全层及 Codex/OpenCode/Agy 行为不变。已同步 Git 忽略的 `.agents/skills/teamcraft/scripts/core/teamcraft/harness_usage.py`。
+
+- A 类图节点包括 `user`、`attachment`、`assistant`、`system`。仅接受单根严格线性链，要求 uuid 唯一、`isSidechain=false`、时间有效且带时区，拒绝非空 `forkedFromSessionId`。
+- B 类 `api-request-route` 至少一条，每条须满足 `provider="anthropic"` 且 `sessionId==native`。不读取、输出或持久化 `credential` 值。
+- C 类元数据白名单为 `mode`、`permission-mode`、`file-history-snapshot`、`atis-latch`、`last-prompt`、`api-request-shape`、`api-request-blob`、`api-request`、`session-owner`、`ai-title`、`tools-used`、`queue-operation`、`call-started`、`cost-state`。仅 `file-history-snapshot` 可缺 `sessionId`，其余缺失或任何不匹配均拒绝。
+
+**响应归属。** assistant 顶层白名单兼容 2.1.348 的 `session_id` 和 `serverClassifierRequest`。前者若存在须为与 native 相同的字符串，后者仅允许键名，不读取、校验或输出其值。`message` 必填 id、role、model、stop_reason、usage，并允许真实格式附加键。provider 若存在须为 anthropic。全程单模型，assistant 时间非递减，stop_reason 仅接受 `tool_use` 和 `end_turn`，至少一次 `end_turn`。
+
+同一 `message.id` 必须连续成组，组内 model、stop_reason、usage 一致。每条 assistant 必填 `apiBlockIndex`，须为非 bool 的整数，范围 0 至 2^63−1，组内严格按 0..n−1 排列。`response_count` 按唯一 `message.id` 计数。Phase-1 的 input/output/total/cached/cache_write/reasoning token 全 NULL。`attested_response_at` 与 `recorded_at` 均取最后一条 assistant 的 UTC 时间，`provider="anthropic"`、`model=attested_model`，`ledger_digest` 取原始字节的 SHA-256。
+
+**独立只读安全审查。** `tester_a4_slice1`（Codex `gpt-6.3-astra`）初审 **FAIL**。`dev_a4_slice1_fix3`（agy neon）完成下列修复。
+
+| 项目 | 初版问题 | 修复 |
+|---|---|---|
+| R1 中风险 | 整组缺少 `apiBlockIndex` 仍返回 `available=True` | 逐条必填，拒绝缺失、跳号、重复、非整数及 bool |
+| R2 中风险 | Python 将 `1e999`、`-1e999` 解析为正负无穷，绕过检查 | JSON 解码时用 `parse_float` 检查有限性，非有限浮点返回 `ledger_invalid` |
+| R3 低风险 | 类型检查访问了 `serverClassifierRequest` 值 | 移除值检查，仅允许键名 |
+
+CEO 复核确认 `no_indices` 和 `different_usage` 均返回 `ledger_unattributed`，`overflow` 返回 `ledger_invalid`，`opaque_credential` 返回 `available=True` 且结果不含敏感标记。
+
+**离线验收。** `tests/test_claude_attestation.py` 按 2.1.348/2.1.353 真实形状合成 fixture，覆盖正例、负例和安全边界，不读取真实 `~/.claude`。`tests/test_providers_attested.py` 同步更新 Claude fixture，`tests/test_harness_usage.py` 未改。CEO 复跑 **174 tests OK**（12.811s）。
+
+```sh
+PYTHONPATH=tests PYTHONDONTWRITEBYTECODE=1 .teamcraft/venv/bin/python -B -m unittest tests.test_claude_attestation tests.test_providers_attested tests.test_harness_usage tests.test_dispatch_routing_m502 tests.test_b3_cloud_transport tests.test_cloud_e2e_phase4
+```
+
+**真实样本只读 smoke。** CEO 在本机宿主环境仅读脱敏字段，无正文输出。两份样本均为 `available=True`、`provider=anthropic`、`model=claude-opus-5-5`，token 全 NULL。
+
+| 版本 | 样本 | bytes | SHA-256（截短） | 响应数 | attested_response_at |
+|---|---|---:|---|---|---|
+| 2.1.353 | `3ad264dd-...jsonl` | 127,006 | `7a57eee7...95f` | `response_count=3` | `2026-12-21T05:09:45.865000+00:00` |
+| 2.1.348 | `b1ed3378-...jsonl` | 285,755 | `60e3fa8a...d3f` | `response_count=9` | `2026-12-14T03:03:20.895000+00:00` |
+
+**A4 仍为 PENDING。** Slice 1 仅提供离线探针。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness gate 关闭，未注册 `_WORKER_POLICIES` 或接入终结采集。本次无真实云或 Claude 调用、无账单对账、无 host-trusted receipt。未改真实 A7/A4 样本、运行库或 Schema。
+
+- Slice 2 待完整独立人类安全复审与签字。
+- Slice 3 版本契约与兼容门开放须单独评审并取得用户批准。
+- Slice 4 真实 Claude cloud transport E2E 和独立账单对账须用户明确授权预算，目前 NO-GO/PENDING。真实云端 attestation contract E2E 和正式 cloud-vs-mixed 对照仍 PENDING。
+
+A7 部分通过、A5 BLOCKED、GAP-7 OPEN、34/34 及其他既有边界不变。

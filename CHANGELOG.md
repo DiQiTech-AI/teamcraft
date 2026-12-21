@@ -8,6 +8,8 @@
 
 ### Added
 
+- **A4 Slice 1（§12.79）** 按 D1–D4 方案 A 实现 Claude 真实格式 Phase-1 attestation reader，token 全 NULL。修复 tester_a4_slice1 初审发现的 R1–R3，强制组内 `apiBlockIndex` 从 0 连续递增，通过 `parse_float` 拒绝非有限浮点，并移除对 `serverClassifierRequest` 值的访问。
+
 - A7 新增 Core `reconcile_needs_human`、CLI `recovery-reconcile-needs-human` 和 API `human_reconcile`，支持首次 Attempt 前人工决定 ready、blocked 或 failed，无 Schema 变更。
 - **A4 文档** 2026-12-21 登记 Claude 云路径 reader 设计评审（§12.77）、Stage 0 的 provider 与 `message.id` 去重证据及 D1–D7 待决事项。离线 Phase-1 探针为 Conditional GO，生产门禁开放与云 E2E 为 NO-GO。未改代码或门禁，A4 仍为 PENDING。
 - **M6-07** 2026-12-21 Claude Code 2.1.353 在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），单次 CLI 报告成本 `$0.0665888`。
@@ -55,6 +57,8 @@
 
 ### Docs
 
+- §12.79 登记 CEO 离线复跑 174 tests OK 和双版本真实样本本地只读 smoke（2.1.353 为 `response_count=3`，2.1.348 为 `response_count=9`）。
+
 - §12.78 登记 A7 恢复约束与离线验收（新增 18 项、回归 202 项及安装测试 23 项均通过），同步中英文 README、进度与验收摘要。
 - **M6-07** §12.76 登记 JSONL 中的两项项目技能、项目级 `CLAUDE.md` 和 Skill/Read 调用。协议版本与摘要匹配，模型额外返回的 `"hash_verified":false` 不作为受信回执。
 - **M6-07** §12.75 登记独立只读复核及离线 130 tests OK，协议与 manifest 均为 7/7 MATCH，0 DRIFT。
@@ -71,6 +75,8 @@
 - **Claude attestation reader 与 OpenCode cloud transport adapter 实现登记（2026-12-18，§12.70）**：在 `doc/TEAMCRAFT_2_0_M0_REVIEW.md` 新增 §12.70 登记本地提交 `8a30725`（15 files changed, 2008 insertions(+), 87 deletions(-)）的实现范围、本地验证证据（8 文件定向 **183 passed, 374 subtests passed**、Lane B/transport 定向 **195 passed, 162 subtests passed**、Python 3.10 unittest **232 tests OK**、`git diff --check` exit 0；新增 `tests/test_claude_attestation.py`、`tests/test_opencode_attestation_db.py`、`tests/test_opencode_cloud.py`）与边界，并同步 `doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md`、README/README.zh-CN 与本文件的当前口径；仅文档同步，不改代码、测试、配置、协议、CI 或运行库，不改变 34/34 统计与任何 PENDING/OPEN 项。
 
 ### Notes
+
+- **2026-12-21（§12.79）** A4 仍 PENDING。兼容门和独立 harness 门禁关闭，待独立人类安全签字和版本契约评审。真实云 E2E 与账单对账未做，须用户明确授权预算。
 
 - A7 仍部分通过。真实样本未改，仍为 `needs_human`，Web Console 表单未做。完整人工接管及云端 E2E 仍 PENDING，A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 不变。
 - **M6-07** E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），未作为正式成员运行，未复跑 E3–E6 或 E7/E8，云侧仍 PENDING。兼容版本列表仍为空，门禁关闭，GAP-7 OPEN，34/34 不变。
