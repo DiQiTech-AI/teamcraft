@@ -280,7 +280,7 @@ AGY_PROMPT_READINESS_WAIT_SECONDS = 10.0
 # or a failed/missed integration callback; it never authorizes a pane/PID
 # identity fallback.  Other kinds remain unverified and use the same
 # fail-closed requirement until their integration contract is established.
-NATIVE_SESSION_REPORTING_KINDS = frozenset({"codex", "opencode", "agy"})
+NATIVE_SESSION_REPORTING_KINDS = frozenset({"codex", "opencode", "agy", "claude"})
 SKILL_PATH = Path(__file__).resolve().parent.parent / "SKILL.md"
 CEO_SKILL_PATH = SKILL_PATH.parent.parent / "teamcraft-ceo" / "SKILL.md"
 
@@ -5117,10 +5117,20 @@ def _worker_core(role, kind):
             "native worker observation requires updated TeamCraft Core; "
             "reinstall before launch"
         )
+    if kind == "claude" and (
+            not callable(getattr(usage_core, "worker_source_valid", None))
+            or not valid("claude", "00000000-0000-0000-0000-000000000000")
+            or not usage_core.worker_source_valid(
+                "claude", "herdr:claude")):
+        raise TeamctlError(
+            "native worker observation requires updated TeamCraft Core; "
+            "reinstall before launch"
+        )
 
 
 def _managed_settled_worker(member):
-    return (member.get("kind") in {"codex", "agy"} and member.get("role") != "ceo"
+    return (member.get("kind") in {"codex", "agy", "claude"}
+            and member.get("role") != "ceo"
             and bool(member.get("attempt_id") and member.get("session_id")))
 
 

@@ -2411,7 +2411,7 @@ def record_worker_native(
             return "missing"
         prior, previous = harness_usage._worker_evidence_at(
             conn, project_id, attempt, clock=clock, binding=binding)
-        if (base["harness"] in {harness_usage.HARNESS_OPENCODE, harness_usage.HARNESS_AGY}
+        if (base["harness"] in harness_usage._POST_SUBMIT_NATIVE_HARNESSES
                 and prior in ("absent", "missing")):
             return "missing"
         if prior == "absent" and binding.reconciled:

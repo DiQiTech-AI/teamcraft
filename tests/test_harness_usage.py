@@ -1234,12 +1234,12 @@ class TerminalLedgerTests(BindingFixture):
         self._reason("ledger_missing")
 
     def test_unsupported_cloud_reader(self):
-        self._confirmed("claude")
+        self._confirmed("gemini")
         events.append_event(
             self.conn, "scheduler.cloud_reserved", project_id=self.project.id,
             task_id=self.task.id, attempt_id=self.attempt.id,
             payload_json=json.dumps({"attempt_id": self.attempt.id,
-                                     "selection": {"harness": "claude"}}))
+                                     "selection": {"harness": "gemini"}}))
         with mock.patch.object(os, "scandir", side_effect=AssertionError):
             self._reason("reader_unavailable")
 
@@ -1269,7 +1269,7 @@ class TerminalLedgerTests(BindingFixture):
         self._reason("ledger_invalid")
 
     def test_unsupported_local_reader(self):
-        self._confirmed("claude")
+        self._confirmed("gemini")
         with mock.patch.object(os, "scandir", side_effect=AssertionError):
             final = json.loads(self._collect().payload_json)
         self.assertEqual(final["status"], "not_applicable")

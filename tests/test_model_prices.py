@@ -72,7 +72,26 @@ class DefaultCatalogTests(unittest.TestCase):
                                "deepseek-v4.1-flash-1214",
                                "deepseek/deepseek-v4.1-flash-1214"),
             "gpt-6.3-astra": ("openai/gpt-6.3-astra",),
-            "claude-sonnet-5.5": ("anthropic/claude-sonnet-5.5",),
+            "claude-sonnet-5.5": (
+                "anthropic/claude-sonnet-5.5",
+                "claude-sonnet-5-5",
+                "anthropic/claude-sonnet-5-5",
+            ),
+            "claude-opus-5.5": (
+                "anthropic/claude-opus-5.5",
+                "claude-opus-5-5",
+                "anthropic/claude-opus-5-5",
+            ),
+            "claude-haiku-5.5": (
+                "anthropic/claude-haiku-5.5",
+                "claude-haiku-5-5",
+                "anthropic/claude-haiku-5-5",
+            ),
+            "claude-haiku-4.5": (
+                "anthropic/claude-haiku-4.5",
+                "claude-haiku-4-5",
+                "anthropic/claude-haiku-4-5",
+            ),
             "gemini-3.8-flash": ("google/gemini-3.8-flash",),
             "grok-4.7": ("x-ai/grok-4.7",),
         }
@@ -92,14 +111,17 @@ class DefaultCatalogTests(unittest.TestCase):
                         model_prices.DEFAULT_PRICE_VERSION)
 
     def test_catalog_shape(self) -> None:
-        # 37 canonical models; 116 names including every alias.
-        self.assertEqual(len(self.catalog), 116)
+        # 37 canonical models; 124 names including every alias.
+        self.assertEqual(len(self.catalog), 124)
         self.assertTrue(all(
             isinstance(s, usage.PriceSnapshot) for s in self.catalog.values()))
         # The lookup helper agrees with the table and never invents a price.
         self.assertEqual(
             model_prices.default_price_snapshot("Qwen4-35B-A3B"),
             self.catalog["Qwen4-35B-A3B"])
+        self.assertEqual(
+            dict(model_prices.default_price_snapshot("claude-opus-5-5").rates),
+            dict(self.catalog["claude-opus-5.5"].rates))
         self.assertIsNone(model_prices.default_price_snapshot("m-noprice"))
         self.assertIsNone(model_prices.default_price_snapshot(None))
 

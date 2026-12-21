@@ -868,6 +868,88 @@ class WorkerNativeCliTests(WorkerLaunchMixin, unittest.TestCase):
                     ]), 0)
                 self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
 
+    def test_claude_launch_verifies_native_window_and_inspects_without_replay(self):
+        """Claude non-CEO worker follows member.native_window -> member.native_verified."""
+        self.assertIn("claude", TEAMCTL.NATIVE_SESSION_REPORTING_KINDS)
+        native = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+        def after(fake, agent):
+            agent.update(agent_session={
+                "agent": "claude",
+                "kind": "id",
+                "value": native,
+                "source": "herdr:claude",
+            })
+
+        member = self._launch(kind="claude", after=after)
+        self.assertEqual(member["kind"], "claude")
+        self.assertEqual(member["agent_session"]["value"], native)
+        self.assertEqual(member["agent_session"]["source"], "herdr:claude")
+        self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.fake.agents["dev"]["agent"], "claude")
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM events WHERE kind='member.native_window'"
+        ).fetchone(), (1,))
+        self.assertEqual(self.conn.execute(
+            "SELECT json_extract(payload_json,'$.native_session_id'),"
+            " json_extract(payload_json,'$.harness')"
+            " FROM events WHERE kind='member.native_verified'"
+        ).fetchall(), [(native, "claude")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(TEAMCTL.main([
+                "resume", "dev", "--prompt-action", "inspect", "--cwd", self.root,
+            ]), 0)
+        self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
+
+    def test_claude_rejects_invalid_native_source_or_uuid(self):
+        """Claude worker never bypasses native UUID / herdr:claude validation."""
+        bad_sessions = (
+            {
+                "agent": "claude",
+                "kind": "id",
+                "value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                "source": "herdr:other",
+            },
+            {
+                "agent": "claude",
+                "kind": "id",
+                "value": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+                "source": "herdr:claude",
+            },
+        )
+        for bad in bad_sessions:
+            with self.subTest(bad=bad):
+                self._launch(
+                    kind="claude",
+                    after=lambda fake, agent, payload=bad: agent.update(agent_session=payload),
+                )
+                self.assertEqual(self.conn.execute(
+                    "SELECT count(*) FROM events WHERE kind='member.native_verified'"
+                ).fetchone(), (0,))
+                self.assertEqual(self.conn.execute(
+                    "SELECT count(*) FROM events WHERE kind='member.native_conflict'"
+                ).fetchone(), (1,))
+
+    def test_claude_core_preflight_precedes_worker_effects(self):
+        """Stale Core lacking Claude native/source support fails before any side effect."""
+        member = {"role": "developer", "kind": "claude"}
+        patches = (
+            mock.patch.object(runtime_adapter, "record_worker_native", None),
+            mock.patch.object(runtime_adapter.harness_usage, "valid_native", None),
+            mock.patch.object(runtime_adapter.harness_usage, "worker_source_valid", None),
+            mock.patch.object(runtime_adapter.harness_usage, "worker_source_valid", return_value=False),
+            mock.patch.object(runtime_adapter.harness_usage, "valid_native", return_value=False),
+        )
+        for patcher in patches:
+            store = mock.Mock()
+            with patcher:
+                with self.assertRaisesRegex(TEAMCTL.TeamctlError, "updated TeamCraft Core"):
+                    TEAMCTL.split_for_member(member, store, {})
+            self.assertEqual(store.mock_calls, [])
+        # Claude CEO retains its historical initialization path.
+        with mock.patch.object(runtime_adapter, "record_worker_native", None):
+            TEAMCTL._worker_core("ceo", "claude")
+
 
 class TeamctlParserTests(unittest.TestCase):
     """--help must never crash: parser construction is core-version-tolerant.

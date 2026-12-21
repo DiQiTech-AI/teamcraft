@@ -1738,6 +1738,10 @@ class QueryService:
                         not configured or "/" not in configured
                         or configured.split("/", 1)[0] == "google"):
                     provider = "google"
+                elif not provider and row["kind"] == "claude" and (
+                        not configured or "/" not in configured
+                        or configured.split("/", 1)[0] == "anthropic"):
+                    provider = "anthropic"
                 member.update(
                     configured_model=configured, reported_model=reported,
                     model=None if degraded else (reported or configured),

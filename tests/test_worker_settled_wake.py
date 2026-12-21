@@ -73,22 +73,32 @@ class FakeHerdr:
         self.natives: dict[str, str] = {}
         self.panes: dict[str, str] = {}
         self.terminals: dict[str, str] = {}
+        self.agents: dict[str, str] = {}
+        self.sessions: dict[str, dict] = {}
         self.shell_panes: set[str] = set()
         self.prompts: list[dict] = []
 
     def set(self, name: str, *, pane: str, terminal: str, native: str,
-            state: str) -> None:
+            state: str, agent: str = "codex",
+            agent_session: dict | None = None) -> None:
         self.states[name] = state
         self.natives[name] = native
         self.panes[name] = pane
         self.terminals[name] = terminal
+        self.agents[name] = agent
+        if agent_session is not None:
+            self.sessions[name] = agent_session
+        else:
+            self.sessions.pop(name, None)
 
     def _occupant(self, name: str) -> dict:
+        session = self.sessions.get(
+            name, {"kind": "native", "value": self.natives[name]})
         return {"pane_id": self.panes[name],
                 "terminal_id": self.terminals[name],
-                "name": name, "agent": "codex",
+                "name": name, "agent": self.agents.get(name, "codex"),
                 "agent_status": self.states[name],
-                "agent_session": {"kind": "native", "value": self.natives[name]}}
+                "agent_session": session}
 
     def current_pane(self, pane_id: str) -> dict:
         for name, pane in self.panes.items():
@@ -862,6 +872,122 @@ class ConsoleWorkerOptInTests(unittest.TestCase):
             self.assertEqual("--record-worker-activity" in status_calls[0],
                              expect_flag)
             self.assertEqual(len(dispatch_calls), 1 if dispatch_wakes else 0)
+
+
+class ClaudeWorkerWatchTests(WorkerWatchBase):
+    """M1: Claude non-CEO workers participate in settled watch; invalid source/CEO skip."""
+
+    CLAUDE_WORKER = "dev_claude"
+    CLAUDE_PANE = "w1:dev_claude"
+    CLAUDE_TERMINAL = "terminal-dev-claude"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.claude_native = str(uuid.uuid4())
+        self.claude_session = {
+            "agent": "claude",
+            "kind": "id",
+            "value": self.claude_native,
+            "source": "herdr:claude",
+        }
+        self.herdr.set(
+            self.CLAUDE_WORKER,
+            pane=self.CLAUDE_PANE,
+            terminal=self.CLAUDE_TERMINAL,
+            native=self.claude_native,
+            state="working",
+            agent="claude",
+            agent_session=self.claude_session,
+        )
+        member = self._member(
+            self.CLAUDE_WORKER,
+            role="developer",
+            pane=self.CLAUDE_PANE,
+            terminal=self.CLAUDE_TERMINAL,
+            native=self.claude_native,
+            task="lane D claude worker task",
+        )
+        member["kind"] = "claude"
+        member["agent_session"] = dict(self.claude_session)
+        self.state["members"][self.CLAUDE_WORKER] = member
+        runtime_adapter.sync_state(self.conn, self.state)
+        lease = leader.acquire_or_renew(
+            self.conn, leader.project_scope(self.project_id),
+            "lane-d-claude-fixture", ttl_seconds=1_000_000)
+        self.claude_command_id = self._submit_worker_prompt(
+            lease, self.CLAUDE_WORKER)
+        leader.release(self.conn, leader.project_scope(self.project_id),
+                       "lane-d-claude-fixture")
+
+    def test_claude_worker_watch_binding_and_settled_closure(self):
+        view = runtime_adapter.team_view(self.conn)
+        ceo_names = TEAMCTL._worker_watch_ceo_names(view["members"])
+        bound = TEAMCTL._worker_watch_binding(
+            self.conn, self.CLAUDE_WORKER,
+            view["members"][self.CLAUDE_WORKER], self.project_id, ceo_names)
+        self.assertEqual(bound, self.claude_command_id)
+
+        snapshot = TEAMCTL._worker_watch_snapshot(
+            self.conn, view, self.project_id)
+        self.assertEqual(
+            snapshot[self.CLAUDE_WORKER], (self.claude_command_id, False))
+
+        # working -> wake.worker_active, then idle -> watch.worker_settled.
+        self.run_status(record=True)
+        member = self.member(self.CLAUDE_WORKER)
+        digest = self.digest_for(
+            self.CLAUDE_WORKER, member["task_id"], member["attempt_id"],
+            member["session_id"], self.claude_command_id)
+        active_id = f"worker-active-v1-{digest}"
+        settled_id = f"worker-settled-v1-{digest}"
+        self.assertIn(
+            active_id, {r[0] for r in self.rows_of_kind("wake.worker_active")})
+        self.assertNotIn(
+            settled_id,
+            {r[0] for r in self.rows_of_kind("watch.worker_settled")})
+
+        self.herdr.states[self.CLAUDE_WORKER] = "idle"
+        self.run_status(record=True)
+        settled_rows = [
+            r for r in self.rows_of_kind("watch.worker_settled")
+            if r[0] == settled_id
+        ]
+        self.assertEqual(len(settled_rows), 1)
+        self.assertEqual(
+            json.loads(settled_rows[0][4]),
+            {"member": self.CLAUDE_WORKER,
+             "prompt_command_id": self.claude_command_id,
+             "priority": 50, "dedupe_key": settled_id},
+        )
+
+    def test_claude_illegal_source_and_ceo_are_skipped(self):
+        view = runtime_adapter.team_view(self.conn)
+        ceo_names = TEAMCTL._worker_watch_ceo_names(view["members"])
+
+        # Illegal source fails closed -> skipped.
+        for bad_session in (
+            {**self.claude_session, "source": "herdr:codex"},
+            {**self.claude_session, "source": "unknown"},
+            {"agent": "claude", "kind": "id", "value": self.claude_native},
+            {**self.claude_session, "value": "not-a-uuid"},
+        ):
+            with self.subTest(bad_session=bad_session):
+                bad_member = dict(
+                    view["members"][self.CLAUDE_WORKER],
+                    agent_session=bad_session,
+                )
+                self.assertIsNone(
+                    TEAMCTL._worker_watch_binding(
+                        self.conn, self.CLAUDE_WORKER, bad_member,
+                        self.project_id, ceo_names))
+
+        # Claude CEO is never watched even with valid source/attempt/session.
+        ceo_member = dict(view["members"][self.CLAUDE_WORKER], role="ceo")
+        self.assertFalse(TEAMCTL._managed_settled_worker(ceo_member))
+        self.assertIsNone(
+            TEAMCTL._worker_watch_binding(
+                self.conn, self.CLAUDE_WORKER, ceo_member,
+                self.project_id, ceo_names))
 
 
 if __name__ == "__main__":

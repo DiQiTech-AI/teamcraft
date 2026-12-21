@@ -146,3 +146,50 @@ class StrictBudgetTests(unittest.TestCase):
         self.assertEqual(arm.cloud_total_tokens.strict_total, 70)
         self.assertEqual(arm.cloud_cost.amount, 5)
         self.assertIsNone(usage.task_token_usage(*self.args).total_tokens)
+
+    def test_claude_exact_ledger_tokens_enter_budget_and_null_cost_denies(self):
+        from teamcraft import escalation
+
+        self.finish()
+        native = "01234567-89ab-cdef-0123-456789abcdef"
+        digest = "a" * 64
+        binding = harness_usage.emit_session_binding(
+            self.conn, self.project.id, attempt_id=self.aid,
+            native_session_id=native, ledger_path="/fixture/claude.jsonl",
+            ledger_digest=digest, harness="claude")
+        row = usage.UsageRecord(
+            role="worker", source="harness_session_ledger", precision="exact",
+            harness="claude", provider="anthropic", model="claude-opus-5-5",
+            task_id=self.task.id, attempt_id=self.aid, locality="cloud",
+            input_tokens=8, output_tokens=675, total_tokens=683,
+            cache_tokens=19509, response_count=3,
+            cost_microunits=None, currency=None, price_version=None,
+            recorded_at=self.clock.now().isoformat())
+        usage.record_usage(self.conn, self.project.id, row)
+        self.event(
+            "usage.collection_finalized", schema_version=1, status="exact",
+            native_session_id=native, harness="claude", reason_code="collected",
+            binding_event_id=binding.event_id, ledger_digest=digest,
+            usage_id=row.usage_id)
+
+        strict = usage.strict_task_records(*self.args)
+        self.assertEqual(len(strict), 1)
+        self.assertEqual(strict[0].harness, "claude")
+        self.assertEqual(strict[0].cache_tokens, 19509)
+
+        used = usage.task_token_usage(*self.args)
+        self.assertEqual(used.input_tokens, 8)
+        self.assertEqual(used.output_tokens, 675)
+        self.assertEqual(used.total_tokens, 683)
+        self.assertIsNone(used.cost_microunits)
+
+        within = escalation.evaluate_budget(
+            escalation.BudgetLimits(max_input_tokens=10, max_output_tokens=700),
+            used)
+        self.assertEqual(within.aggregate, "within")
+        exceeded = escalation.evaluate_budget(
+            escalation.BudgetLimits(max_output_tokens=500), used)
+        self.assertEqual(exceeded.aggregate, "exceeded")
+        cost_unknown = escalation.evaluate_budget(
+            escalation.BudgetLimits(max_cost_microunits=1_000_000), used)
+        self.assertEqual(cost_unknown.aggregate, "unknown")

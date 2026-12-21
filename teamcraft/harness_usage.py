@@ -840,10 +840,15 @@ def _finite_float(text: str) -> float:
     return value
 
 
-def _parse_claude_handle(stream, path_text: str, native: str) -> RolloutUsage:
+_CLAUDE_PROJECT_KEY = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}")
+
+
+def _parse_claude_handle(stream, path_text: str, native: str, *,
+                         include_usage: bool = False) -> RolloutUsage:
     digest = hashlib.sha256()
     size = route_count = 0
     total_inputs = total_outputs = total_cache_create = total_cache_read = 0
+    all_cache_create = all_cache_read = True
     parent = model = timestamp = active_mid = None
     last_assistant_dt: datetime | None = None
     end_turn_seen = False
@@ -963,10 +968,14 @@ def _parse_claude_handle(stream, path_text: str, native: str) -> RolloutUsage:
                 total_cache_create += cache_create
                 if total_cache_create > _CLAUDE_MAX_INT:
                     return unattributed
+            else:
+                all_cache_create = False
             if cache_read is not None:
                 total_cache_read += cache_read
                 if total_cache_read > _CLAUDE_MAX_INT:
                     return unattributed
+            else:
+                all_cache_read = False
             groups[mid] = [label, stop_reason, usage_sig, 1]
         else:
             group = groups[mid]
@@ -981,10 +990,22 @@ def _parse_claude_handle(stream, path_text: str, native: str) -> RolloutUsage:
             end_turn_seen = True
     if not groups or not end_turn_seen or route_count == 0:
         return unattributed
+    if include_usage:
+        input_tokens: int | None = total_inputs
+        output_tokens: int | None = total_outputs
+        total_tokens: int | None = total_inputs + total_outputs
+        cached_input_tokens: int | None = total_cache_read if all_cache_read else None
+        cache_write_input_tokens: int | None = (
+            total_cache_create if all_cache_create else None
+        )
+    else:
+        input_tokens = output_tokens = total_tokens = None
+        cached_input_tokens = cache_write_input_tokens = None
     return RolloutUsage(
         path=path_text, available=True, reason=None, session_id=native, forked_from_id=None,
-        model=model, provider="anthropic", input_tokens=None, output_tokens=None,
-        total_tokens=None, cached_input_tokens=None, cache_write_input_tokens=None,
+        model=model, provider="anthropic", input_tokens=input_tokens, output_tokens=output_tokens,
+        total_tokens=total_tokens, cached_input_tokens=cached_input_tokens,
+        cache_write_input_tokens=cache_write_input_tokens,
         reasoning_output_tokens=None, response_count=len(groups), ledger_digest=digest.hexdigest(),
         bytes_consumed=size, recorded_at=timestamp, thread_token_usage=None, token_count_totals=None,
         cross_check_notes=(), attested_model=model, attested_response_at=timestamp)
@@ -1012,14 +1033,76 @@ def _claude_project_directory(root: Path, key: str):
             os.close(parent)
 
 
-def _read_claude_rollout(path: Path, *, sessions_root: Path) -> RolloutUsage:
+def _discover_claude_rollout(root: Path, native: str, *,
+                             max_entries: int = 50_000) -> Path:
+    """Bounded 1-layer safe discovery of ``root/<project-key>/<native>.jsonl``."""
+    _validate_bound("max_entries", max_entries)
+    try:
+        _check_path(root)
+        _reject_secrets(_require_text(str(root), "ledger_path"))
+    except ValidationError:
+        raise ValidationError("ledger_refused") from None
+    if (not root.is_absolute()
+            or not isinstance(native, str)
+            or not re.fullmatch(_UUID, native)):
+        raise ValidationError("ledger_refused")
+    target = native + ".jsonl"
+    matches: list[Path] = []
+    remaining = max_entries
+    try:
+        with _directory(root) as root_fd:
+            _claude_permissions(os.fstat(root_fd))
+            with os.scandir(root_fd) as entries:
+                for entry in entries:
+                    remaining -= 1
+                    if remaining < 0:
+                        raise ValidationError("ledger_refused")
+                    name = entry.name
+                    if not _CLAUDE_PROJECT_KEY.fullmatch(name):
+                        continue
+                    try:
+                        entry_info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISLNK(entry_info.st_mode):
+                        raise ValidationError("ledger_refused")
+                    if not stat.S_ISDIR(entry_info.st_mode):
+                        continue
+                    try:
+                        child = os.open(name, _DIR_FLAGS, dir_fd=root_fd)
+                    except FileNotFoundError:
+                        continue
+                    try:
+                        _claude_permissions(os.fstat(child))
+                        try:
+                            target_info = os.stat(target, dir_fd=child, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        _regular(target_info)
+                        _claude_permissions(target_info)
+                        matches.append(root / name / target)
+                        if len(matches) > 1:
+                            raise ValidationError("ambiguous_session")
+                    finally:
+                        os.close(child)
+    except (FileNotFoundError, ValidationError):
+        raise
+    except OSError:
+        raise ValidationError("ledger_refused") from None
+    if not matches:
+        raise FileNotFoundError
+    return matches[0]
+
+
+def _read_claude_rollout(path: Path, *, sessions_root: Path,
+                         include_usage: bool = False) -> RolloutUsage:
     text = str(path)
     try:
         for item in (sessions_root, path):
             _check_path(item)
             _reject_secrets(_require_text(str(item), "ledger_path"))
         if (not sessions_root.is_absolute() or path.parent.parent != sessions_root
-                or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}", path.parent.name)
+                or not _CLAUDE_PROJECT_KEY.fullmatch(path.parent.name)
                 or not re.fullmatch(_UUID + r"\.jsonl", path.name)):
             raise ValidationError("ledger_refused")
         with _claude_project_directory(sessions_root, path.parent.name) as parent:
@@ -1034,7 +1117,11 @@ def _read_claude_rollout(path: Path, *, sessions_root: Path) -> RolloutUsage:
                     raise ValidationError("ledger_refused")
                 if info.st_size > _CLAUDE_MAX_BYTES:
                     return _unavailable(text, "ledger_invalid")
-                result = _parse_claude_handle(stream, text, path.stem)
+                result = (
+                    _parse_claude_handle(stream, text, path.stem, include_usage=True)
+                    if include_usage
+                    else _parse_claude_handle(stream, text, path.stem)
+                )
                 try:
                     after = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
                 except FileNotFoundError:
@@ -1335,6 +1422,62 @@ def _agy_worker_ledger(identity, _root):
         finished_at=identity.finished_at, selection=identity.selection)
 
 
+def _claude_model_from_args(args_value: list[str]) -> str | None:
+    """Derive a safe non-routed Claude model from explicit launch args.
+
+    Accepted forms (no duplicate, conflicting, or unknown flags):
+    - ``[]`` (returns ``None``)
+    - ``["--model", "<safe-claude-model>"]``
+    - ``["--model=<safe-claude-model>"]``
+
+    Any other argument shape — session resume/continue/fork/print flags,
+    duplicate/conflicting flags, unknown flags, or non-``claude-*`` model
+    names — raises ``ValueError``.
+    """
+    if not args_value:
+        return None
+    model: str | None = None
+    index = 0
+    while index < len(args_value):
+        arg = args_value[index]
+        if arg == "--model":
+            if model is not None or index + 1 >= len(args_value):
+                raise ValueError("ambiguous claude launch arguments")
+            model = args_value[index + 1]
+            index += 2
+        elif arg.startswith("--model="):
+            if model is not None:
+                raise ValueError("ambiguous claude launch arguments")
+            model = arg[len("--model="):]
+            index += 1
+        else:
+            raise ValueError("ambiguous claude launch arguments")
+    if model is not None and not _claude_model(model):
+        raise ValueError("unsafe claude model argument")
+    return model
+
+
+def _claude_worker_ledger(identity, _root):
+    # Ignore the Codex sessions_root passed by the collector; resolve the
+    # Claude projects root dynamically so tests can monkeypatch it safely.
+    root = default_claude_sessions_root()
+    path = _discover_claude_rollout(root, identity.native)
+    ledger = _read_claude_rollout(path, sessions_root=root, include_usage=True)
+    if not ledger.available:
+        return ledger
+    if ledger.session_id != identity.native or ledger.provider != "anthropic":
+        return _unavailable(
+            ledger.path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+    if identity.selection is not None:
+        expected_provider = identity.selection.get("provider")
+        expected_model = identity.selection.get("model")
+        if ((expected_provider is not None and expected_provider != "anthropic")
+                or (expected_model is not None and ledger.model != expected_model)):
+            return _unavailable(
+                ledger.path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+    return ledger
+
+
 @dataclass(frozen=True)
 class _WorkerPolicy:
     pattern: re.Pattern
@@ -1349,9 +1492,12 @@ _WORKER_POLICIES = {
     HARNESS_AGY: _WorkerPolicy(
         re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"),
         ("herdr:antigravity_cli",), _agy_worker_ledger),
+    HARNESS_CLAUDE: _WorkerPolicy(
+        re.compile(_UUID), ("herdr:claude",), _claude_worker_ledger),
 }
 
-_POST_SUBMIT_NATIVE_HARNESSES = frozenset({HARNESS_OPENCODE, HARNESS_AGY})
+_POST_SUBMIT_NATIVE_HARNESSES = frozenset(
+    {HARNESS_OPENCODE, HARNESS_AGY, HARNESS_CLAUDE})
 
 
 def valid_native(kind: str, value: object) -> bool:
@@ -1401,7 +1547,7 @@ def _worker_binding(conn, project_id, attempt):
            FROM members m JOIN sessions s ON s.id=m.session_id
            JOIN runtime_meta r ON r.id=1 JOIN tasks t ON t.id=m.task_id
            WHERE m.attempt_id=? AND m.task_id=? AND t.project_id=?
-             AND m.role!='ceo' AND m.kind IN ('codex','opencode','agy') AND s.backend=m.kind
+             AND m.role!='ceo' AND m.kind IN ('codex','opencode','agy','claude') AND s.backend=m.kind
              AND s.attempt_id=m.attempt_id AND s.pane_id=m.pane_id""",
         (attempt.id, attempt.task_id, project_id)).fetchall()
     if len(rows) != 1:
@@ -1422,13 +1568,14 @@ def _worker_binding(conn, project_id, attempt):
         if ((pid, tid, route["attempt_id"]) != (project_id, attempt.task_id, attempt.id)
                 or target["harness"] != kind or (selection and target != selection)):
             raise ValueError("worker route mismatch")
-        if kind == HARNESS_OPENCODE and not all(
-                isinstance(target.get(k), str) and target[k] for k in ("provider", "model")):
-            raise ValueError("incomplete worker route")
-        if (kind == HARNESS_AGY and not all(
+        if (kind in {HARNESS_OPENCODE, HARNESS_AGY, HARNESS_CLAUDE} and not all(
                 isinstance(target.get(k), str) and target[k]
                 for k in ("provider", "model"))):
             raise ValueError("incomplete worker route")
+        if kind == HARNESS_CLAUDE and (
+                target.get("provider") != "anthropic"
+                or not _claude_model(target.get("model"))):
+            raise ValueError("worker route mismatch")
         if event_kind == "route.decided" and (
                 route["decision"]["selection"] != target
                 or _digest(route["decision"]) != route["decision_digest"]):
@@ -1507,7 +1654,7 @@ def _worker_binding(conn, project_id, attempt):
     args_value = json.loads(args)
     if not isinstance(args_value, list) or not all(isinstance(arg, str) for arg in args_value):
         raise ValueError("invalid worker arguments")
-    if kind in {HARNESS_OPENCODE, HARNESS_AGY} and "argv" in start_payload:
+    if kind in _POST_SUBMIT_NATIVE_HARNESSES and "argv" in start_payload:
         argv = start_payload["argv"]
         if (not isinstance(argv, list) or argv[:7] != [
                 "agent", "start", name, "--kind", kind, "--pane", pane]
@@ -1523,6 +1670,18 @@ def _worker_binding(conn, project_id, attempt):
                 selection = {
                     "harness": HARNESS_AGY,
                     "provider": "google",
+                    "model": derived_model,
+                }
+    if kind == HARNESS_CLAUDE:
+        if selection is not None:
+            if args_value != ["--model", selection.get("model")]:
+                raise ValueError("worker launch arguments changed")
+        else:
+            derived_model = _claude_model_from_args(args_value)
+            if derived_model is not None:
+                selection = {
+                    "harness": HARNESS_CLAUDE,
+                    "provider": "anthropic",
                     "model": derived_model,
                 }
     if kind == HARNESS_CODEX and any(arg in ("resume", "fork") for arg in args_value):
@@ -1683,7 +1842,7 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
             return missing
         if not Path(project_root).is_absolute():
             return ambiguous
-        if kind == HARNESS_AGY:
+        if kind in {HARNESS_AGY, HARNESS_CLAUDE}:
             if attempt.worktree_path is not None and (
                     not isinstance(attempt.worktree_path, str)
                     or "\x00" in attempt.worktree_path
@@ -1788,6 +1947,19 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
                 return ambiguous
             try:
                 derived_model = _agy_model_from_args(native_args)
+            except ValueError:
+                return ambiguous
+            if selection is not None:
+                if derived_model != selection.get("model"):
+                    return ambiguous
+            elif derived_model is not None:
+                return ambiguous
+        elif kind == HARNESS_CLAUDE:
+            if (not isinstance(native_args, list)
+                    or not all(isinstance(x, str) for x in native_args)):
+                return ambiguous
+            try:
+                derived_model = _claude_model_from_args(native_args)
             except ValueError:
                 return ambiguous
             if selection is not None:
