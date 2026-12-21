@@ -1293,6 +1293,247 @@ def _exact_savings_estimate_dto(
     }
 
 
+def _usage_record_estimate(
+    record: usage_core.UsageRecord,
+    snapshots: dict[str, usage_core.PriceSnapshot],
+    snapshot_error: str | None,
+) -> dict[str, Any]:
+    """Classify one usage record for separate table/row cost estimation.
+
+    Mutually exclusive classification order:
+    1. already has reported ``cost_microunits`` (including legal 0) -> excluded
+    2. non-model verifier/command row -> excluded
+    3. ``precision == "unavailable"`` -> excluded
+    4. ``precision == "estimated"`` -> excluded (never re-estimated)
+    5. price-table integrity/config error -> unavailable (``pricing_disabled``)
+    6. missing required token dimensions -> unavailable (``missing_tokens``)
+    7. unpriced model / missing rate / currency mismatch -> unavailable (``unpriced``)
+    8. ``usage.estimate_cost_microunits`` succeeds -> estimated
+    """
+
+    if record.cost_microunits is not None:
+        return {
+            "status": "excluded",
+            "cost_microunits": None,
+            "currency": None,
+            "price_version": None,
+            "reason": "reported_cost",
+        }
+    if _is_non_model_record(record):
+        return {
+            "status": "excluded",
+            "cost_microunits": None,
+            "currency": None,
+            "price_version": None,
+            "reason": "non_model",
+        }
+    if record.precision == "unavailable":
+        return {
+            "status": "excluded",
+            "cost_microunits": None,
+            "currency": None,
+            "price_version": None,
+            "reason": "unavailable",
+        }
+    if record.precision == "estimated":
+        return {
+            "status": "excluded",
+            "cost_microunits": None,
+            "currency": None,
+            "price_version": None,
+            "reason": "estimated",
+        }
+    if snapshot_error is not None:
+        return {
+            "status": "unavailable",
+            "cost_microunits": None,
+            "currency": None,
+            "price_version": None,
+            "reason": "pricing_disabled",
+        }
+    tokens_known = all(
+        getattr(record, name) is not None
+        for name in _ESTIMATE_TOKEN_FIELDS
+    )
+    if not tokens_known:
+        return {
+            "status": "unavailable",
+            "cost_microunits": None,
+            "currency": None,
+            "price_version": None,
+            "reason": "missing_tokens",
+        }
+    snapshot = snapshots.get(record.model) if record.model else None
+    estimate = (
+        usage_core.estimate_cost_microunits(record, snapshot)
+        if snapshot is not None else None
+    )
+    if estimate is not None and snapshot is not None:
+        return {
+            "status": "estimated",
+            "cost_microunits": estimate,
+            "currency": snapshot.currency,
+            "price_version": snapshot.price_version,
+            "reason": None,
+        }
+    return {
+        "status": "unavailable",
+        "cost_microunits": None,
+        "currency": None,
+        "price_version": None,
+        "reason": "unpriced",
+    }
+
+
+def _usage_estimated_cost_dto(
+    record_estimates: Iterable[dict[str, Any]],
+) -> dict[str, Any]:
+    """Aggregate per-record cost estimates without mixing currencies or strict bills."""
+
+    by_currency_sums: dict[str, int] = {}
+    by_currency_counts: dict[str, int] = {}
+    by_currency_versions: dict[str, set[str]] = {}
+    priced_count = 0
+    excluded = {
+        "reported_cost": 0,
+        "non_model": 0,
+        "unavailable": 0,
+        "estimated": 0,
+    }
+    unknown = {
+        "missing_tokens": 0,
+        "unpriced": 0,
+        "pricing_disabled": 0,
+    }
+    for est in record_estimates:
+        status = est["status"]
+        if status == "estimated":
+            priced_count += 1
+            currency = str(est["currency"])
+            by_currency_sums[currency] = (
+                by_currency_sums.get(currency, 0) + int(est["cost_microunits"])
+            )
+            by_currency_counts[currency] = by_currency_counts.get(currency, 0) + 1
+            versions = by_currency_versions.setdefault(currency, set())
+            if est["price_version"]:
+                versions.add(str(est["price_version"]))
+        elif status == "excluded":
+            reason = est["reason"]
+            if reason in excluded:
+                excluded[reason] += 1
+            else:
+                excluded["unavailable"] += 1
+        else:
+            reason = est["reason"]
+            if reason in unknown:
+                unknown[reason] += 1
+            else:
+                unknown["unpriced"] += 1
+
+    unknown_count = sum(unknown.values())
+    excluded_count = sum(excluded.values())
+    if priced_count == 0:
+        coverage_status = "unavailable"
+    elif unknown_count == 0 and excluded_count == 0:
+        coverage_status = "complete"
+    else:
+        coverage_status = "partial"
+
+    estimated_cost_by_currency = {
+        currency: {
+            "known_sum": by_currency_sums[currency],
+            "known_count": by_currency_counts[currency],
+            "price_versions": sorted(by_currency_versions[currency]),
+        }
+        for currency in sorted(by_currency_sums)
+    }
+    return {
+        "estimated_cost_by_currency": estimated_cost_by_currency,
+        "estimated_cost_coverage": {
+            "status": coverage_status,
+            "priced_count": priced_count,
+            "unknown_count": unknown_count,
+            "excluded_count": excluded_count,
+            "excluded": excluded,
+            "unknown": unknown,
+        },
+    }
+
+
+def _enrich_usage_costs(
+    payload: dict[str, Any],
+    records: list[usage_core.UsageRecord],
+    record_estimates: list[dict[str, Any]],
+    *,
+    page_offset: int = 0,
+) -> None:
+    """Attach separate estimated-cost DTOs to totals, breakdowns, trend, attempts, and items."""
+
+    if isinstance(payload.get("totals"), dict):
+        payload["totals"].update(_usage_estimated_cost_dto(record_estimates))
+
+    grouped: dict[str, dict[str, list[dict[str, Any]]]] = {
+        "by_role": {},
+        "by_locality": {},
+        "by_precision": {},
+        "by_harness": {},
+        "by_model": {},
+        "by_harness_model": {},
+    }
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    by_attempt: dict[str, list[dict[str, Any]]] = {}
+    has_trend = isinstance(payload.get("trend"), list)
+    has_per_attempt = isinstance(payload.get("per_attempt"), dict)
+
+    for record, est in zip(records, record_estimates):
+        harness = _usage_group_label(record.harness)
+        model = _usage_group_label(record.model)
+        grouped["by_role"].setdefault(record.role, []).append(est)
+        grouped["by_locality"].setdefault(
+            record.locality or "unavailable", []).append(est)
+        grouped["by_precision"].setdefault(record.precision, []).append(est)
+        grouped["by_harness"].setdefault(harness, []).append(est)
+        grouped["by_model"].setdefault(model, []).append(est)
+        grouped["by_harness_model"].setdefault(
+            harness + " / " + model, []).append(est)
+        if has_trend:
+            day = datetime.fromisoformat(record.recorded_at).astimezone(
+                timezone.utc).date().isoformat()
+            by_day.setdefault(day, []).append(est)
+        if has_per_attempt:
+            att_key = record.attempt_id or "unbound"
+            by_attempt.setdefault(att_key, []).append(est)
+
+    breakdown = payload.get("breakdown")
+    if isinstance(breakdown, dict):
+        for bucket_name, bucket in breakdown.items():
+            if not isinstance(bucket, dict) or bucket_name not in grouped:
+                continue
+            est_bucket = grouped[bucket_name]
+            for key, group_totals in bucket.items():
+                if isinstance(group_totals, dict):
+                    group_totals.update(
+                        _usage_estimated_cost_dto(est_bucket.get(key, ())))
+
+    if has_trend:
+        for entry in payload["trend"]:
+            if isinstance(entry, dict) and isinstance(entry.get("totals"), dict):
+                entry["totals"].update(
+                    _usage_estimated_cost_dto(by_day.get(entry.get("date", ""), ())))
+
+    if has_per_attempt:
+        for att_key, att_totals in payload["per_attempt"].items():
+            if isinstance(att_totals, dict):
+                att_totals.update(
+                    _usage_estimated_cost_dto(by_attempt.get(att_key, ())))
+
+    items = payload.get("items")
+    if isinstance(items, list):
+        page_estimates = record_estimates[page_offset:page_offset + len(items)]
+        for item, est in zip(items, page_estimates):
+            item["estimated_cost"] = dict(est)
+
+
 def _annotate_usage_items(
     items: list[dict[str, Any]],
     page_records: list[usage_core.UsageRecord],
@@ -1319,6 +1560,10 @@ def _usage_enrichment(
         snapshots, snapshot_error = _price_snapshots_by_model(conn, project_id)
         reasons_by_attempt = _collection_reasons_by_attempt(
             conn, project_id, unavailable_attempts)
+    record_estimates = [
+        _usage_record_estimate(record, snapshots, snapshot_error)
+        for record in records
+    ]
     return {
         "breakdown": _usage_grouping_dto(records),
         "savings": _usage_savings_dto(records, snapshots, snapshot_error),
@@ -1329,11 +1574,16 @@ def _usage_enrichment(
             "exact_savings": _exact_savings_estimate_dto(
                 records, snapshots, snapshot_error),
         },
+        "record_estimates": record_estimates,
         "reasons_by_attempt": reasons_by_attempt,
         "notes": [
             "by_harness/by_model/by_harness_model group the WHOLE filtered"
             " ledger set (pagination narrows items only); NULL harness/model"
             " stays a visible 'unavailable' group, never dropped",
+            "estimated_cost_by_currency, estimated_cost_coverage, and"
+            " items[].estimated_cost are separate price-table estimates over"
+            " exact records without reported cost; strict cost_by_currency"
+            " and reported quantities remain completely separate",
             "savings.avoided_cloud_cost_microunits is an estimate from the"
             " effective price table (built-in default catalog + project"
             " .teamcraft/model_prices.json overrides + registered"
@@ -1386,6 +1636,12 @@ def _project_usage_view(
         records[page_offset:page_offset + len(items)],
         enrichment["reasons_by_attempt"],
     )
+    _enrich_usage_costs(
+        payload,
+        records,
+        enrichment["record_estimates"],
+        page_offset=page_offset,
+    )
     payload["notes"] = [*payload.get("notes", []), *enrichment["notes"]]
     return payload
 
@@ -1406,6 +1662,12 @@ def _task_usage_view(
     payload["estimates"] = enrichment["estimates"]
     _annotate_usage_items(
         payload.get("items", []), records, enrichment["reasons_by_attempt"])
+    _enrich_usage_costs(
+        payload,
+        records,
+        enrichment["record_estimates"],
+        page_offset=0,
+    )
     payload["notes"] = [*payload.get("notes", []), *enrichment["notes"]]
     return payload
 

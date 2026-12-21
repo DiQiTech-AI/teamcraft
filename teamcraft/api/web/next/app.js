@@ -31,6 +31,14 @@ const I18N = {
     "usage.dim.unavailable": "unavailable（未上报，非 0）",
     "usage.dim.partial": "{sum}（部分 — {count} 条未知）",
     "usage.cost.partialSuffix": "（部分）",
+    "usage.cost.unavailable": "unavailable — 未上报成本且无法预估",
+    "usage.cost.estimatedSuffix": "（预估）",
+    "usage.cost.partialEstimate": "（部分预估，{priced}/{total}{extra}）",
+    "usage.cost.partialReported": "（部分上报，{known}/{total}{more}）",
+    "usage.cost.moreEstimable": "；另有 {count} 条可预估",
+    "usage.cost.unknownCount": "未知 {count} 条",
+    "usage.cost.excludedCount": "排除 {count} 条",
+    "usage.overall.costSummary": "按币种成本：{cost}",
     "usage.group.empty": "暂无分组记录",
     "usage.group.col.group": "分组",
     "usage.group.col.records": "记录数",
@@ -284,6 +292,14 @@ const I18N = {
     "usage.dim.unavailable": "unavailable (unreported, not 0)",
     "usage.dim.partial": "{sum} (partial — {count} unknown)",
     "usage.cost.partialSuffix": " (partial)",
+    "usage.cost.unavailable": "unavailable — no cost reported or estimable",
+    "usage.cost.estimatedSuffix": " (estimated)",
+    "usage.cost.partialEstimate": " (partial estimate, {priced}/{total}{extra})",
+    "usage.cost.partialReported": " (partial reported, {known}/{total}{more})",
+    "usage.cost.moreEstimable": "; {count} more estimable",
+    "usage.cost.unknownCount": "{count} unknown",
+    "usage.cost.excludedCount": "{count} excluded",
+    "usage.overall.costSummary": "Cost (by currency): {cost}",
     "usage.group.empty": "No grouped records",
     "usage.group.col.group": "Group",
     "usage.group.col.records": "Records",
@@ -917,12 +933,63 @@ function usageQtyText(q) {
 }
 function usageCostText(totals) {
   const by = (totals && totals.cost_by_currency) || {};
-  const keys = Object.keys(by);
-  if (!keys.length) return "unavailable";
-  return keys.map(k => {
+  const keys = Object.keys(by).sort().filter(k => {
     const c = by[k];
-    return k + " " + c.known_sum + (c.completeness === "partial" ? t("usage.cost.partialSuffix") : "");
-  }).join(" · ");
+    return c && typeof c.known_sum === "number" && Number.isFinite(c.known_sum);
+  });
+  if (keys.length) {
+    const base = keys.map(k => {
+      const c = by[k];
+      return k + " " + c.known_sum + (c.completeness === "partial" ? t("usage.cost.partialSuffix") : "");
+    }).join(" · ");
+    const costDim = totals && totals.dimensions && totals.dimensions.cost_microunits;
+    const dimKnown = costDim && typeof costDim.known_count === "number" ? costDim.known_count : 0;
+    const dimUnknown = costDim && typeof costDim.unknown_count === "number" ? costDim.unknown_count : 0;
+    const dimTotal = dimKnown + dimUnknown;
+    if (dimUnknown > 0 && dimTotal > 0) {
+      const cov = totals && totals.estimated_cost_coverage;
+      const more = cov && typeof cov.priced_count === "number" && cov.priced_count > 0
+        ? t("usage.cost.moreEstimable", {count: cov.priced_count})
+        : "";
+      return base + t("usage.cost.partialReported", {known: dimKnown, total: dimTotal, more});
+    }
+    return base;
+  }
+  const estBy = (totals && totals.estimated_cost_by_currency) || {};
+  const estKeys = Object.keys(estBy).sort().filter(k => {
+    const c = estBy[k];
+    return c && typeof c.known_sum === "number" && Number.isFinite(c.known_sum);
+  });
+  if (estKeys.length) {
+    const parts = estKeys.map(k => {
+      const c = estBy[k];
+      const amount = c.known_sum;
+      const versions = Array.isArray(c.price_versions) ? c.price_versions.filter(Boolean) : [];
+      const verText = versions.length ? " · " + versions.join(", ") : "";
+      if (k === "USD") {
+        const usd = amount > 0 && amount < 100
+          ? (amount / 1000000).toFixed(6)
+          : (amount / 1000000).toFixed(4);
+        return "USD ~$" + usd + " (" + amount + " microunits" + verText + ")";
+      }
+      return k + " ~" + amount + " microunits" + verText;
+    });
+    const cov = (totals && totals.estimated_cost_coverage) || null;
+    if (cov && cov.status === "partial") {
+      const priced = typeof cov.priced_count === "number" ? cov.priced_count : 0;
+      const unknown = typeof cov.unknown_count === "number" ? cov.unknown_count : 0;
+      const excluded = typeof cov.excluded_count === "number" ? cov.excluded_count : 0;
+      const total = priced + unknown + excluded;
+      const extraBits = [];
+      if (unknown > 0) extraBits.push(t("usage.cost.unknownCount", {count: unknown}));
+      if (excluded > 0) extraBits.push(t("usage.cost.excludedCount", {count: excluded}));
+      const sep = t("common.listSep");
+      const extra = extraBits.length ? sep + extraBits.join(sep) : "";
+      return parts.join(" · ") + t("usage.cost.partialEstimate", {priced, total, extra});
+    }
+    return parts.join(" · ") + t("usage.cost.estimatedSuffix");
+  }
+  return t("usage.cost.unavailable");
 }
 function usageGroupTable(bucket) {
   const keys = Object.keys(bucket || {}).sort();
@@ -1002,9 +1069,24 @@ function usageRowsTable(items) {
       el("span", r.precision || "—", "tag " + (r.precision === "exact" ? "ok" : r.precision === "estimated" ? "warn" : "bad")),
       detailCell,
       usageQtyText(q.input_tokens), usageQtyText(q.output_tokens), usageQtyText(q.total_tokens),
-      (q.cost_microunits && q.cost_microunits.available
-        ? q.cost_microunits.value + " [" + (r.currency_label || "—") + "]"
-        : "unavailable"),
+      (function () {
+        if (q.cost_microunits && q.cost_microunits.available) {
+          return q.cost_microunits.value + " [" + (r.currency_label || "—") + "]";
+        }
+        const ec = r.estimated_cost;
+        if (ec && ec.status === "estimated" && typeof ec.cost_microunits === "number" && Number.isFinite(ec.cost_microunits)) {
+          const amount = ec.cost_microunits;
+          const verText = ec.price_version ? " · " + ec.price_version : "";
+          if (ec.currency === "USD") {
+            const usd = amount > 0 && amount < 100
+              ? (amount / 1000000).toFixed(6)
+              : (amount / 1000000).toFixed(4);
+            return "USD ~$" + usd + " (" + amount + " microunits" + verText + ")" + t("usage.cost.estimatedSuffix");
+          }
+          return (ec.currency || "—") + " ~" + amount + " microunits" + verText + t("usage.cost.estimatedSuffix");
+        }
+        return "unavailable";
+      })(),
       el("span", r.attempt_outcome || "unknown", "tag muted")
     ];
   });
@@ -1099,6 +1181,7 @@ function usageView() {
   }
   const overall = el("p", t("usage.overall.prefix", {label: totals.total_label || t("common.unreported")}) +
     (u.corrupt_records ? t("usage.overall.corrupt", {count: u.corrupt_records}) : ""), "muted");
+  const costSummary = el("p", t("usage.overall.costSummary", {cost: usageCostText(totals)}), "muted");
   const savingsCard = usageSavingsPanel(u.savings, u.estimates);
   const pageLimit = u.limit || 200;
   const totalRows = typeof u.total === "number" ? u.total : (u.record_count || 0);
@@ -1121,7 +1204,7 @@ function usageView() {
   pager.append(prevBtn, el("span", rangeText, "muted"), nextBtn);
   const detailsBody = el("div", null, "block");
   detailsBody.append(usageRowsTable(u.items), pager);
-  return [metrics, overall,
+  return [metrics, overall, costSummary,
     savingsCard,
     card(t("usage.card.byHarness"), usageGroupTable(bd.by_harness)),
     card(t("usage.card.byModel"), usageGroupTable(bd.by_model)),

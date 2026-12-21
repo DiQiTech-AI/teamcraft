@@ -342,6 +342,118 @@ console.log("render-clean:" + out.length);
                          f"{proc.stdout}\n{proc.stderr}")
         self.assertIn("render-clean", proc.stdout)
 
+    def test_classic_usage_cost_text_node_estimated_and_priority_cases(
+            self) -> None:
+        """Classic usageCostText extracted standalone in Node handles all cost modes."""
+
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node unavailable")
+        js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+        sig = "function usageCostText(totals) {"
+        start = js.index(sig)
+        fn_src = js[start:js.index("\n}", start) + 2]
+
+        script = (
+            "let LANG = 'en';\n"
+            "function tr(en, zh) { return LANG === 'zh' ? zh : en; }\n"
+            + fn_src
+            + """
+const cases = {
+  completeUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 123400, known_count: 3, price_versions: ["openrouter-2026-12-18"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 3, unknown_count: 0, excluded_count: 0 }
+  },
+  tinyUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 50, known_count: 1, price_versions: ["v1"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  },
+  zeroUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 0, known_count: 1, price_versions: ["v1"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  },
+  partialEst: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 96000, known_count: 3, price_versions: ["openrouter-2026-12-18"] }
+    },
+    estimated_cost_coverage: { status: "partial", priced_count: 3, unknown_count: 1, excluded_count: 1 }
+  },
+  reportedPriority: {
+    cost_by_currency: { USD: { known_sum: 500, known_count: 1, unknown_count: 0, completeness: "complete" } },
+    dimensions: { cost_microunits: { known_count: 1, unknown_count: 3 } },
+    estimated_cost_by_currency: {
+      USD: { known_sum: 90000, known_count: 3, price_versions: ["v1"] }
+    },
+    estimated_cost_coverage: { status: "partial", priced_count: 3, unknown_count: 0, excluded_count: 1 }
+  },
+  multiCurrency: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 100000, known_count: 1, price_versions: ["v-u"] },
+      EUR: { known_sum: 250000, known_count: 1, price_versions: ["v-e"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 2, unknown_count: 0, excluded_count: 0 }
+  },
+  legacyEmpty: { cost_by_currency: {} },
+  legacyNull: null
+};
+const out = { en: {}, zh: {} };
+for (const lang of ["en", "zh"]) {
+  LANG = lang;
+  for (const [k, v] of Object.entries(cases)) {
+    const rendered = usageCostText(v);
+    if (/undefined|null|NaN/.test(rendered)) {
+      console.error("BAD OUTPUT", lang, k, rendered);
+      process.exit(1);
+    }
+    out[lang][k] = rendered;
+  }
+}
+console.log(JSON.stringify(out));
+"""
+        )
+        proc = subprocess.run(
+            [node, "-e", script], capture_output=True, text=True, timeout=30
+        )
+        self.assertEqual(proc.returncode, 0, f"{proc.stdout}\n{proc.stderr}")
+        res = json.loads(proc.stdout)
+        # Complete USD estimate
+        self.assertIn("USD ~$0.1234", res["en"]["completeUsd"])
+        self.assertIn("123400 microunits", res["en"]["completeUsd"])
+        self.assertIn("openrouter-2026-12-18", res["en"]["completeUsd"])
+        self.assertIn("(estimated)", res["en"]["completeUsd"])
+        self.assertIn("（预估）", res["zh"]["completeUsd"])
+        # Tiny positive USD never displays $0.0000
+        self.assertIn("~$0.000050", res["en"]["tinyUsd"])
+        self.assertNotIn("$0.0000 ", res["en"]["tinyUsd"])
+        # Real zero USD displays $0.0000
+        self.assertIn("~$0.0000", res["en"]["zeroUsd"])
+        # Partial estimate shows coverage counts
+        self.assertIn("partial estimate, 3/5", res["en"]["partialEst"])
+        self.assertIn("部分预估，3/5", res["zh"]["partialEst"])
+        # Reported priority: shows 500, never sums 500+90000, marks partial reported
+        self.assertIn("USD 500", res["en"]["reportedPriority"])
+        self.assertNotIn("90500", res["en"]["reportedPriority"])
+        self.assertIn("partial reported, 1/4", res["en"]["reportedPriority"])
+        self.assertIn("3 more estimable", res["en"]["reportedPriority"])
+        self.assertIn("部分上报，1/4", res["zh"]["reportedPriority"])
+        # Multi-currency: EUR has no $ sign
+        self.assertIn("EUR ~250000 microunits", res["en"]["multiCurrency"])
+        self.assertNotIn("EUR ~$", res["en"]["multiCurrency"])
+        # Legacy DTO fallback
+        self.assertIn("unavailable", res["en"]["legacyEmpty"])
+        self.assertIn("unavailable", res["en"]["legacyNull"])
+
     def test_filters_are_closed_sets_and_time_window_works(self) -> None:
         base = f"/api/v1/projects/{self.fixture['project_id']}/usage"
         workers = self.ok(self.get(base, role="worker"))

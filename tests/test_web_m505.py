@@ -167,6 +167,135 @@ class UsageConsoleM505Tests(unittest.TestCase):
         self.assertIn("never double-counted", self.js)
         self.assertIn("no wakes recorded", self.js)
 
+    def test_estimated_cost_fallback_wiring_both_consoles(self) -> None:
+        next_js = (WEB_ROOT / "next" / "app.js").read_text(encoding="utf-8")
+        for token in (
+            "estimated_cost_by_currency",
+            "estimated_cost_coverage",
+            "r.estimated_cost",
+            "partial reported",
+            "partial estimate",
+            "部分上报",
+            "部分预估",
+            "cost (by currency)",
+            "成本（按币种）",
+        ):
+            self.assertIn(token, self.js, f"classic app.js missing {token!r}")
+        for token in (
+            "estimated_cost_by_currency",
+            "estimated_cost_coverage",
+            "r.estimated_cost",
+            "usage.cost.estimatedSuffix",
+            "usage.cost.partialEstimate",
+            "usage.cost.partialReported",
+            "usage.cost.unavailable",
+            "usage.overall.costSummary",
+        ):
+            self.assertIn(token, next_js, f"next/app.js missing {token!r}")
+
+    def test_next_usage_cost_text_node_behavior(self) -> None:
+        import json
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node unavailable")
+        next_js = (WEB_ROOT / "next" / "app.js").read_text(encoding="utf-8")
+        sig = "function usageCostText(totals) {"
+        start = next_js.index(sig)
+        fn_src = next_js[start:next_js.index("\n}", start) + 2]
+        script = (
+            """
+const DICT = {
+  en: {
+    "common.listSep": ", ",
+    "usage.cost.partialSuffix": " (partial)",
+    "usage.cost.unavailable": "unavailable — no cost reported or estimable",
+    "usage.cost.estimatedSuffix": " (estimated)",
+    "usage.cost.partialEstimate": " (partial estimate, {priced}/{total}{extra})",
+    "usage.cost.partialReported": " (partial reported, {known}/{total}{more})",
+    "usage.cost.moreEstimable": "; {count} more estimable",
+    "usage.cost.unknownCount": "{count} unknown",
+    "usage.cost.excludedCount": "{count} excluded"
+  },
+  zh: {
+    "common.listSep": "、",
+    "usage.cost.partialSuffix": "（部分）",
+    "usage.cost.unavailable": "unavailable — 未上报成本且无法预估",
+    "usage.cost.estimatedSuffix": "（预估）",
+    "usage.cost.partialEstimate": "（部分预估，{priced}/{total}{extra}）",
+    "usage.cost.partialReported": "（部分上报，{known}/{total}{more}）",
+    "usage.cost.moreEstimable": "；另有 {count} 条可预估",
+    "usage.cost.unknownCount": "未知 {count} 条",
+    "usage.cost.excludedCount": "排除 {count} 条"
+  }
+};
+let LANG = "en";
+function t(key, vars) {
+  let text = (DICT[LANG] && DICT[LANG][key]) || key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      text = text.replaceAll("{" + k + "}", String(v));
+    }
+  }
+  return text;
+}
+"""
+            + fn_src
+            + """
+const payloads = {
+  completeUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: { USD: { known_sum: 96000, known_count: 1, price_versions: ["openrouter-2026-12-18"] } },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  },
+  tinyUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: { USD: { known_sum: 12, known_count: 1, price_versions: ["v1"] } },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  },
+  partialEst: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: { USD: { known_sum: 96000, known_count: 2, price_versions: ["v1"] } },
+    estimated_cost_coverage: { status: "partial", priced_count: 2, unknown_count: 1, excluded_count: 0 }
+  },
+  reportedPriority: {
+    cost_by_currency: { USD: { known_sum: 250, completeness: "complete" } },
+    dimensions: { cost_microunits: { known_count: 1, unknown_count: 2 } },
+    estimated_cost_by_currency: { USD: { known_sum: 96000, known_count: 2, price_versions: ["v1"] } },
+    estimated_cost_coverage: { status: "partial", priced_count: 2, unknown_count: 0, excluded_count: 1 }
+  },
+  empty: { cost_by_currency: {} }
+};
+const out = { en: {}, zh: {} };
+for (const lang of ["en", "zh"]) {
+  LANG = lang;
+  for (const [k, v] of Object.entries(payloads)) {
+    const s = usageCostText(v);
+    if (/undefined|null|NaN/.test(s)) { console.error("BAD", lang, k, s); process.exit(1); }
+    out[lang][k] = s;
+  }
+}
+console.log(JSON.stringify(out));
+"""
+        )
+        proc = subprocess.run(
+            [node, "-e", script], capture_output=True, text=True, timeout=30
+        )
+        self.assertEqual(proc.returncode, 0, f"{proc.stdout}\n{proc.stderr}")
+        res = json.loads(proc.stdout)
+        self.assertIn("USD ~$0.0960", res["en"]["completeUsd"])
+        self.assertIn("(estimated)", res["en"]["completeUsd"])
+        self.assertIn("（预估）", res["zh"]["completeUsd"])
+        self.assertIn("~$0.000012", res["en"]["tinyUsd"])
+        self.assertIn("partial estimate, 2/3", res["en"]["partialEst"])
+        self.assertIn("部分预估，2/3", res["zh"]["partialEst"])
+        self.assertIn("USD 250", res["en"]["reportedPriority"])
+        self.assertNotIn("96250", res["en"]["reportedPriority"])
+        self.assertIn("partial reported, 1/3", res["en"]["reportedPriority"])
+        self.assertIn("unavailable", res["en"]["empty"])
+
     # -- served shell -----------------------------------------------------------
 
     @unittest.skipUnless(WEB_AVAILABLE, "web test dependencies unavailable")

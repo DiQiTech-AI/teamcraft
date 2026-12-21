@@ -477,11 +477,17 @@ class ClassicModelPricesE2ETests(_ModelPricesE2EBase):
         u1 = self.api_get(f"/api/v1/projects/{self.project_id}/usage")
         self.assertEqual(u1["savings"]["avoided_cloud_cost_microunits"], 300_000)
 
-        # Check Usage view in Classic UI reflects updated estimate, then return
+        # Check Usage view in Classic UI reflects updated estimate in cost columns, then return
         self.page.click_css('#nav button[data-view="usage"]')
         self.page.wait(
-            "__e2e.mainText().indexOf('$0.30') !== -1",
-            what="Classic Usage tab shows recalculated $0.30 estimate",
+            "__e2e.mainText().indexOf('~$0.3000') !== -1 && "
+            "__e2e.mainText().indexOf('300000 microunits') !== -1 && "
+            "__e2e.mainText().indexOf('(estimated)') !== -1",
+            what="Classic Usage tab shows recalculated ~$0.3000 estimated cost column",
+        )
+        self.assertEqual(u1["totals"]["cost_by_currency"], {})
+        self.assertEqual(
+            u1["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 300_000
         )
         self.page.click_css('#nav button[data-view="prices"]')
         self.page.wait(
@@ -512,6 +518,16 @@ class ClassicModelPricesE2ETests(_ModelPricesE2EBase):
         self.assertNotIn("Qwen4-35B-A3B", doc_after["models"])
         u2 = self.api_get(f"/api/v1/projects/{self.project_id}/usage")
         self.assertEqual(u2["savings"]["avoided_cloud_cost_microunits"], 96_000)
+        self.assertEqual(u2["totals"]["cost_by_currency"], {})
+        self.assertEqual(
+            u2["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 96_000
+        )
+        self.page.click_css('#nav button[data-view="usage"]')
+        self.page.wait(
+            "__e2e.mainText().indexOf('~$0.0960') !== -1 && "
+            "__e2e.mainText().indexOf('96000 microunits') !== -1",
+            what="Classic Usage tab restored to ~$0.0960 after Reset",
+        )
         self._assert_no_browser_errors()
 
 
@@ -612,6 +628,24 @@ class NextModelPricesE2ETests(_ModelPricesE2EBase):
         )
         u1 = self.api_get(f"/api/v1/projects/{self.project_id}/usage")
         self.assertEqual(u1["savings"]["avoided_cloud_cost_microunits"], 300_000)
+        self.assertEqual(u1["totals"]["cost_by_currency"], {})
+        self.assertEqual(
+            u1["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 300_000
+        )
+
+        # Verify Next Usage view shows recalculated ~$0.3000 in grouped cost columns & details
+        self.page.click_css('#nav button[data-view="usage"]')
+        self.page.wait(
+            "__e2e.mainText().indexOf('~$0.3000') !== -1 && "
+            "__e2e.mainText().indexOf('300000 microunits') !== -1",
+            what="Next Usage tab shows recalculated ~$0.3000 estimated cost columns",
+        )
+        self.page.click_css('#nav button[data-view="prices"]')
+        self.page.wait(
+            "__e2e.mainText().indexOf('Qwen4-35B-A3B') !== -1 && "
+            "__e2e.mainText().indexOf('$0.2') !== -1",
+            what="Next prices tab reloaded with override",
+        )
 
         # Reset default on Qwen4-35B-A3B
         self._click_row_button("Qwen4-35B-A3B", 1)
@@ -633,6 +667,16 @@ class NextModelPricesE2ETests(_ModelPricesE2EBase):
 
         u2 = self.api_get(f"/api/v1/projects/{self.project_id}/usage")
         self.assertEqual(u2["savings"]["avoided_cloud_cost_microunits"], 96_000)
+        self.assertEqual(u2["totals"]["cost_by_currency"], {})
+        self.assertEqual(
+            u2["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 96_000
+        )
+        self.page.click_css('#nav button[data-view="usage"]')
+        self.page.wait(
+            "__e2e.mainText().indexOf('~$0.0960') !== -1 && "
+            "__e2e.mainText().indexOf('96000 microunits') !== -1",
+            what="Next Usage tab restored to ~$0.0960 after Reset",
+        )
         self._assert_no_browser_errors()
 
 

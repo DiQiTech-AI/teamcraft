@@ -1159,5 +1159,473 @@ class NextUsageAssetTests(unittest.TestCase):
         self.assertIn("sessionStorage.getItem(LANG_KEY)", next_js)
 
 
+@unittest.skipUnless(WEB_AVAILABLE, "web test dependencies unavailable")
+class UsageTableEstimatedCostApiTests(unittest.TestCase):
+    """CTO design acceptance tests for separate table/row cost estimation."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        fresh_start.initialize_project_root(str(self.root))
+        self.db_path = self.root / ".teamcraft" / "teamcraft.db"
+        self.service = QueryService(str(self.db_path))
+        self.app = create_app(query_service=self.service)
+        self.client = TestClient(self.app)
+        self.token = self.app.state.token_store.ensure()
+        self.clock = FixedClock(datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc))
+        self.conn = storage.connect(str(self.db_path))
+
+    def tearDown(self) -> None:
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def auth(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"}
+
+    def ok(self, path: str, **params) -> dict:
+        query = "&".join(f"{k}={v}" for k, v in params.items())
+        resp = self.client.get(
+            path + ("?" + query if query else ""), headers=self.auth()
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return resp.json()
+
+    def _new_project(self, name: str) -> str:
+        repo = self.root / name
+        repo.mkdir(parents=True, exist_ok=True)
+        project = domain.create_project(
+            self.conn, name=name, repo_path=str(repo), clock=self.clock
+        )
+        return project.id
+
+    def _assert_coverage_invariant(self, totals_dto: dict) -> None:
+        cov = totals_dto["estimated_cost_coverage"]
+        self.assertEqual(
+            cov["priced_count"] + cov["unknown_count"] + cov["excluded_count"],
+            totals_dto["record_count"],
+        )
+        self.assertEqual(cov["excluded_count"], sum(cov["excluded"].values()))
+        self.assertEqual(cov["unknown_count"], sum(cov["unknown"].values()))
+        if cov["priced_count"] == 0:
+            self.assertEqual(cov["status"], "unavailable")
+            self.assertEqual(totals_dto["estimated_cost_by_currency"], {})
+        elif cov["unknown_count"] == 0 and cov["excluded_count"] == 0:
+            self.assertEqual(cov["status"], "complete")
+        else:
+            self.assertEqual(cov["status"], "partial")
+
+    def test_classification_coverage_all_groups_trend_task_and_strict_separation(
+        self,
+    ) -> None:
+        pid = self._new_project("est-mixed")
+        task = domain.create_task(
+            self.conn,
+            project_id=pid,
+            title="t-est",
+            kind="ship",
+            description="usage est",
+            clock=self.clock,
+        )
+        task = domain.apply_task_event(
+            self.conn,
+            task.id,
+            "dependencies_satisfied",
+            expected_version=task.version,
+            clock=self.clock,
+        )
+        attempt = domain.create_attempt(
+            self.conn,
+            task.id,
+            expected_version=task.version,
+            clock=self.clock,
+        )
+        # Register USD and EUR snapshots
+        usage.record_price_snapshot(
+            self.conn,
+            pid,
+            usage.PriceSnapshot(
+                model="m-usd",
+                currency="USD",
+                price_version="v-usd-1",
+                rates={"input": 2_000_000, "output": 4_000_000, "cache": 500_000},
+                source="provider_pricing_page",
+                observed_at="2026-12-10T08:00:00+00:00",
+            ),
+        )
+        usage.record_price_snapshot(
+            self.conn,
+            pid,
+            usage.PriceSnapshot(
+                model="m-eur",
+                currency="EUR",
+                price_version="v-eur-1",
+                rates={"input": 1_000_000, "output": 2_000_000, "cache": 0},
+                source="provider_pricing_page",
+                observed_at="2026-12-10T08:00:00+00:00",
+            ),
+        )
+        # 1. Exact USD estimable (1M*2M + 500k*4M + 200k*500k = 4_100_000 microunits)
+        usage.record_usage(
+            self.conn,
+            pid,
+            usage.UsageRecord(
+                role="worker",
+                source="usage_api",
+                precision="exact",
+                harness="codex",
+                model="m-usd",
+                locality="cloud",
+                task_id=task.id,
+                attempt_id=attempt.id,
+                input_tokens=1_000_000,
+                output_tokens=500_000,
+                cache_tokens=200_000,
+                total_tokens=1_500_000,
+                recorded_at="2026-12-10T09:00:00+00:00",
+            ),
+        )
+        # 2. Exact EUR estimable (500k*1M + 250k*2M = 1_000_000 microunits)
+        usage.record_usage(
+            self.conn,
+            pid,
+            usage.UsageRecord(
+                role="worker",
+                source="usage_api",
+                precision="exact",
+                harness="claude",
+                model="m-eur",
+                locality="cloud",
+                task_id=task.id,
+                attempt_id=attempt.id,
+                input_tokens=500_000,
+                output_tokens=250_000,
+                cache_tokens=0,
+                total_tokens=750_000,
+                recorded_at="2026-12-11T09:00:00+00:00",
+            ),
+        )
+        # 3. Exact with legal 0 reported cost -> excluded.reported_cost
+        usage.record_usage(
+            self.conn,
+            pid,
+            usage.UsageRecord(
+                role="worker",
+                source="usage_api",
+                precision="exact",
+                harness="codex",
+                model="m-usd",
+                locality="local",
+                input_tokens=100_000,
+                output_tokens=50_000,
+                cache_tokens=0,
+                total_tokens=150_000,
+                cost_microunits=0,
+                currency="USD",
+                price_version="bill-0",
+                recorded_at="2026-12-10T09:01:00+00:00",
+            ),
+        )
+        # 4. Non-model verifier command -> excluded.non_model
+        usage.record_usage(
+            self.conn,
+            pid,
+            usage.UsageRecord(
+                role="verifier",
+                source="worktree_verification_run",
+                precision="unavailable",
+                locality="local",
+                recorded_at="2026-12-10T09:02:00+00:00",
+            ),
+        )
+        # 5. Model unavailable -> excluded.unavailable
+        usage.record_usage(
+            self.conn,
+            pid,
+            usage.UsageRecord(
+                role="worker",
+                source="usage_api",
+                precision="unavailable",
+                harness="codex",
+                model="m-usd",
+                locality="cloud",
+                recorded_at="2026-12-10T09:03:00+00:00",
+            ),
+        )
+        # 6. Precision estimated -> excluded.estimated
+        usage.record_usage(
+            self.conn,
+            pid,
+            usage.UsageRecord(
+                role="worker",
+                source="usage_api",
+                precision="estimated",
+                harness="codex",
+                model="m-usd",
+                locality="cloud",
+                input_tokens=100_000,
+                output_tokens=50_000,
+                cache_tokens=0,
+                total_tokens=150_000,
+                recorded_at="2026-12-10T09:04:00+00:00",
+            ),
+        )
+        # 7. Exact missing cache_tokens -> unknown.missing_tokens (never zero-filled)
+        usage.record_usage(
+            self.conn,
+            pid,
+            usage.UsageRecord(
+                role="worker",
+                source="usage_api",
+                precision="exact",
+                harness="codex",
+                model="m-usd",
+                locality="cloud",
+                input_tokens=100_000,
+                output_tokens=50_000,
+                cache_tokens=None,
+                total_tokens=150_000,
+                recorded_at="2026-12-10T09:05:00+00:00",
+            ),
+        )
+        # 8. Exact unpriced model -> unknown.unpriced
+        usage.record_usage(
+            self.conn,
+            pid,
+            usage.UsageRecord(
+                role="worker",
+                source="usage_api",
+                precision="exact",
+                harness="codex",
+                model="m-unknown-xyz",
+                locality="cloud",
+                input_tokens=100_000,
+                output_tokens=50_000,
+                cache_tokens=0,
+                total_tokens=150_000,
+                recorded_at="2026-12-10T09:06:00+00:00",
+            ),
+        )
+
+        body = self.ok(f"/api/v1/projects/{pid}/usage")
+        totals = body["totals"]
+        # Strict cost_by_currency only has the legal 0 reported record
+        self.assertEqual(list(totals["cost_by_currency"].keys()), ["USD"])
+        self.assertEqual(totals["cost_by_currency"]["USD"]["known_sum"], 0)
+        self.assertEqual(totals["cost_by_currency"]["USD"]["known_count"], 1)
+
+        # Separate estimated_cost_by_currency keeps USD and EUR separate
+        est_by_cur = totals["estimated_cost_by_currency"]
+        self.assertEqual(set(est_by_cur.keys()), {"USD", "EUR"})
+        self.assertEqual(est_by_cur["USD"]["known_sum"], 4_100_000)
+        self.assertEqual(est_by_cur["USD"]["known_count"], 1)
+        self.assertEqual(est_by_cur["USD"]["price_versions"], ["v-usd-1"])
+        self.assertEqual(est_by_cur["EUR"]["known_sum"], 1_000_000)
+        self.assertEqual(est_by_cur["EUR"]["known_count"], 1)
+        self.assertEqual(est_by_cur["EUR"]["price_versions"], ["v-eur-1"])
+
+        cov = totals["estimated_cost_coverage"]
+        self.assertEqual(cov["status"], "partial")
+        self.assertEqual(cov["priced_count"], 2)
+        self.assertEqual(cov["unknown_count"], 2)
+        self.assertEqual(cov["excluded_count"], 4)
+        self.assertEqual(
+            cov["excluded"],
+            {"reported_cost": 1, "non_model": 1, "unavailable": 1, "estimated": 1},
+        )
+        self.assertEqual(
+            cov["unknown"],
+            {"missing_tokens": 1, "unpriced": 1, "pricing_disabled": 0},
+        )
+        self._assert_coverage_invariant(totals)
+
+        # All 6 breakdown dimensions + trend[] share exact same keys as totals & invariant
+        for dim_name in (
+            "by_role",
+            "by_locality",
+            "by_precision",
+            "by_harness",
+            "by_model",
+            "by_harness_model",
+        ):
+            self.assertIn(dim_name, body["breakdown"])
+            for g_dto in body["breakdown"][dim_name].values():
+                self.assertEqual(set(g_dto), set(totals))
+                self._assert_coverage_invariant(g_dto)
+        for day_entry in body["trend"]:
+            self.assertEqual(set(day_entry["totals"]), set(totals))
+            self._assert_coverage_invariant(day_entry["totals"])
+
+        # Task usage per_attempt also carries estimated_cost fields
+        task_body = self.ok(f"/api/v1/tasks/{task.id}/usage")
+        self.assertEqual(task_body["totals"]["estimated_cost_coverage"]["status"], "complete")
+        self._assert_coverage_invariant(task_body["totals"])
+        att_dto = task_body["per_attempt"][attempt.id]
+        self.assertEqual(set(att_dto), set(task_body["totals"]))
+        self.assertEqual(att_dto["estimated_cost_by_currency"]["USD"]["known_sum"], 4_100_000)
+        self.assertEqual(att_dto["estimated_cost_by_currency"]["EUR"]["known_sum"], 1_000_000)
+        self._assert_coverage_invariant(att_dto)
+        # Strict item fields untouched, estimated_cost attached at top level
+        for item in task_body["items"]:
+            self.assertFalse(item["quantities"]["cost_microunits"]["available"])
+            self.assertIsNone(item["price_version"])
+            self.assertEqual(item["estimated_cost"]["status"], "estimated")
+            self.assertNotIn("estimated_cost", item["quantities"])
+
+        # Pagination changes items only, never totals/breakdown/trend estimates
+        p0 = self.ok(f"/api/v1/projects/{pid}/usage", limit=2, offset=0)
+        p1 = self.ok(f"/api/v1/projects/{pid}/usage", limit=2, offset=2)
+        self.assertEqual(len(p0["items"]), 2)
+        self.assertEqual(len(p1["items"]), 2)
+        self.assertEqual(p0["totals"]["estimated_cost_by_currency"], est_by_cur)
+        self.assertEqual(p1["totals"]["estimated_cost_by_currency"], est_by_cur)
+        self.assertEqual(p0["totals"]["estimated_cost_coverage"], cov)
+        self.assertEqual(p1["totals"]["estimated_cost_coverage"], cov)
+
+        # Filters (role/locality/since) narrow estimates synchronously
+        f_eur = self.ok(
+            f"/api/v1/projects/{pid}/usage", since="2026-12-11T00:00:00%2B00:00"
+        )
+        self.assertEqual(
+            list(f_eur["totals"]["estimated_cost_by_currency"].keys()), ["EUR"]
+        )
+        self.assertEqual(f_eur["totals"]["estimated_cost_coverage"]["status"], "complete")
+
+    def test_zero_estimate_exact_cloud_alignment_and_price_lifecycle(self) -> None:
+        pid = self._new_project("est-lifecycle")
+        repo = self.root / "est-lifecycle"
+        # Single exact cloud record with Qwen4-35B-A3B (default: 60k in, 360k out, 3k cache)
+        usage.record_usage(
+            self.conn,
+            pid,
+            usage.UsageRecord(
+                role="worker",
+                source="usage_api",
+                precision="exact",
+                harness="opencode",
+                model="Qwen4-35B-A3B",
+                locality="cloud",
+                input_tokens=1_000_000,
+                output_tokens=100_000,
+                cache_tokens=0,
+                total_tokens=1_100_000,
+                recorded_at="2026-12-10T10:00:00+00:00",
+            ),
+        )
+        # Single-currency complete cloud scope matches exact_cloud_cost
+        u0 = self.ok(f"/api/v1/projects/{pid}/usage")
+        self.assertEqual(u0["totals"]["cost_by_currency"], {})
+        self.assertEqual(u0["totals"]["estimated_cost_coverage"]["status"], "complete")
+        self.assertEqual(
+            u0["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"],
+            u0["estimates"]["exact_cloud_cost"]["cost_microunits"],
+        )
+        self.assertEqual(
+            u0["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 96_000
+        )
+
+        # Override file updates estimate immediately
+        ov_path = model_prices.override_path(repo)
+        ov_path.parent.mkdir(parents=True, exist_ok=True)
+        ov_path.write_text(
+            json.dumps(
+                {
+                    "price_version": "override-test-1",
+                    "currency": "USD",
+                    "source": "project_override",
+                    "observed_at": "2026-12-10T09:00:00+00:00",
+                    "models": {
+                        "Qwen4-35B-A3B": {
+                            "input": 200_000,
+                            "output": 1_000_000,
+                            "cache": 10_000,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        u1 = self.ok(f"/api/v1/projects/{pid}/usage")
+        self.assertEqual(
+            u1["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 300_000
+        )
+        self.assertEqual(
+            u1["totals"]["estimated_cost_by_currency"]["USD"]["price_versions"],
+            ["override-test-1"],
+        )
+
+        # Corrupt override file disables estimation cleanly without failing usage API
+        ov_path.write_text("{not-json", encoding="utf-8")
+        u_bad = self.ok(f"/api/v1/projects/{pid}/usage")
+        self.assertEqual(u_bad["record_count"], 1)
+        self.assertEqual(u_bad["totals"]["estimated_cost_by_currency"], {})
+        self.assertEqual(
+            u_bad["totals"]["estimated_cost_coverage"]["status"], "unavailable"
+        )
+        self.assertEqual(
+            u_bad["totals"]["estimated_cost_coverage"]["unknown"]["pricing_disabled"], 1
+        )
+        self.assertEqual(
+            u_bad["items"][0]["estimated_cost"]["reason"], "pricing_disabled"
+        )
+
+        # Reset (remove override) restores default
+        ov_path.unlink()
+        u_reset = self.ok(f"/api/v1/projects/{pid}/usage")
+        self.assertEqual(
+            u_reset["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 96_000
+        )
+
+        # DB registered PriceSnapshot takes precedence over project override
+        usage.record_price_snapshot(
+            self.conn,
+            pid,
+            usage.PriceSnapshot(
+                model="Qwen4-35B-A3B",
+                currency="USD",
+                price_version="db-snap-1",
+                rates={"input": 500_000, "output": 500_000, "cache": 0},
+                source="provider_pricing_page",
+                observed_at="2026-12-10T11:00:00+00:00",
+            ),
+        )
+        u_db = self.ok(f"/api/v1/projects/{pid}/usage")
+        self.assertEqual(
+            u_db["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 550_000
+        )
+        self.assertEqual(
+            u_db["totals"]["estimated_cost_by_currency"]["USD"]["price_versions"],
+            ["db-snap-1"],
+        )
+
+        # Zero-token exact record produces explicit 0 estimate (complete, not unavailable)
+        pid_zero = self._new_project("est-zero")
+        usage.record_usage(
+            self.conn,
+            pid_zero,
+            usage.UsageRecord(
+                role="worker",
+                source="usage_api",
+                precision="exact",
+                harness="opencode",
+                model="Qwen4-35B-A3B",
+                locality="local",
+                input_tokens=0,
+                output_tokens=0,
+                cache_tokens=0,
+                total_tokens=0,
+                recorded_at="2026-12-10T10:00:00+00:00",
+            ),
+        )
+        u_zero = self.ok(f"/api/v1/projects/{pid_zero}/usage")
+        self.assertEqual(u_zero["totals"]["cost_by_currency"], {})
+        self.assertEqual(
+            u_zero["totals"]["estimated_cost_coverage"]["status"], "complete"
+        )
+        self.assertEqual(
+            u_zero["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 0
+        )
+        self.assertEqual(u_zero["items"][0]["estimated_cost"]["cost_microunits"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

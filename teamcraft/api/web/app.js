@@ -2455,14 +2455,78 @@ function usageAmountText(totals, name) {
 
 function usageCostText(totals) {
   const byCur = (totals && totals.cost_by_currency) || {};
-  const keys = Object.keys(byCur);
-  if (!keys.length) return tr("unavailable — no cost reported", "unavailable — 未上报成本");
-  return keys.map(function (k) {
+  const keys = Object.keys(byCur).sort().filter(function (k) {
     const c = byCur[k];
-    const suffix = c.completeness === "partial"
-      ? tr(" (partial — " + c.unknown_count + " unknown)", "（部分 — " + c.unknown_count + " 条未知）") : "";
-    return k + " " + String(c.known_sum) + suffix;
-  }).join("  ·  ");
+    return c && typeof c.known_sum === "number" && Number.isFinite(c.known_sum);
+  });
+  if (keys.length) {
+    const base = keys.map(function (k) {
+      const c = byCur[k];
+      const suffix = c.completeness === "partial" && typeof c.unknown_count === "number"
+        ? tr(" (partial — " + c.unknown_count + " unknown)", "（部分 — " + c.unknown_count + " 条未知）") : "";
+      return k + " " + String(c.known_sum) + suffix;
+    }).join("  ·  ");
+    const costDim = totals && totals.dimensions && totals.dimensions.cost_microunits;
+    const dimKnown = costDim && typeof costDim.known_count === "number" ? costDim.known_count : 0;
+    const dimUnknown = costDim && typeof costDim.unknown_count === "number" ? costDim.unknown_count : 0;
+    const dimTotal = dimKnown + dimUnknown;
+    if (dimUnknown > 0 && dimTotal > 0) {
+      const cov = totals && totals.estimated_cost_coverage;
+      const more = cov && typeof cov.priced_count === "number" && cov.priced_count > 0
+        ? tr("; " + cov.priced_count + " more estimable", "；另有 " + cov.priced_count + " 条可预估")
+        : "";
+      return base + tr(
+        " (partial reported, " + dimKnown + "/" + dimTotal + more + ")",
+        "（部分上报，" + dimKnown + "/" + dimTotal + more + "）"
+      );
+    }
+    return base;
+  }
+  const estByCur = (totals && totals.estimated_cost_by_currency) || {};
+  const estKeys = Object.keys(estByCur).sort().filter(function (k) {
+    const c = estByCur[k];
+    return c && typeof c.known_sum === "number" && Number.isFinite(c.known_sum);
+  });
+  if (estKeys.length) {
+    const parts = estKeys.map(function (k) {
+      const c = estByCur[k];
+      const amount = c.known_sum;
+      const versions = Array.isArray(c.price_versions) ? c.price_versions.filter(Boolean) : [];
+      const verText = versions.length ? " · " + versions.join(", ") : "";
+      if (k === "USD") {
+        const usd = amount > 0 && amount < 100
+          ? (amount / 1000000).toFixed(6)
+          : (amount / 1000000).toFixed(4);
+        return "USD ~$" + usd + " (" + amount + " microunits" + verText + ")";
+      }
+      return k + " ~" + amount + " microunits" + verText;
+    });
+    const cov = (totals && totals.estimated_cost_coverage) || null;
+    if (cov && cov.status === "partial") {
+      const priced = typeof cov.priced_count === "number" ? cov.priced_count : 0;
+      const unknown = typeof cov.unknown_count === "number" ? cov.unknown_count : 0;
+      const excluded = typeof cov.excluded_count === "number" ? cov.excluded_count : 0;
+      const total = priced + unknown + excluded;
+      const detailsEn = [];
+      const detailsZh = [];
+      if (unknown > 0) {
+        detailsEn.push(unknown + " unknown");
+        detailsZh.push("未知 " + unknown + " 条");
+      }
+      if (excluded > 0) {
+        detailsEn.push(excluded + " excluded");
+        detailsZh.push("排除 " + excluded + " 条");
+      }
+      const extraEn = detailsEn.length ? ", " + detailsEn.join(", ") : "";
+      const extraZh = detailsZh.length ? "，" + detailsZh.join("，") : "";
+      return parts.join("  ·  ") + tr(
+        " (partial estimate, " + priced + "/" + total + extraEn + ")",
+        "（部分预估，" + priced + "/" + total + extraZh + "）"
+      );
+    }
+    return parts.join("  ·  ") + tr(" (estimated)", "（预估）");
+  }
+  return tr("unavailable — no cost reported or estimable", "unavailable — 未上报成本且无法预估");
 }
 
 function usageCostGapBadges(totals) {
@@ -2532,10 +2596,27 @@ function usageRowsTable(items) {
       governanceCell,
       el("td", { text: r.source }),
       el("td", { text: qText, title: qRawTitle || null }),
-      el("td", { text: (q.cost_microunits && q.cost_microunits.available
-          ? q.cost_microunits.value : "unavailable") +
-        "  [" + r.currency_label + "]" +
-        (r.price_version ? " @ " + r.price_version : "") }),
+      el("td", { text: (function () {
+        if (q.cost_microunits && q.cost_microunits.available) {
+          return q.cost_microunits.value +
+            "  [" + r.currency_label + "]" +
+            (r.price_version ? " @ " + r.price_version : "");
+        }
+        const ec = r.estimated_cost;
+        if (ec && ec.status === "estimated" && typeof ec.cost_microunits === "number" && Number.isFinite(ec.cost_microunits)) {
+          const amount = ec.cost_microunits;
+          const verText = ec.price_version ? " · " + ec.price_version : "";
+          if (ec.currency === "USD") {
+            const usd = amount > 0 && amount < 100
+              ? (amount / 1000000).toFixed(6)
+              : (amount / 1000000).toFixed(4);
+            return "USD ~$" + usd + " (" + amount + " microunits" + verText + ")" + tr(" (estimated)", "（预估）");
+          }
+          return (ec.currency || "—") + " ~" + amount + " microunits" + verText + tr(" (estimated)", "（预估）");
+        }
+        return "unavailable  [" + r.currency_label + "]" +
+          (r.price_version ? " @ " + r.price_version : "");
+      })() }),
       el("td", {}, r.failure_included
         ? badge(outcome + tr(" — still counted", " — 已计入"), "bad")
         : badge(outcome, outcome === "completed" ? "ok" : "muted")),
@@ -2770,6 +2851,7 @@ async function viewUsage(m) {
       totals.dimensions[d[0]].completeness) || "unavailable"),
     para(usageAmountText(totals, d[0]))]];
   });
+  totalRows.push([tr("cost (by currency)", "成本（按币种）"), para(usageCostText(totals))]);
   m.appendChild(section(tr("Totals over the filtered window (partial sums are labeled — nulls are never silently added)",
     "筛选窗口总计（部分和明确标注 — 缺失值不会静默补 0）"),
   [kvTable(totalRows)].concat(usageCostGapBadges(totals))));
@@ -2810,7 +2892,7 @@ async function viewUsage(m) {
   }
   const byLoc = (proj.breakdown && proj.breakdown.by_locality) || {};
   const locBits = Object.keys(byLoc).map(function (k) {
-    return k + ": " + byLoc[k].record_count + tr(" row(s)", " 条");
+    return k + ": " + byLoc[k].record_count + tr(" row(s)", " 条") + " · " + usageCostText(byLoc[k]);
   });
   m.appendChild(section(tr("Breakdown by role · locality ", "按角色 · 本地性分组 ") +
     (locBits.length ? "(" + locBits.join("  ·  ") + ")" : ""),
