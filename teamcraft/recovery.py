@@ -17,10 +17,12 @@ from . import briefs, commands, domain, events, leader, worker_reports
 from .clock import Clock, SystemClock
 from .errors import (
     ConflictError,
+    IdempotencyConflictError,
     IllegalTransitionError,
     NotFoundError,
     StorageError,
     ValidationError,
+    VersionConflictError,
 )
 from .storage import TeamCraftConnection, transaction
 
@@ -171,6 +173,199 @@ def escalate_attempt_limit(conn: TeamCraftConnection, task_id: str, *, lease: le
 
 LEGACY_MISSING_REPORT_COMMAND = domain.LEGACY_MISSING_REPORT_COMMAND_KIND
 LEGACY_MISSING_REPORT_EVENT = domain.LEGACY_MISSING_REPORT_EVENT_KIND
+
+NEEDS_HUMAN_RECONCILE_COMMAND = "recovery.needs_human_reconciled"
+NEEDS_HUMAN_RECONCILE_EVENT = "recovery.needs_human_reconciled"
+NEEDS_HUMAN_RESOLUTIONS = frozenset({"ready", "blocked", "failed"})
+
+
+def reconcile_needs_human(
+    conn: TeamCraftConnection,
+    task_id: str,
+    *,
+    resolution: str,
+    expected_version: int,
+    actor: str,
+    reason: str,
+    idempotency_key: str,
+    lease: leader.Lease,
+    clock: Clock | None = None,
+) -> domain.Task:
+    """Apply an explicit human reconciliation to a NEEDS_HUMAN Task.
+
+    ``resolution="ready"`` is restricted to pre-attempt (0-Attempt) Tasks whose
+    upstream dependencies are all DONE so Tasks with prior Attempts cannot
+    bypass :func:`approve_retry` gates.  ``blocked`` and ``failed`` allow 0
+    Attempts or terminal prior Attempts, but never an occupying Attempt.
+    """
+    if not isinstance(resolution, str):
+        raise ValidationError("resolution must be one of ready, blocked, or failed")
+    res = resolution.strip().lower()
+    if res not in NEEDS_HUMAN_RESOLUTIONS:
+        raise ValidationError("resolution must be one of ready, blocked, or failed")
+    if (
+        not isinstance(actor, str)
+        or not actor.strip()
+        or not isinstance(reason, str)
+        or not reason.strip()
+    ):
+        raise ValidationError("actor and reason are required")
+    if (
+        isinstance(expected_version, bool)
+        or not isinstance(expected_version, int)
+        or expected_version < 0
+    ):
+        raise ValidationError("expected_version must be a non-negative integer")
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise ValidationError("idempotency_key is required")
+
+    actor_clean = actor.strip()
+    reason_clean = reason.strip()
+
+    with _tx(conn):
+        task = domain.get_task(conn, task_id)
+        leader.require_project_lease(conn, lease, task.project_id, clock=clock)
+        existing = conn.execute(
+            "SELECT id, kind, payload_json, state FROM commands WHERE idempotency_key=?",
+            (idempotency_key,),
+        ).fetchone()
+        if existing is not None:
+            try:
+                prior = json.loads(str(existing[2]))
+            except (TypeError, json.JSONDecodeError):
+                prior = {}
+            expected_payload = {
+                "task_id": task.id,
+                "task_version": expected_version,
+                "resolution": res,
+                "actor": actor_clean,
+                "reason": reason_clean,
+            }
+            if (
+                str(existing[1]) != NEEDS_HUMAN_RECONCILE_COMMAND
+                or not isinstance(prior, dict)
+                or any(prior.get(key) != value for key, value in expected_payload.items())
+            ):
+                raise IdempotencyConflictError(
+                    "needs_human reconcile idempotency key has different content",
+                    idempotency_key=idempotency_key,
+                    existing_command_id=str(existing[0]),
+                )
+            if str(existing[3]) == "confirmed":
+                return task
+            raise IllegalTransitionError(
+                "needs_human reconcile Command must be confirmed for replay",
+                entity="command",
+                current=str(existing[3]),
+                event="human_reconciled",
+            )
+        if task.status != "needs_human":
+            raise IllegalTransitionError(
+                "needs_human reconciliation requires a NEEDS_HUMAN Task",
+                entity="task",
+                current=task.status,
+                event="human_reconciled",
+            )
+        if task.version != expected_version:
+            raise VersionConflictError(
+                f"task {task.id} version conflict: expected {expected_version}, found {task.version}",
+                entity_id=task.id,
+                expected=expected_version,
+                found=task.version,
+            )
+        if domain.occupying_attempt(conn, task.id) is not None:
+            raise IllegalTransitionError(
+                "occupying attempt must be reconciled before human reconciliation",
+                entity="task",
+                current=task.status,
+                event="human_reconciled",
+                reason_code="ATTEMPT_OCCUPYING",
+            )
+        if res == "ready":
+            attempt_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM attempts WHERE task_id=?",
+                    (task.id,),
+                ).fetchone()[0]
+            )
+            if attempt_count > 0:
+                raise IllegalTransitionError(
+                    "tasks with prior attempts must use approve_retry to return to ready",
+                    entity="task",
+                    current=task.status,
+                    event="human_reconciled",
+                    reason_code="PRIOR_ATTEMPT_USE_APPROVE_RETRY",
+                )
+            if conn.execute(
+                "SELECT 1 FROM task_dependencies d JOIN tasks p ON p.id=d.depends_on_id "
+                "WHERE d.task_id=? AND p.status<>'done' LIMIT 1",
+                (task.id,),
+            ).fetchone() is not None:
+                raise IllegalTransitionError(
+                    "returning to ready requires all dependencies to be DONE",
+                    entity="task",
+                    current=task.status,
+                    event="human_reconciled",
+                    reason_code="DEPENDENCIES_NOT_SATISFIED",
+                )
+        payload = {
+            "task_id": task.id,
+            "task_version": task.version,
+            "resolution": res,
+            "actor": actor_clean,
+            "reason": reason_clean,
+        }
+        evidence = {
+            "task_id": task.id,
+            "task_version": task.version,
+        }
+        submission = commands.submit_command(
+            conn,
+            idempotency_key=idempotency_key,
+            kind=NEEDS_HUMAN_RECONCILE_COMMAND,
+            payload_json=_json(payload),
+            evidence_json=_json(evidence),
+            clock=clock,
+        )
+        command = submission.command
+        commands.claim_command(conn, command.id, clock=clock)
+        updated = domain.apply_task_event(
+            conn,
+            task.id,
+            "human_reconciled",
+            expected_version=task.version,
+            target=res,
+            clock=clock,
+        )
+        events.append_event(
+            conn,
+            NEEDS_HUMAN_RECONCILE_EVENT,
+            project_id=task.project_id,
+            task_id=task.id,
+            payload_json=_json({
+                "command_id": command.id,
+                "source_task_version": task.version,
+                "task_version": updated.version,
+                "task_status": updated.status,
+                "resolution": res,
+                "actor": actor_clean,
+                "reason": reason_clean,
+            }),
+            clock=clock,
+        )
+        commands.confirm_command(
+            conn,
+            command.id,
+            result_json=_json({
+                "task_id": task.id,
+                "source_task_version": task.version,
+                "task_version": updated.version,
+                "task_status": updated.status,
+                "resolution": res,
+            }),
+            clock=clock,
+        )
+        return updated
 
 
 def disposition_legacy_missing_report(

@@ -255,7 +255,7 @@ API_LEASE_TTL_SECONDS = 10
 #: Actions accepted by POST /tasks/{task_id}/commands.
 TASK_COMMAND_ACTIONS = frozenset(
     {"pause", "resume", "cancel", "retry", "wait", "reconcile",
-     "legacy_incomplete"}
+     "legacy_incomplete", "human_reconcile"}
 )
 #: Actions recorded through ``recovery.request_action`` (attempt-scoped).
 _RECOVERY_PASSTHROUGH_ACTIONS = frozenset({"cancel", "wait", "reconcile"})
@@ -533,6 +533,7 @@ class TaskCommandRequest(BaseModel):
     actor: str = Field(min_length=1, max_length=1024)
     reason: str = Field(min_length=1, max_length=1024)
     attempt_id: str | None = None
+    resolution: str | None = Field(default=None, max_length=32)
 
 
 class TaskPolicyRequest(BaseModel):
@@ -1175,6 +1176,49 @@ class CommandService:
             if payload.attempt_id is not None
             else None
         )
+        resolution: str | None = None
+        if action == "human_reconcile":
+            if payload.resolution is None or not payload.resolution.strip():
+                raise ApiError(
+                    422,
+                    VALIDATION_FAILED,
+                    _INVALID_COMMAND_MESSAGE,
+                    details={
+                        "field": "resolution",
+                        "constraint": f"one of {sorted(recovery.NEEDS_HUMAN_RESOLUTIONS)}",
+                    },
+                )
+            resolution = payload.resolution.strip().lower()
+            if resolution not in recovery.NEEDS_HUMAN_RESOLUTIONS:
+                raise ApiError(
+                    422,
+                    VALIDATION_FAILED,
+                    _INVALID_COMMAND_MESSAGE,
+                    details={
+                        "field": "resolution",
+                        "constraint": f"one of {sorted(recovery.NEEDS_HUMAN_RESOLUTIONS)}",
+                    },
+                )
+            if attempt_id is not None:
+                raise ApiError(
+                    422,
+                    VALIDATION_FAILED,
+                    _INVALID_COMMAND_MESSAGE,
+                    details={
+                        "field": "attempt_id",
+                        "constraint": "forbidden for human_reconcile",
+                    },
+                )
+        elif payload.resolution is not None:
+            raise ApiError(
+                422,
+                VALIDATION_FAILED,
+                _INVALID_COMMAND_MESSAGE,
+                details={
+                    "field": "resolution",
+                    "constraint": "only allowed for human_reconcile",
+                },
+            )
 
         with self._write() as conn:
             task = self._require_task(conn, task_id)
@@ -1297,6 +1341,28 @@ class CommandService:
                 return 200, {
                     "task": _task_dto(updated),
                     "attempt_id": attempt_id,
+                    "execution": "applied",
+                    "command": _command_dto(command),
+                    "replayed": replayed,
+                }, replayed
+
+            if action == "human_reconcile":
+                assert resolution is not None
+                existing = self._command_by_key(conn, key)
+                if existing is None:
+                    self._require_version(task, expected_version)
+                with self._lease(conn, task.project_id) as lease:
+                    updated = recovery.reconcile_needs_human(
+                        conn, task_id, resolution=resolution,
+                        expected_version=expected_version, actor=actor,
+                        reason=reason, idempotency_key=key, lease=lease,
+                    )
+                command = self._command_by_key(conn, key)
+                assert command is not None
+                replayed = existing is not None
+                return 200, {
+                    "task": _task_dto(updated),
+                    "resolution": resolution,
                     "execution": "applied",
                     "command": _command_dto(command),
                     "replayed": replayed,

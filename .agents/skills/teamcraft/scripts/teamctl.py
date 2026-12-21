@@ -5687,6 +5687,52 @@ def recovery_legacy_incomplete(args: argparse.Namespace) -> int:
     return 0
 
 
+def recovery_reconcile_needs_human(args: argparse.Namespace) -> int:
+    """Reconcile a NEEDS_HUMAN Task to ready, blocked, or failed."""
+    store = StateStore(resolve_project_root(args.cwd))
+    try:
+        lease = _recovery_lease(store)
+    except _CoreError as exc:
+        raise _core_error(exc) from None
+    try:
+        conn = store._connect()
+        try:
+            existing = conn.execute(
+                "SELECT id FROM commands WHERE idempotency_key=?",
+                (args.idempotency_key,),
+            ).fetchone()
+            replayed = existing is not None
+            task = _recovery.reconcile_needs_human(
+                conn,
+                args.task_id,
+                resolution=args.resolution,
+                expected_version=args.expected_version,
+                actor=args.actor,
+                reason=args.reason,
+                idempotency_key=args.idempotency_key,
+                lease=lease,
+            )
+            command = conn.execute(
+                "SELECT id FROM commands WHERE idempotency_key=?",
+                (args.idempotency_key,),
+            ).fetchone()
+        except _CoreError as exc:
+            raise _core_error(exc) from None
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps({
+        "command_id": None if command is None else str(command[0]),
+        "replayed": replayed,
+        "resolution": args.resolution,
+        "task_id": task.id,
+        "task_status": task.status,
+        "task_version": task.version,
+    }, sort_keys=True))
+    return 0
+
+
 def _dump(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"))
 
@@ -8125,6 +8171,18 @@ def build_parser() -> argparse.ArgumentParser:
     legacy_parser.add_argument("--reason", required=True)
     legacy_parser.add_argument("--idempotency-key", required=True)
     legacy_parser.set_defaults(handler=recovery_legacy_incomplete)
+
+    needs_human_parser = commands.add_parser("recovery-reconcile-needs-human")
+    add_cwd(needs_human_parser)
+    needs_human_parser.add_argument("--task-id", required=True)
+    needs_human_parser.add_argument("--expected-version", required=True, type=int)
+    needs_human_parser.add_argument(
+        "--resolution", required=True, choices=("ready", "blocked", "failed")
+    )
+    needs_human_parser.add_argument("--actor", required=True)
+    needs_human_parser.add_argument("--reason", required=True)
+    needs_human_parser.add_argument("--idempotency-key", required=True)
+    needs_human_parser.set_defaults(handler=recovery_reconcile_needs_human)
 
     cloud_decide_parser = commands.add_parser(
         "cloud-decide", help="record an initialized CEO cloud decision")
