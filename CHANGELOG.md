@@ -8,6 +8,7 @@
 
 ### Added
 
+- §12.84（`a2ca346`）用量 API 新增独立的按币种估算和覆盖度。Classic 与 Next 优先显示上报成本，缺失时标注「预估」或「部分预估」，不合计两者，不回填账单。
 - §12.83 新增 Classic/Next 人工接管表单隔离 Chrome 提交测试（`1978e3a`）及独立「模型费用」页与项目覆盖 API（`35d8417`），支持按模型组保存和重置 USD/百万 tokens 费率。
 - A7（§12.82，`46cfadc`）Classic 与 Next 在任务详情提供人工接管表单，支持 `ready/blocked/failed`，要求 actor、reason 和任务版本，禁止携带 attempt_id。
 - **Claude Phase-2 隔离真实 worker smoke（§12.81）** 终结采集得到 `exact` 用量 `input=2 output=207 total=209 cache=13244`。
@@ -55,6 +56,7 @@
 
 ### Fixed
 
+- §12.84（`1ece374`）仅同时提供 Query 和 Command 服务时注册模型费用 POST 路由，修正 M6-02 时间线测试误包含模型费用视图的切片边界。
 - §12.83（`35d8417`）已注册别名的价格或版本不一致时，模型组只读并显示有效价不可用，避免误用首个别名的价格。
 - Classic Usage（§12.82，`b8be109`）将读取上限从 50 提至 200，主项目第 58 条 Claude worker 记录已可见。当时超过 200 行仍可能截断，§12.83 已增加分页。
 - **2026-12-18** A8 解决新任务同时设输入、输出和成本上限时需要手工 seed 的问题，未知用量仍为 NULL。CEO 复跑 173 passed、105 subtests passed。

@@ -2,7 +2,7 @@
 
 > 让 AI 各司其职，协作交付。
 
-更新日期：2026-12-21
+更新日期：2026-12-22
 
 本文件是项目当前状态快照（M6 及之后），只转述仓库已登记事实，不产生新的验收结论。逐项证据与历史见 [CHANGELOG.md](CHANGELOG.md)、[doc/TEAMCRAFT_2_0_M0_REVIEW.md](doc/TEAMCRAFT_2_0_M0_REVIEW.md)（§12.x 登记）与 [doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md](doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md)；使用方式见 [README.zh-CN.md](README.zh-CN.md) / [README.md](README.md)。
 
@@ -12,14 +12,14 @@
 - **里程碑**：M2–M6 共 34 项全部登记「验收通过（含范围限定）」（2026-11-29 统计，验收摘要 §2.6）。「验收通过」仅指里程碑交付层面；外部条件（真实云端 E2E、GAP-7 人类第二方评审、CEO ack 等）仍逐条保留在验收摘要 §3。
 - **后 2.0 工作流**：Lane A–E（用量计量、云门禁与云决策、Codex native 对账、worker 停稳 Wake、OpenCode 只读 reader 与隔离实机验证）已实现并分范围登记（验收摘要 §2.7）；Lane A–D 已登记独立只读 tester PASS（§12.68），Lane E 有 CTO 只读评审 approve 与隔离实机 harness 账本验证。
 - **CEO Protocol 1.1.0**：由 `8edaa2b` 准备，2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住并生效（§12.67）；`receipt_source=assumed_default` 是临时假设，不是 host-trusted receipt。
-- **CI**：GitHub Actions workflow `CI` 持续运行；最近记录为测试级 4/4 全绿（run `50276702095` @ `6725ecd`，2026-12-18，§12.73）。CI 仅覆盖离线 unittest、Skill 套件与安装/打包检查，不含真实 Harness、真实云端 transport 或真实模型调用。
+- **CI**：GitHub Actions run `50932548715` @ `a2ca346` **4/4 全绿**（§12.84），三个测试腿各运行 2531 项核心测试和 145 项 Skill 测试，package 通过。仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。
 
 ## 代码与测试规模（本机可复核）
 
 - 实现代码约 65k 行 Python（Python ≥ 3.10）：`teamcraft/` 核心包约 50k 行（含 `api/`），`teamctl` CLI 约 7.5k 行，`scripts/` 约 8k 行；不含测试与 Git 忽略的运行时 vendored 副本（`.agents/skills/teamcraft/scripts/core/`）。
-- 测试：`tests/` 纳入版本控制的测试文件 105 个、约 65k 行；Skill 套件位于 `.agents/skills/teamcraft/tests/`（3 个文件；CI 记录每腿 95 项 Skill 测试）。
+- 测试：纳入版本控制的 `tests/test*.py` 共 120 个文件、约 78k 行，`.agents/skills/teamcraft/tests/` 下有 4 个 Skill 测试文件。
 - 持久化：SQLite，schema v17（`teamcraft/storage.py` `SCHEMA_VERSION = 17`），默认库 `.teamcraft/teamcraft.db`；高于支持版本的库拒绝写入。
-- 最近登记的全量回归：pytest 2150 passed / 4 skipped / 985 subtests（2026-12-17，§12.66）；CI 每腿运行 2147 项核心测试 + 95 项 Skill 测试（§12.69）。本次文档改写未重跑全量套件；快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
+- 最近登记的全量回归（§12.84）：CI 每个测试腿核心 2531 项 OK（Ubuntu Python 3.10 / 3.13 各跳过 8 项，macOS Python 3.13 跳过 5 项），Skill 145/145、隔离安装器 smoke 145/145 均通过。此前本地 pytest 结果见 §12.66。此前快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
 
 ## 主要能力
 
@@ -38,6 +38,7 @@
 - **§12.81 隔离真实 worker smoke（2026-12-21）** 用户授权后，Claude Code 2.1.353 在隔离项目完成真实 worker smoke（§12.81），用量采集到 Classic Web 显示全链路通过。该次验证未改主库或主 Web 数据。隔离项目采集到 `exact` 用量 `input=2 output=207 total=209 cache=13244`。Classic Web 显示 `claude`、`cloud` 和估算费用 6797 microunits（estimated，不含缓存写入），账单成本仍为 NULL。
 - **§12.82 主项目真实 Claude worker（2026-12-21）** Claude Code 2.1.353 实现 A7 双控制台表单。修复单根分支 DAG 解析后，经 usage-recollect 补采得到 25 次响应的 `exact` 用量 `input=50 output=15551 total=15601 cache=1312472`。项目与任务 API 一致，Classic Web 读取上限从 50 提至 200 后可见第 58 行（共 62 行）。费用仍为 estimated，账单成本 NULL。超过 200 行仍可能截断。后续更新见 §12.83。
 - **§12.83 Web/Usage/模型费用更新（2026-12-21）** A7 的 Classic 与 Next `human_reconcile` 表单均已在隔离临时项目、SQLite、loopback 后端和真实 headless Chrome 中完成提交 E2E，Classic 提交 `blocked` 和 `ready`，Next 提交 `blocked`，双端覆盖 stale 409 与非 `needs_human` 边界。主项目真实样本仍为 `needs_human` v2、0 Attempt，未提交或恢复。Classic 与 Next 的 Usage & Cost 已完成 token 紧凑单位和 `limit=200&offset=` 服务端分页。独立「模型费用」界面与项目级覆盖已实现，显示 USD/1M、默认/有效来源与已用模型，保存或重置后重新估算 Usage。默认 `openrouter-2026-12-18` 费率及版本本轮未改，所有费用仍为 estimated，未做供应商账单对账，也未写入主项目 `.teamcraft/model_prices.json`。相关隔离 E2E 与定向回归的已登记结果分别为 112 tests OK、148 tests OK 与 `test_web_m306` 21 tests OK，新增提交尚未全部取得 CI 验证。
+- **§12.84 CI 与 Web/Usage（2026-12-21）** 修复只读应用暴露模型费用写路由和时间线测试切片越界后，Classic 与 Next 用量页「成本（按币种）」列在缺少上报成本时展示独立标注的估算，严格账单字段不变，两轮 CI 均 4/4 全绿。
 - **历史验证（§12.74–§12.76）** 2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。运行时门禁仍关闭，GAP-7 OPEN，34/34 不变。E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），该次复验未作为正式成员运行。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实云端 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。
 - **历史记录（2026-12-20）：DEFERRED** — 本机 Claude Code 无登录凭据（`no_credential` / `Not logged in · Please run /login`），真实 E2–E6 暂缓；安装/协议准备与 `runtime_adapter` session lineage 修复已保留，待登录后重启。
 

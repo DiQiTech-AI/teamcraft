@@ -2844,3 +2844,35 @@ CEO 复跑提交测试 **5/5（7.115s）**，另跑 `test_web_a7_reconcile_form`
 - 为加载路由，本地 supervisor API 曾重启，登记时 `127.0.0.1:8765`（PID 7097）健康检查 alive。主项目 Classic Chrome 只读确认单位、已用模型、别名与费率。未保存或重置，主项目 `.teamcraft/model_prices.json` 仍不存在，未手工改主库。
 - **A7 部分通过**。真实样本仍为 `needs_human` v2、0 Attempt，未提交、未恢复。完整人工接管和真实云侧 E2E 仍 PENDING。
 - **A4 PENDING**。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness 与 cloud route 门禁关闭，未改权限。Slice 2 人类安全评审和签字、Slice 3 版本契约与开门、Slice 4 真实 Claude cloud transport E2E 和独立账单对账均待完成。费用仍为 estimated，无 host-trusted receipt，未核对真实供应商账单。正式 cloud-vs-mixed 对照 PENDING，A5 BLOCKED、M5-06 真实本地 2-bit 对照 DEFERRED、GAP-7 OPEN、**34/34 不变**。
+
+### 12.84 CI 回归修复与双控制台用量成本估算（2026-12-21）
+
+#### 模型费用路由与时间线测试（`1ece374`）
+
+GitHub Actions run `50763904351` @ `6067359`（含 `35d8417`）的 package 通过，三个测试腿各运行 2525 项，均有以下两项失败。
+
+- `test_api_m302.RouteSurfaceTests.test_query_routes_are_get_only` 发现只读 Query 应用暴露 `POST /api/v1/projects/{project_id}/model-prices`。修复后 GET 与 POST 路由共享同一 `ModelPricesService`，GET 要求 query 服务，POST 同时要求 query 和 command 服务。夹具注入真实 `CommandService`，覆盖无服务、仅 command、仅 query、双服务四种组合。
+- `test_web_m602.DiffConsoleM602Tests.test_timeline_view_calls_only_guarded_read_routes` 的 `timeline_block(js)` 原截到 `q("token-save")`，误含 `viewModelPrices`。现截到 `viewTimeline` 后的 Model prices 分节标记，新增边界完整性断言，保留 `WRITE_MARKERS` 与 M3-02 原测试。
+
+`cto_ci_fix` 只读定案，`dev_ci_fix2` 提交 4 文件（+115/-8）。独立只读 `tester_ci_regress` 判定回归修复 **PASS**。本地 Python 3.10.20 的 `unittest discover -s tests` 共 2526 项，2521 通过、0 失败、4 项 `M606_LIVE_BRIDGE` 跳过、**1 项导入错误**（既有环境缺少 `pytest`，未改动 `tests/test_live_codex_usage_fixes.py`）。无头 Chrome 实跑 `test_web_m306` 21/21、`test_web_model_prices` 6/6，Skill 和隔离安装器 smoke 各 145/145 通过。
+
+#### 用量页「成本（按币种）」（`a2ca346`）
+
+真实 harness 账本仅上报 token，账单成本为 `NULL`，`cost_by_currency == {}`，明细 `quantities.cost_microunits` 不可用。双控制台原先只读取上报成本，整列显示 `unavailable`。
+
+- `query.py` 复用有效价格表与 `usage.estimate_cost_microunits`，为 `totals`、六个 `breakdown` 维度、`trend[].totals`、任务 `per_attempt.*` 增加 `estimated_cost_by_currency` 和 `estimated_cost_coverage`，明细另设 `items[].estimated_cost`。覆盖度分为 `complete`、`partial`、`unavailable`，满足 `priced_count + unknown_count + excluded_count == record_count`。不同币种不合并，未知不补零，汇总不随翻页变化。改价或重置后重算，配置损坏时停用估算，严格用量仍可读。
+- 估算不改写 `cost_by_currency`、`dimensions.cost_microunits`、`items[].quantities.cost_microunits`、`items[].price_version`、`savings`、`estimates.exact_cloud_cost` 或 `estimates.exact_savings`。SQLite schema、`scripts/install.sh` 与 bundled core 未变。
+- Classic 与 Next 优先显示上报成本，部分上报时提示覆盖度，不与估算相加。无上报时按币种标注「预估 / estimated」或「部分预估 / partial estimate」，均无则显示 `unavailable`。USD 显示 `~$x.xxxx`，极小正额保留六位小数，非 USD 不加美元符号。保留 microunits 和价格版本提示，Classic 的 `usageCostText` 兼容旧 DTO 与 Node 独立提取。
+
+`cto_usage_cost` 只读定案，`dev_usage_cost` 提交 7 文件（+1204/-24）。独立只读 `tester_usage_cost` 判定 **PASS**，18 个模块 **266/266**，0 失败、0 跳过。含 `test_web_m306` 21/21、`test_usage_api_claude` 4/4、`test_web_model_prices` 6/6，双端隔离 Chrome 验证改价重算、重置恢复且 `cost_by_currency == {}`。两轮本地 `node --check` ×3、`compileall`、`git diff --check` 均通过。
+
+#### GitHub Actions 核验
+
+| run @ 提交 | 结果 | Ubuntu 3.10（跳过 8） | Ubuntu 3.13（跳过 8） | macOS 3.13（跳过 5） | package |
+| --- | --- | --- | --- | --- | --- |
+| `50787269398` @ `1ece374` | **4/4** | 2526 OK（8m4s） | 2526 OK（7m1s） | 2526 OK（16m15s） | OK（15s） |
+| `50932548715` @ `a2ca346` | **4/4** | 2531 OK（6m1s） | 2531 OK（7m47s） | 2531 OK（17m7s） | OK（17s） |
+
+表内核心计数含跳过项。两轮三个测试腿均另通过 Skill 145 项、隔离安装器 smoke 145 项，实际执行并通过 `test_web_model_prices` 双端隔离 Chrome E2E。Ubuntu 3.10 的 M1-07 门禁另通过 `ruff check .` 和 `node --check`。Ubuntu 3.13 package 通过 sdist/wheel 构建、内容校验与离线 bundle 测试。CI 绿灯仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。
+
+**验收边界不变**。A4 PENDING，`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness 与云路由门禁仍关闭。A7 部分通过，真实样本仍为 `needs_human` v2 / 0 Attempt。A5 BLOCKED，M5-06 真实本地 2-bit 对照 DEFERRED，独立供应商账单对账 DEFERRED，GAP-7 OPEN。所有模型估算仍为 estimated，上述样本严格账单成本仍为 `NULL` / `{}`。M2–M6 统计维持 34/34，本节不新增验收结论。
