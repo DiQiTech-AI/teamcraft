@@ -32,7 +32,7 @@ import sys
 import time
 from datetime import datetime
 from dataclasses import dataclass
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 import uuid
 
 
