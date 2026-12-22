@@ -12,14 +12,14 @@
 - **里程碑**：M2–M6 共 34 项全部登记「验收通过（含范围限定）」（2026-11-29 统计，验收摘要 §2.6）。「验收通过」仅指里程碑交付层面；外部条件（真实云端 E2E、GAP-7 人类第二方评审、CEO ack 等）仍逐条保留在验收摘要 §3。
 - **后 2.0 工作流**：Lane A–E（用量计量、云门禁与云决策、Codex native 对账、worker 停稳 Wake、OpenCode 只读 reader 与隔离实机验证）已实现并分范围登记（验收摘要 §2.7）；Lane A–D 已登记独立只读 tester PASS（§12.68），Lane E 有 CTO 只读评审 approve 与隔离实机 harness 账本验证。
 - **CEO Protocol 1.1.0**：由 `8edaa2b` 准备，2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住并生效（§12.67）；`receipt_source=assumed_default` 是临时假设，不是 host-trusted receipt。
-- **CI**：GitHub Actions run `50932548715` @ `a2ca346` **4/4 全绿**（§12.84），三个测试腿各运行 2531 项核心测试和 145 项 Skill 测试，package 通过。仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。
+- **CI**：GitHub Actions run `51019329793` @ `9ddcc57` **4/4 全绿**（§12.85），三个测试腿各运行 2547 项核心测试和 145 项 Skill 测试，package 通过。仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。
 
 ## 代码与测试规模（本机可复核）
 
 - 实现代码约 65k 行 Python（Python ≥ 3.10）：`teamcraft/` 核心包约 50k 行（含 `api/`），`teamctl` CLI 约 7.5k 行，`scripts/` 约 8k 行；不含测试与 Git 忽略的运行时 vendored 副本（`.agents/skills/teamcraft/scripts/core/`）。
-- 测试：纳入版本控制的 `tests/test*.py` 共 120 个文件、约 78k 行，`.agents/skills/teamcraft/tests/` 下有 4 个 Skill 测试文件。
+- 测试：纳入版本控制的 `tests/test*.py` 共 120 个文件、78,781 行，`.agents/skills/teamcraft/tests/` 下有 4 个 Skill 测试文件。
 - 持久化：SQLite，schema v17（`teamcraft/storage.py` `SCHEMA_VERSION = 17`），默认库 `.teamcraft/teamcraft.db`；高于支持版本的库拒绝写入。
-- 最近登记的全量回归（§12.84）：CI 每个测试腿核心 2531 项 OK（Ubuntu Python 3.10 / 3.13 各跳过 8 项，macOS Python 3.13 跳过 5 项），Skill 145/145、隔离安装器 smoke 145/145 均通过。此前本地 pytest 结果见 §12.66。此前快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
+- 最近登记的全量回归（§12.85）：CI 每个测试腿核心 2547 项 OK（Ubuntu Python 3.10 / 3.13 各跳过 8 项，macOS Python 3.13 跳过 5 项），Skill 145/145、隔离安装器 smoke 145/145 均通过。此前本地 pytest 结果见 §12.66。此前快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
 
 ## 主要能力
 
@@ -33,19 +33,20 @@
 
 - install/协议层面已登记：`.claude/skills/` 受管副本 + 薄受管 `CLAUDE.md`；范围与验收边界登记于 [doc/M6_07_CLAUDE_ADAPTER.md](doc/M6_07_CLAUDE_ADAPTER.md)。
 - 真实 local-only 腿登记为通过（M0 评审 §12.47/§12.48，2026-11-28）：Claude Code 2.1.332 + 本地 oMLX Claude API（非云端）；边界：`prompt_ack=unknown`、无 host-trusted receipt、DONE 需 human accept。
-- 运行时兼容门保持关闭，`CLAUDE_COMPATIBLE_VERSIONS` 为空集合，未注入 runner 的探测保持 `unsupported/adapter_pending`。§12.77 确认 C1 假设不适用于真实会话。§12.79 记录了 Slice 1 真实格式 Phase-1 reader 的实现。离线验收和本机 2.1.348、2.1.353 真实样本只读 smoke 均通过。CEO 离线复跑 174 tests OK，A4 云侧仍 PENDING。
+- 运行时兼容门保持关闭，`CLAUDE_COMPATIBLE_VERSIONS` 为空集合，D5-B 已接入受控 version/help/skill 探测。§12.77 确认 C1 假设不适用于真实会话。§12.79 记录了 Slice 1 真实格式 Phase-1 reader 的实现。离线验收和本机 2.1.348、2.1.353 真实样本只读 smoke 均通过。CEO 离线复跑 174 tests OK，A4 云侧仍 PENDING。
 - **§12.80 Phase-2** 已离线完成 Claude worker 终结用量采集、Classic/Next 显示与输入输出预算扣减。CEO 复跑 418 tests OK（215+203）。API 样例 `exact_cloud_cost=17434` microunits（USD，estimated，不含缓存写入），账单成本仍为 NULL。
 - **§12.81 隔离真实 worker smoke（2026-12-21）** 用户授权后，Claude Code 2.1.353 在隔离项目完成真实 worker smoke（§12.81），用量采集到 Classic Web 显示全链路通过。该次验证未改主库或主 Web 数据。隔离项目采集到 `exact` 用量 `input=2 output=207 total=209 cache=13244`。Classic Web 显示 `claude`、`cloud` 和估算费用 6797 microunits（estimated，不含缓存写入），账单成本仍为 NULL。
 - **§12.82 主项目真实 Claude worker（2026-12-21）** Claude Code 2.1.353 实现 A7 双控制台表单。修复单根分支 DAG 解析后，经 usage-recollect 补采得到 25 次响应的 `exact` 用量 `input=50 output=15551 total=15601 cache=1312472`。项目与任务 API 一致，Classic Web 读取上限从 50 提至 200 后可见第 58 行（共 62 行）。费用仍为 estimated，账单成本 NULL。超过 200 行仍可能截断。后续更新见 §12.83。
 - **§12.83 Web/Usage/模型费用更新（2026-12-21）** A7 的 Classic 与 Next `human_reconcile` 表单均已在隔离临时项目、SQLite、loopback 后端和真实 headless Chrome 中完成提交 E2E，Classic 提交 `blocked` 和 `ready`，Next 提交 `blocked`，双端覆盖 stale 409 与非 `needs_human` 边界。主项目真实样本仍为 `needs_human` v2、0 Attempt，未提交或恢复。Classic 与 Next 的 Usage & Cost 已完成 token 紧凑单位和 `limit=200&offset=` 服务端分页。独立「模型费用」界面与项目级覆盖已实现，显示 USD/1M、默认/有效来源与已用模型，保存或重置后重新估算 Usage。默认 `openrouter-2026-12-18` 费率及版本本轮未改，所有费用仍为 estimated，未做供应商账单对账，也未写入主项目 `.teamcraft/model_prices.json`。相关隔离 E2E 与定向回归的已登记结果分别为 112 tests OK、148 tests OK 与 `test_web_m306` 21 tests OK，新增提交尚未全部取得 CI 验证。
 - **§12.84 CI 与 Web/Usage（2026-12-21）** 修复只读应用暴露模型费用写路由和时间线测试切片越界后，Classic 与 Next 用量页「成本（按币种）」列在缺少上报成本时展示独立标注的估算，严格账单字段不变，两轮 CI 均 4/4 全绿。
+- **§12.85 A4（2026-12-22）** 15:29 CST 用户签署 Slice 2，接受本机 JSONL 弱信任、§12.82 单根分支 DAG 和 estimated 费用边界。无服务端签名或 host-trusted receipt，严格账单成本仍为 `NULL`。D5-A 完成路径脱敏与 worker 归属加固，D5-B 完成环境守卫和调度离线测试。独立只读复核分别通过 587/587、595/595。
 - **历史验证（§12.74–§12.76）** 2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。运行时门禁仍关闭，GAP-7 OPEN，34/34 不变。E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），该次复验未作为正式成员运行。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实云端 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。
 - **历史记录（2026-12-20）：DEFERRED** — 本机 Claude Code 无登录凭据（`no_credential` / `Not logged in · Please run /login`），真实 E2–E6 暂缓；安装/协议准备与 `runtime_adapter` session lineage 修复已保留，待登录后重启。
 
 ## 云端与真实样本
 
 - 真实云端 transport：Codex `gpt-6.3-astra` 与 OpenCode `deepseek/deepseek-flash` 已有登记的真实通过样本，与原生账本一致（§12.72/§12.73）；Claude 经 TeamCraft 云端 transport 仍 PENDING（真实格式超出 C1，`ledger_unattributed`，门禁关闭）。
-- **A4 PENDING（§12.77、§12.79、§12.80、§12.81、§12.82、§12.83）** 2026-12-21 设计评审后采用 D1–D4 方案 A。Slice 1 Phase-1 reader 通过 174 tests 和 2.1.348/2.1.353 本地只读 smoke。Slice 2 人类安全签字、Slice 3 版本契约评审与门禁开放、Slice 4 真实 Claude cloud transport E2E 与账单对账均未完成。Phase-2 离线接线已完成，独立 harness 与云路由门禁均关闭。隔离 smoke 与主项目真实 worker 用量验证均已完成，云测试仍须用户明确授权预算。§12.83 的 A7 隔离浏览器提交 E2E、Usage 与模型费用界面不改变 A4 状态。真实 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。GAP-7 OPEN，34/34 不变。
+- **A4 PENDING（§12.77、§12.79、§12.80、§12.81、§12.82、§12.83、§12.85）** 2026-12-21 设计评审后采用 D1–D4 方案 A。Slice 1 Phase-1 reader 通过 174 tests 和 2.1.348/2.1.353 本地只读 smoke。Phase-2 离线接线、隔离 smoke、主项目真实 worker 用量验证、Slice 2 人类安全签字和 D5-A/D5-B 离线准备已完成。D5-C 版本门开放仍待独立决策，`CLAUDE_COMPATIBLE_VERSIONS` 保持 `frozenset()`，独立 harness 与云路由均关闭。D6 真实 Claude cloud transport E2E 未执行，须另行授权云预算与调用。真实 attestation contract E2E 仍 PENDING。
 - 独立供应商账单对账：**DEFERRED / ACCEPTED LIMITATION**（2026-12-20 确认暂不做；无脱敏账单或 billing API 授权，仅保留 harness 账本 ↔ TeamCraft `usage.recorded` 对账；成本只标注 estimated）。
 - M5-06 真实本地 2-bit vs 云端实验：**DEFERRED（未授权未执行）** — reducer 与离线测试完成；本机缺少 `mlx-community/DeepSeek-V4.1-Flash-1017-oQ2e-mtp`（oMLX 仅有 Qwen 模型），无测量结果，不宣称结论。
 - 经 TeamCraft transport 的正式 cloud-vs-mixed 对照：PENDING。
@@ -53,7 +54,7 @@
 
 ## 尚未验证及边界（PENDING 摘要）
 
-- **A7 部分通过（§12.78、§12.82、§12.83）** Core/CLI/API 已补齐首次 Attempt 前的人工接管恢复路径并通过离线验收。Classic 与 Next 的 `human_reconcile` 表单已完成隔离真实浏览器提交 E2E，包括状态提交与 stale 409 边界。真实样本仍为 `needs_human` v2、0 Attempt，等待人工恢复，且未提交。完整人工接管及真实云端 E2E 仍 PENDING。A4 PENDING、A5 BLOCKED、GAP-7 OPEN、34/34 及其他既有边界不变。
+- **A7 部分通过（§12.78、§12.82、§12.83、§12.85）** Core/CLI/API 已补齐首次 Attempt 前的人工接管恢复路径并通过离线验收。Classic 与 Next 的 `human_reconcile` 表单已完成隔离真实浏览器提交 E2E，包括状态提交与 stale 409 边界。方式 1 在隔离临时项目验证了 HTTP 转 ready、CLI 转 blocked/failed 和三条 CEO Wake 串行处理，三个游标均收敛至 34，3 条 scout 任务共 0 Attempt。既有套件复跑 37/37 OK。主库与本地服务未改动，历史 `needs_human` v2 样本仍封存于只读归档。真实云端调用触发至人工接管 E2E 仍 PENDING。A5 BLOCKED，34/34 不变。
 - GAP-7（M6-05 远程/多机 RFC 的人类第二方安全评审）OPEN；实施状态 No change。
 - 已明确延后/接受限制：M5-06 真实本地 2-bit 对照（等指定模型与授权）、独立 provider 账单对账（等脱敏账单/API 授权）。
 - CEO ack 未发生；auto-start 保持关闭；M6-04 模板真实 Herdr 投递与 agy `resume --restart` 真实恢复已登记。

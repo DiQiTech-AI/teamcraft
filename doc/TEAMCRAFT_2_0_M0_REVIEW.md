@@ -2876,3 +2876,54 @@ GitHub Actions run `50763904351` @ `6067359`（含 `35d8417`）的 package 通�
 表内核心计数含跳过项。两轮三个测试腿均另通过 Skill 145 项、隔离安装器 smoke 145 项，实际执行并通过 `test_web_model_prices` 双端隔离 Chrome E2E。Ubuntu 3.10 的 M1-07 门禁另通过 `ruff check .` 和 `node --check`。Ubuntu 3.13 package 通过 sdist/wheel 构建、内容校验与离线 bundle 测试。CI 绿灯仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。
 
 **验收边界不变**。A4 PENDING，`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness 与云路由门禁仍关闭。A7 部分通过，真实样本仍为 `needs_human` v2 / 0 Attempt。A5 BLOCKED，M5-06 真实本地 2-bit 对照 DEFERRED，独立供应商账单对账 DEFERRED，GAP-7 OPEN。所有模型估算仍为 estimated，上述样本严格账单成本仍为 `NULL` / `{}`。M2–M6 统计维持 34/34，本节不新增验收结论。
+
+### 12.85 A4 Slice 2 人类签字、D5-A/D5-B 离线准备（门禁保持关闭）与 A7 方式 1 隔离实操（2026-12-22）
+
+#### A4 Slice 2 人类安全签字（2026-12-22 15:29 CST）
+
+- 评审输入：CTO `cto_a4_slice23`（Codex `gpt-6.3-astra`）完成 A4 Slice 2 安全审查与 Slice 3（D5）门禁路线评审（本地评审稿 `.teamcraft/cto_a4_slice23_review.md`，git-ignored），给出 Slice 2 **Conditional GO**、发现项拆为 D5-A（M1/M2/M4/M5）与 D5-B（H1/H2/M3/M6），并建议保留 D5-C（版本门开放）独立决策。
+- 2026-12-22 15:29（CST），用户明确签署 **A4 Slice 2 人类安全签字**，并批准「先做 D5-B 暂不开门，再执行 A7 方式 1」。
+- 人类签字明确接受的边界：
+  1. 本机 `~/.claude/projects/.../*.jsonl` 为本地弱信任边界，无服务端签名，无 host-trusted receipt；
+  2. 交互会话遵循 §12.82 单根分支 DAG 解析边界；
+  3. 费用仅作 estimated 估算，严格账单成本维持 `NULL`，独立供应商账单对账维持 DEFERRED；
+  4. 本次签字**不包含**打开 D5 版本门（`CLAUDE_COMPATIBLE_VERSIONS`），也**不包含**授权 D6 真实 Claude 云端预算/调用。
+
+#### A4 D5-A 安全加固（`fa73ff2`，7 文件 +648/-39）
+
+- `dev_a4_d5a`（agy `gemini-4-neon-medium`）实施、同步 bundled core：
+  - **M1（绝对路径脱敏）**：`teamcraft/harness_usage.py` 将 Claude binding ref 改为逻辑引用 `claude-session://<encoded-project>/<session-id>`；`teamcraft/query.py` 在读路径对历史遗留的本机绝对路径执行读时脱敏，防止通过 Usage/Query API 泄露本机目录路径；
+  - **M2（Claude worker 归属校验）**：初始采集与 `usage-recollect` 均对 Claude worker 施加 `cwd`/worktree 路径校验及 `[started_at - 60s, finished_at + 60s]` 时间窗约束；
+  - **M4（有界迭代摘要）**：`_claude_usage_digest` 改为有界迭代实现，消除深层嵌套结构递归风险；
+  - **M5（错误去敏）**：`.agents/skills/teamcraft/scripts/teamctl.py` 移除了云端参数校验错误中对用户输入参数的回显；
+  - **DAG 边界加固**：补充多块连续父链路校验。
+- 验证：独立只读 `tester_a4_d5a` 判定 **PASS**（核心 442/442 + Skill 145/145 = **587/587**）；GitHub Actions run `50999823543` @ `fa73ff2` **4/4 全绿**（Ubuntu 3.10 / Ubuntu 3.13 各 2540 项 OK 跳过 8，macOS 3.13 2540 项 OK 跳过 5；各腿另通过 Skill 145、隔离安装器 smoke 145、ruff；package OK）。
+
+#### A4 D5-B 离线门禁与受控探测准备（`0b6dc10` + `9ddcc57`，生产门禁保持关闭）
+
+- `dev_a4_d5b`（agy `gemini-4-neon-medium`）在 `0b6dc10`（9 文件 +778/-115，并同步 bundled `providers.py`）实现：
+  - **H2（受控 `probe_harness("claude")`）**：接入受控 version/help/skill 探针，`_claude_skill_valid` 复用 `ceo_protocol.discover_protocol` 并拒绝符号链接逃逸，`teamctl providers-probe` 如实输出探测状态；
+  - **H1 / M6（Claude 云端环境守卫）**：在 `build_routed_launch_args` 与 `launch_reserved` 的 `recheck()` 两处强制执行 `_check_claude_cloud_environment`，拒绝 14 个高危/重定向环境变量（不回显变量值）、强制 `anthropic` provider 与 `claude-*` 模型、禁止 `--auto` 与 `--dangerously-skip-permissions`；
+  - **M3（Scheduled Transport 离线矩阵测试）**：在 `tests/test_b3_cloud_transport.py` 新增 `ClaudeScheduledCloudLaunchTests`，并更新 6 个相关测试模块；
+  - **门禁保持关闭**：`CLAUDE_COMPATIBLE_VERSIONS` 保持 `frozenset()`，独立 Claude harness 与云路由门禁保持关闭，未改动 `tests/test_m606_runner.py` 既有 `pending:PG-1` 断言。
+- `9ddcc57`（1 文件 +1/-1）：修复 CI run `51018332762` @ `0b6dc10` 报出的 1 处 `ruff F821`（`.agents/skills/teamcraft/scripts/teamctl.py:2379` 补导入 `Mapping`），修复后本地复跑 `tests.test_teamctl` 97/97 OK。
+- 验证：
+  - 独立只读 `tester_d5b_glm3`（OpenCode `atower-glm/GLM-5.3-Flash`）判定 **PASS**（13 个核心模块 450/450 + Skill 145/145 = **595/595**）；
+  - GitHub Actions run `51019329793` @ `9ddcc57` **4/4 全绿**：Ubuntu 3.10 2547 OK（跳过 8，6m26s）、Ubuntu 3.13 2547 OK（跳过 8，6m40s）、macOS 3.13 2547 OK（跳过 5，17m2s）、package OK（15s）；三测试腿均另通过 Skill 145、隔离安装器 smoke 145、ruff 与 node --check。
+
+#### A7 方式 1 隔离项目全链路人工接管实操（2026-12-22）
+
+- 未改动主运行库 `.teamcraft/teamcraft.db`、未改动本地服务 `127.0.0.1:8765`、未改动预重置归档库（历史样本 `3f1748c0-05b0-4413-bf03-d4b8b70332fe` 仍封存于只读归档 `.teamcraft/archive-20261221T170212-f8dd940b/teamcraft.pre-reset.db`，未解冻或变更）。
+- 既有 A7 套件2026-12-22 复跑：`tests.test_recovery_needs_human`（18）+ `tests.test_web_a7_reconcile_form`（14）+ `tests.test_web_a7_reconcile_e2e`（5，含双端真实 headless Chrome E2E）= **37/37 OK**（31.2s）。
+- 隔离临时项目实操（`project_id=eceaabf6-2bd9-46e0-b677-9ca66f327d91`，证据文件 `.teamcraft/a7_method1_evidence.json`，git-ignored）：
+  1. 在隔离临时项目初始化 M2-08 CEO（`native-a7-method1-ceo`），创建 3 条 `scout` 任务（0 Attempt），经 `dependencies_satisfied` → `cloud_review_requested` 全部升级至 `needs_human` v2（0 Attempt）；
+  2. 启动独立临时回环 `teamcraft.api` 进程（随机空闲端口），对任务 1（`8b9d588d-61a8-48cd-9012-fbab71ffbd42`）经真实 HTTP `POST /api/v1/tasks/{id}/commands`（`action=human_reconcile`，无 `attempt_id`）验证：旧版本 `expected_version=1` 返回 **409** → 合法 `expected_version=2` 迁移至 `ready` v3（Command `3640f662-0531-4ee4-b59a-a507d7693c6f` `confirmed`）→ 同 `Idempotency-Key` 幂等重放（`replayed=true`，**0 新增事件**）；
+  3. 对任务 2（`756b96b4-e925-4bd6-9b8b-be2d3d557b8b`）经真实 CLI `teamctl.py recovery-reconcile-needs-human` 迁移至 `blocked` v3（Command `01b78301-fdc2-4c64-a780-5ffecb29f1d5`）并验证同键幂等重放（`replayed=true`，**0 新增事件**）；
+  4. 对任务 3（`095f70ec-d696-4a70-8154-fc58794b38fa`）经真实 CLI 迁移至 `failed` v3（Command `4a5ae98f-1151-4944-9b1d-0eda2277069f`）；
+  5. 完整驱动 3 条 `recovery.needs_human_reconciled` 审计事件对应的 3 条持久 CEO Wake（`seq 25..25`、`29..29`、`33..33`）：严格顺序执行 `ingest → admit → submitted → 真实 CLI teamctl.py wake-ack → 真实 CLI teamctl.py wake-process`（同时实测确认单 CEO 同时仅允许 1 条在途 Wake 的串行约束），最终游标收敛至 `scanned_seq=acknowledged_seq=processed_seq=34`，且 `scout_tasks=3`、`scout_task_attempts=0`（零多余任务/Attempt）。
+- 边界说明：本次 A7 方式 1 在隔离临时项目实证了首次 Attempt 前 `needs_human` 的完整 HTTP/CLI/Wake 人工接管闭环，结合双控制台隔离 Chrome E2E；但仍为隔离临时项目样本，未改动主运行库/历史归档样本，真实云端触发到人工接管的端到端（含真实云端调用）仍 PENDING。
+
+#### 治理与验收边界
+
+- **A4 仍为 PENDING**：Slice 1、Slice 2 人类签字、D5-A/D5-B 离线准备已完成；**D5-C（版本门开放，`CLAUDE_COMPATIBLE_VERSIONS` 仍为 `frozenset()`）与 D6（真实 Claude cloud transport E2E，须独立授权云预算）仍未执行**。
+- **A5 BLOCKED**，**M5-06 真实本地 2-bit 对照 DEFERRED**，**独立供应商账单对账 DEFERRED / ACCEPTED LIMITATION**，**GAP-7 OPEN**，**M2–M6 34/34 里程碑统计不变**；CI 绿灯仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。

@@ -8,6 +8,7 @@
 
 ### Added
 
+- §12.85（`0b6dc10`）新增 Claude 受控探测、云端启动与复查环境守卫及 Scheduled Transport 离线测试。版本门和云路由保持关闭。
 - §12.84（`a2ca346`）用量 API 新增独立的按币种估算和覆盖度。Classic 与 Next 优先显示上报成本，缺失时标注「预估」或「部分预估」，不合计两者，不回填账单。
 - §12.83 新增 Classic/Next 人工接管表单隔离 Chrome 提交测试（`1978e3a`）及独立「模型费用」页与项目覆盖 API（`35d8417`），支持按模型组保存和重置 USD/百万 tokens 费率。
 - A7（§12.82，`46cfadc`）Classic 与 Next 在任务详情提供人工接管表单，支持 `ready/blocked/failed`，要求 actor、reason 和任务版本，禁止携带 attempt_id。
@@ -43,6 +44,7 @@
 
 ### Changed
 
+- §12.85（`fa73ff2`）Claude 用量绑定改用逻辑引用，读取旧路径时脱敏，采集与补采均校验工作目录和时间窗。摘要改用有界迭代。
 - §12.83（`a74facf`）双端 Usage 每页 200 条，支持前后翻页，token 数以 K/M/B/T 缩写，API 保留精确值。模型费用沿用 `openrouter-2026-12-18` 默认价与版本，项目调整仅重算估算。
 - Claude 交互会话（§12.82，`b41359e`）允许同一会话内的单根分支 DAG 和 file-history-delta，忽略 wireIngestContext 的值。主项目补采得到 25 次响应、15601 个非缓存输入输出 tokens，缓存读取 1312472 单列。
 - **用量控制台节省面板同步（`0a81870`、`6459c4a`、`75107f8`、`d971ff3`、`749409d`）**：新版“用量与成本”和经典控制台 Usage 页只在数据可用时展示本地 tokens、云端 tokens、节省预估费用与预估节省比例。比例由 UI 格式化为百分比，API JSON 不含百分号或 `percent`/`pct` 字段。local/cloud 用量标签分别采用绿色和蓝色。静态资源响应为 `Cache-Control: no-store`，新版资源 URL 使用 `?v=20261218b`。
@@ -56,6 +58,7 @@
 
 ### Fixed
 
+- §12.85（`fa73ff2`、`9ddcc57`）补齐 DAG 连续父链校验，移除云参数错误回显，补导入 `Mapping` 修复 ruff F821。
 - §12.84（`1ece374`）仅同时提供 Query 和 Command 服务时注册模型费用 POST 路由，修正 M6-02 时间线测试误包含模型费用视图的切片边界。
 - §12.83（`35d8417`）已注册别名的价格或版本不一致时，模型组只读并显示有效价不可用，避免误用首个别名的价格。
 - Classic Usage（§12.82，`b8be109`）将读取上限从 50 提至 200，主项目第 58 条 Claude worker 记录已可见。当时超过 200 行仍可能截断，§12.83 已增加分页。
@@ -67,6 +70,7 @@
 
 ### Docs
 
+- §12.85 登记 A4 Slice 2 人类签字、D5-A/D5-B 离线验证和 A7 方式 1 隔离 HTTP/CLI/Wake 接管证据。A4 仍 PENDING，D5-C 与 D6 未执行，A7 真实云端接管仍 PENDING。
 - §12.83 登记 CEO 复跑结果（A7 5 项及回归 79 项、Usage 112 项、费用修复后含双端 Chrome 148 项、M3-06 21 项）。OpenCode Qwen4 独立审查均为有条件通过，Usage 112/112、A7 5/5，费用修复前 144/144 及合成检查 38/38。
 - §12.82 登记主项目补采事件、API 与 Classic Chrome/CDP 只读核验。CEO 三组复跑分别通过 216、21、176 项，atower Qwen4 独立复验通过 216/216 与合成检查 11/11。
 - §12.81 登记 Classic Web 与项目、任务 API 核对结果。Web 显示 6797 microunits（estimated，不含缓存写入的保守下界），账单字段 `cost_microunits=NULL`。
