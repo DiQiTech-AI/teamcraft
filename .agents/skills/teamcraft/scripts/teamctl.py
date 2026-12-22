@@ -2352,6 +2352,57 @@ _ROUTED_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
 _OPENCODE_CONFLICTING_ARG_KEYS = frozenset({
     "--server", "--model", "-m", "--continue", "-c", "--session", "-s",
 })
+# H1: Forbidden third-party endpoint, provider, proxy, and credential override
+# environment variables for scheduled Claude cloud launches.  Any non-empty
+# value fails closed before Herdr split/start/prompt; error messages report
+# only variable names and never echo values.
+_CLAUDE_CLOUD_FORBIDDEN_ENV_VARS: tuple[str, ...] = (
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_API_URL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_API_BASE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
+_CLAUDE_MODEL_RE = re.compile(r"claude-[a-z0-9][a-z0-9._-]{0,119}\Z")
+
+
+def _check_claude_cloud_environment(
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Fail closed when forbidden Claude endpoint/credential/proxy vars are set.
+
+    Any non-empty value for a variable in :data:`_CLAUDE_CLOUD_FORBIDDEN_ENV_VARS`
+    is rejected before any Herdr side effect.  The raised error names only the
+    forbidden variable(s) and never echoes their values.
+    """
+    source = os.environ if env is None else env
+    present = [
+        name for name in _CLAUDE_CLOUD_FORBIDDEN_ENV_VARS
+        if source.get(name)
+    ]
+    if present:
+        raise TeamctlError(
+            "claude_cloud_env_forbidden: refusing Claude cloud launch while"
+            " forbidden endpoint/provider/proxy/credential environment"
+            " overrides are set (" + ", ".join(present) + ")"
+        )
+
+
+def _is_valid_claude_cloud_model(model: object) -> bool:
+    try:
+        from teamcraft.harness_usage import _claude_model
+        return bool(_claude_model(model))
+    except ImportError:
+        return isinstance(model, str) and _CLAUDE_MODEL_RE.fullmatch(model) is not None
 
 
 def build_routed_launch_args(
@@ -2423,6 +2474,16 @@ def build_routed_launch_args(
             "routed cloud launches do not accept user --agent-arg;"
             " the route decision already fixes the model, provider, and session"
         )
+    if kind == "claude" and cloud:
+        if selection.provider != "anthropic":
+            raise TeamctlError(
+                "claude cloud launch requires provider 'anthropic'"
+            )
+        if not _is_valid_claude_cloud_model(model):
+            raise TeamctlError(
+                "claude cloud launch requires an approved claude-* model"
+            )
+        _check_claude_cloud_environment()
     if kind == "codex":
         args = [*launch_agent_args(role, kind, user_args), "-m", selection.model]
     else:  # claude or agy
@@ -2874,6 +2935,7 @@ def providers_probe(args: argparse.Namespace) -> int:
                 _providers.record_capability_probe(conn, project_id, snapshot)
             except _CoreError as exc:
                 raise TeamctlError(f"cannot probe harness {name}: {exc}") from exc
+            is_static = snapshot.source == "static_policy"
             item = {
                 "kind": snapshot.entity_type,
                 "name": snapshot.name,
@@ -2882,18 +2944,17 @@ def providers_probe(args: argparse.Namespace) -> int:
                 "version": snapshot.version,
                 "models": list(snapshot.models),
                 "snapshot_digest": snapshot.snapshot_digest,
-                "probed": name != "claude",
+                "probed": not is_static,
             }
-            if name == "claude":
-                # No runner is injected here by design: record the historical
-                # static unsupported/adapter_pending snapshot, never spawn.
+            if is_static:
                 item["probe"] = "static_policy"
                 item["probe_note"] = (
-                    "not probed: static unsupported/adapter_pending snapshot"
+                    f"not probed: static {snapshot.health}/{snapshot.reason_code}"
+                    " snapshot"
                 )
                 notes.append(
-                    "claude was not probed; a static unsupported/adapter_pending"
-                    " snapshot was recorded"
+                    f"{name} was not probed; a static"
+                    f" {snapshot.health}/{snapshot.reason_code} snapshot was recorded"
                 )
             snapshots.append(item)
 
@@ -3387,6 +3448,8 @@ def launch_reserved(
     # RuntimeAdapter validates Task/Attempt identity inside that transaction.
     def recheck():
         if selection:
+            if selection.harness == "claude":
+                _check_claude_cloud_environment()
             conn = store._connect()
             try:
                 _scheduler.validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease)

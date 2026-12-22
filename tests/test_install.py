@@ -94,14 +94,17 @@ class InstallScriptTests(unittest.TestCase):
             # match the .agents copy and the canonical package.
             claude_core = target / ".claude/skills/teamcraft/scripts/core/teamcraft"
             agents_core = target / ".agents/skills/teamcraft/scripts/core/teamcraft"
-            self.assertEqual(
-                (claude_core / "ceo_protocol.py").read_bytes(),
-                (REPOSITORY / "teamcraft/ceo_protocol.py").read_bytes(),
-            )
-            self.assertEqual(
-                (claude_core / "ceo_protocol.py").read_bytes(),
-                (agents_core / "ceo_protocol.py").read_bytes(),
-            )
+            for module_name in ("ceo_protocol.py", "providers.py", "harness_usage.py"):
+                self.assertEqual(
+                    (claude_core / module_name).read_bytes(),
+                    (REPOSITORY / "teamcraft" / module_name).read_bytes(),
+                    module_name,
+                )
+                self.assertEqual(
+                    (claude_core / module_name).read_bytes(),
+                    (agents_core / module_name).read_bytes(),
+                    module_name,
+                )
 
             # Protocol 1.1.0 / 256baa3f…6451 must travel byte-identically.
             protocol = (

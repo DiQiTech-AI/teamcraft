@@ -12,6 +12,7 @@ import ipaddress
 import json
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import urllib.error
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
 
-from . import events, storage
+from . import ceo_protocol, events, storage
 from .clock import Clock, SystemClock
 from .errors import ConflictError, NotFoundError, StorageError, ValidationError
 
@@ -238,15 +239,62 @@ def _default_process_runner(argv: Sequence[str], cwd: str, timeout: float) -> tu
             result = subprocess.run(
                 list(argv), cwd=cwd, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, timeout=timeout, check=False, env=env,
+                encoding="utf-8", errors="replace",
+                timeout=timeout, check=False, env=env,
             )
         except FileNotFoundError:
             return 127, ""
         except subprocess.TimeoutExpired:
             return 124, ""
-        except OSError:
+        except (OSError, UnicodeError):
             return 126, ""
-    return int(result.returncode), (result.stdout or "")[:MAX_HARNESS_VERSION_OUTPUT_BYTES]
+    output = result.stdout
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+    return int(result.returncode), (output or "")[:MAX_HARNESS_VERSION_OUTPUT_BYTES]
+
+
+def _is_regular_non_symlink(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode)
+
+
+def _claude_skill_valid(root: Path) -> bool:
+    """Verify the managed ``.claude/skills/teamcraft-ceo`` Skill and protocol.
+
+    Never falls back to ``.agents/``.  Every path component through
+    ``SKILL.md``, ``references/CEO_PROTOCOL.md``, and
+    ``references/protocol.manifest.json`` must be a real directory/regular
+    file (never a symlink) and pass :func:`ceo_protocol.discover_protocol`.
+    """
+    claude_dir = root / ".claude"
+    skills_dir = claude_dir / "skills"
+    skill_dir = skills_dir / "teamcraft-ceo"
+    skill_md = skill_dir / "SKILL.md"
+    refs_dir = skill_dir / "references"
+    protocol_md = refs_dir / "CEO_PROTOCOL.md"
+    manifest_json = refs_dir / "protocol.manifest.json"
+    if any(
+        path.is_symlink()
+        for path in (
+            claude_dir, skills_dir, skill_dir, skill_md,
+            refs_dir, protocol_md, manifest_json,
+        )
+    ):
+        return False
+    if not all(
+        _is_regular_non_symlink(path)
+        for path in (skill_md, protocol_md, manifest_json)
+    ):
+        return False
+    try:
+        ceo_protocol.discover_protocol(root, "claude")
+    except (ceo_protocol.ProtocolError, OSError):
+        return False
+    return True
 
 
 def _bounded_version(output: str) -> str | None:
@@ -264,14 +312,15 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
                   clock: Clock | None = None, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> CapabilitySnapshot:
     """Probe one local harness into a capability snapshot.
 
-    Claude policy (M6-06 P1, offline): without an explicitly injected runner
-    the historical static ``unsupported/adapter_pending`` snapshot is returned
-    unchanged — no process is spawned.  With an injected runner the probe
-    performs ONLY the bounded ``claude --version`` observation plus project
-    skill/rules file checks and records what it SEES; health stays
-    ``unsupported`` until :data:`CLAUDE_COMPATIBLE_VERSIONS` establishes an
-    explicit contract, and ``event_stream``/``prompt_ack`` stay ``unknown`` —
-    this path never claims live Claude support or ack capability.
+    Both ``claude`` and ``agy`` run only the bounded ``<executable> --version``
+    observation (via ``runner`` or :func:`_default_process_runner` with a 5 s
+    timeout, isolated temporary HOME/XDG, minimal environment, and bounded
+    output) plus project Skill/protocol checks.  Observing a version never
+    claims support on its own: health stays ``unsupported`` unless the exact
+    observed version is listed in the harness's compatible contract registry
+    (currently empty for Claude) and Skill/protocol validation passes.
+    Unmeasured ``event_stream`` and ``prompt_ack`` capabilities stay
+    ``unknown``.
     """
 
     name = str(_safe_name(name, "harness"))
@@ -279,13 +328,6 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
         raise ValidationError("ttl_seconds must be positive")
     observed = _now(clock)
     if name in {"claude", "agy"}:
-        if name == "claude" and runner is None:
-            # Historical static policy preserved exactly: no probe, no facts.
-            return CapabilitySnapshot("harness", name, None, None, (),
-                {"skill_rules": "unsupported", "project_rules": "unsupported"},
-                {"event_stream": "unknown", "prompt_ack": "unknown"},
-                "unsupported", "adapter_pending", "static_policy", _iso(observed),
-                _iso(observed + timedelta(seconds=ttl_seconds)))
         root = Path(project_root).resolve()
         run = runner or _default_process_runner
         # Default probes run with a minimal sanitized PATH.  Resolve the
@@ -296,8 +338,8 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
         code, output = run((executable, "--version"), str(root), 5.0)
         version = _bounded_version(output) if code == 0 else None
         if name == "claude":
-            skill = (root / ".claude/skills/teamcraft-ceo/SKILL.md").is_file()
-            rules = (root / "CLAUDE.md").is_file()
+            skill = _claude_skill_valid(root)
+            rules = _is_regular_non_symlink(root / "CLAUDE.md")
             compatible = CLAUDE_COMPATIBLE_VERSIONS
             requires_skill = CLAUDE_CONTRACT_REQUIRES_SKILL
         else:

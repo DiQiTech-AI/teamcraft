@@ -1342,19 +1342,23 @@ class CEOInitializationM208Tests(unittest.TestCase):
         self.assertIsNotNone(result.nonce_consumed_at)
 
     def test_claude_allowlist_admission_does_not_claim_live_capability(self):
-        # The static policy is unchanged: no runner is injected, so no process
-        # is spawned and Claude's capability/health stays pending.
-        snapshot = providers.probe_harness("claude", self.root, clock=self.clock)
+        # Controlled probe uses injected runner (never spawns real claude);
+        # while CLAUDE_COMPATIBLE_VERSIONS stays empty, Claude stays unsupported.
+        fake_runner = lambda argv, cwd, timeout: (0, "2.1.348 (Claude Code)\n")
+        snapshot = providers.probe_harness(
+            "claude", self.root, runner=fake_runner, clock=self.clock,
+        )
         self.assertEqual((snapshot.health, snapshot.reason_code),
-                         ("unsupported", "adapter_pending"))
-        self.assertIsNone(snapshot.version)
+                         ("unsupported", "adapter_pending_version_seen"))
+        self.assertEqual(snapshot.source, "local_process")
+        self.assertEqual(snapshot.version, "2.1.348 (Claude Code)")
 
         self.set_ceo_harness("claude")
         record, _ = self.issue()
         self.assertEqual(record.state, "discovered")
         self.assertEqual(record.receipt_source, "unverified")
         self.assertEqual(providers.probe_harness(
-            "claude", self.root, clock=self.clock,
+            "claude", self.root, runner=fake_runner, clock=self.clock,
         ).health, "unsupported")
 
     def test_claude_ceo_bootstrap_backfills_session_native_id_after_pane_created(

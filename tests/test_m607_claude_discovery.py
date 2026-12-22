@@ -16,6 +16,7 @@ import shutil
 import tempfile
 from pathlib import Path
 import unittest
+from unittest import mock
 
 from teamcraft import providers
 from teamcraft.ceo_protocol import ProtocolError, discover_protocol, verify_protocol
@@ -157,13 +158,24 @@ class ClaudeDiscoveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ProtocolError, "symbolic link"):
                     discover_protocol(root, "claude")
 
-    def test_claude_probe_keeps_pending_static_semantics(self):
+    def test_claude_probe_uses_controlled_runner_and_keeps_empty_gate(self):
         install_skill(self.root, ".claude")
-        snapshot = providers.probe_harness("claude", self.root)
+        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
+        with (
+            mock.patch.object(providers.shutil, "which", return_value="/mock/bin/claude"),
+            mock.patch.object(
+                providers, "_default_process_runner",
+                return_value=(0, "2.1.348 (Claude Code)\n"),
+            ) as default_runner,
+        ):
+            snapshot = providers.probe_harness("claude", self.root)
+        default_runner.assert_called_once()
         self.assertEqual(snapshot.name, "claude")
+        self.assertEqual(snapshot.version, "2.1.348 (Claude Code)")
         self.assertEqual(snapshot.health, "unsupported")
-        self.assertEqual(snapshot.reason_code, "adapter_pending")
-        self.assertEqual(snapshot.source, "static_policy")
+        self.assertEqual(snapshot.reason_code, "adapter_pending_version_seen")
+        self.assertEqual(snapshot.source, "local_process")
+        self.assertEqual(snapshot.discovery.get("skill_rules"), "supported")
         self.assertEqual(snapshot.capabilities.get("event_stream"), "unknown")
         self.assertEqual(snapshot.capabilities.get("prompt_ack"), "unknown")
 

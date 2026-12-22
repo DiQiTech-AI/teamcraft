@@ -1327,24 +1327,25 @@ class TeamctlRoutingM502Tests(unittest.TestCase):
             conn.close()
 
     def _snapshot(self, entity_type, name, *, models=(), health="healthy",
-                  reason="ok"):
+                  reason="ok", version="1.0", source="local_process"):
         now = datetime.now(timezone.utc)
         from teamcraft import providers
         return providers.CapabilitySnapshot(
-            entity_type, name, "1.0",
+            entity_type, name, version,
             "openai_compatible" if entity_type == "provider" else None,
             tuple(models), {"skill_rules": "supported"},
-            {"inference_request": "supported"}, health, reason, "test",
+            {"inference_request": "supported"}, health, reason, source,
             (now - timedelta(seconds=1)).isoformat(),
             (now + timedelta(seconds=300)).isoformat(),
         )
 
-    def test_providers_probe_records_all_and_marks_claude_unprobed(self) -> None:
+    def test_providers_probe_reports_claude_probed_status_from_snapshot_source(self) -> None:
         harness_snapshots = {
             "opencode": self._snapshot("harness", "opencode"),
             "claude": self._snapshot(
                 "harness", "claude", health="unsupported",
-                reason="adapter_pending",
+                reason="adapter_pending_version_seen",
+                version="2.1.348 (Claude Code)", source="local_process",
             ),
         }
         omlx = self._snapshot("provider", "omlx", models=("qwen3:8b",))
@@ -1367,16 +1368,42 @@ class TeamctlRoutingM502Tests(unittest.TestCase):
             ["opencode", "claude", "omlx"],
         )
         claude = result["snapshots"][1]
-        self.assertFalse(claude["probed"])
-        self.assertEqual(claude["reason"], "adapter_pending")
-        self.assertIn("not probed", claude["probe_note"])
-        self.assertIn("claude was not probed", result["notes"][0])
+        self.assertTrue(claude["probed"])
+        self.assertEqual(claude["reason"], "adapter_pending_version_seen")
+        self.assertEqual(claude["version"], "2.1.348 (Claude Code)")
+        self.assertNotIn("probe", claude)
+        self.assertNotIn("probe_note", claude)
+        self.assertNotIn("notes", result)
         for item in result["snapshots"]:
             for key in ("kind", "name", "health", "reason", "version",
-                        "models", "snapshot_digest"):
+                        "models", "snapshot_digest", "probed"):
                 self.assertIn(key, item)
         self.assertEqual(probe_harness.call_args_list[0].args[0], "opencode")
         self.assertEqual(probe_harness.call_args_list[1].args[0], "claude")
+
+        # When a snapshot genuinely reports source="static_policy", CLI
+        # faithfully reflects probed=False and attaches the static policy note.
+        static_claude = self._snapshot(
+            "harness", "claude", health="unsupported",
+            reason="adapter_pending", version=None, source="static_policy",
+        )
+        static_out = io.StringIO()
+        with mock.patch.object(
+            TEAMCTL._providers, "probe_harness", return_value=static_claude,
+        ), mock.patch.object(
+            TEAMCTL._providers, "probe_omlx", return_value=omlx,
+        ):
+            with contextlib.redirect_stdout(static_out):
+                code = TEAMCTL.main([
+                    "providers-probe", "--harness", "claude", "--cwd", self.root,
+                ])
+        self.assertEqual(code, 0)
+        static_result = json.loads(static_out.getvalue())
+        static_item = static_result["snapshots"][0]
+        self.assertFalse(static_item["probed"])
+        self.assertEqual(static_item["probe"], "static_policy")
+        self.assertIn("not probed", static_item["probe_note"])
+        self.assertIn("claude was not probed", static_result["notes"][0])
 
     def _member(self):
         return {
@@ -2023,6 +2050,59 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
                 self.assertIn("--agent-arg", message)
                 self.assertNotIn(secret, message)
                 self.assertNotIn("--api-key", message)
+
+    def test_h1_claude_cloud_builder_enforces_anthropic_model_permissions_and_clean_env(self) -> None:
+        clean_env = {k: "" for k in TEAMCTL._CLAUDE_CLOUD_FORBIDDEN_ENV_VARS}
+        with mock.patch.dict(os.environ, clean_env, clear=False):
+            launch = TEAMCTL.build_routed_launch_args(
+                self.root,
+                role="developer",
+                kind="claude",
+                user_args=(),
+                selection=self._selection("claude", "anthropic", "claude-opus-5-5"),
+                cloud=True,
+            )
+        self.assertEqual(launch.kind, "claude")
+        self.assertEqual(launch.agent_args, ("--model", "claude-opus-5-5"))
+        self.assertNotIn("--auto", launch.agent_args)
+        self.assertNotIn("--dangerously-skip-permissions", launch.agent_args)
+        self.assertIsNone(launch.opencode_config_content)
+
+        # Non-anthropic provider and non-claude-* / synthetic models are refused.
+        with mock.patch.dict(os.environ, clean_env, clear=False):
+            with self.assertRaisesRegex(TEAMCTL.TeamctlError, "anthropic"):
+                TEAMCTL.build_routed_launch_args(
+                    self.root, role="developer", kind="claude", user_args=(),
+                    selection=self._selection("claude", "bedrock", "claude-opus-5-5"),
+                    cloud=True,
+                )
+            for bad_model in ("<synthetic>", "gpt-5", "anthropic/claude-opus-5-5"):
+                with self.subTest(bad_model=bad_model):
+                    with self.assertRaises(TEAMCTL.TeamctlError):
+                        TEAMCTL.build_routed_launch_args(
+                            self.root, role="developer", kind="claude", user_args=(),
+                            selection=self._unvalidated_selection("claude", "anthropic", bad_model),
+                            cloud=True,
+                        )
+
+        # Every forbidden endpoint/provider/proxy/credential env var fails closed
+        # and NEVER echoes the secret value.
+        secret_value = "SECRET-TOKEN-VALUE-DO-NOT-LEAK-777"
+        for var_name in TEAMCTL._CLAUDE_CLOUD_FORBIDDEN_ENV_VARS:
+            with self.subTest(env_var=var_name):
+                polluted = dict(clean_env)
+                polluted[var_name] = secret_value
+                with mock.patch.dict(os.environ, polluted, clear=False):
+                    with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                        TEAMCTL.build_routed_launch_args(
+                            self.root, role="developer", kind="claude", user_args=(),
+                            selection=self._selection("claude", "anthropic", "claude-opus-5-5"),
+                            cloud=True,
+                        )
+                message = str(ctx.exception)
+                self.assertIn("claude_cloud_env_forbidden", message)
+                self.assertIn(var_name, message)
+                self.assertNotIn(secret_value, message)
 
     def test_invalid_model_identifier_is_refused_with_zero_effects(self) -> None:
         for model in [

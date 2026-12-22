@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -15,6 +16,11 @@ from unittest import mock
 
 from teamcraft import dispatch_routing as routing, domain, experiment, harness_usage, providers, storage
 from teamcraft.errors import ConflictError, ValidationError
+
+
+CANONICAL_CLAUDE_SKILL = (
+    Path(__file__).resolve().parents[1] / ".agents/skills/teamcraft-ceo"
+)
 
 
 SESSION = "11111111-2222-3333-4444-555555555555"
@@ -259,13 +265,17 @@ class AttestedProviderTests(unittest.TestCase):
         self.assertEqual((future.health, future.reason_code), ("unknown", "ledger_future"))
         self.write_claude()
         provider = self.register(self.probe_claude())
-        skill = self.root / ".claude/skills/teamcraft-ceo/SKILL.md"
-        skill.parent.mkdir(parents=True)
-        skill.write_text("fixture", encoding="utf-8")
-        with mock.patch.object(providers, "CLAUDE_COMPATIBLE_VERSIONS", frozenset({"claude 9.9"})):
+        shutil.copytree(
+            CANONICAL_CLAUDE_SKILL,
+            self.root / ".claude/skills/teamcraft-ceo",
+        )
+        with mock.patch.object(
+            providers, "CLAUDE_COMPATIBLE_VERSIONS",
+            frozenset({"2.1.348 (Claude Code)"}),
+        ):
             harness = self.register(providers.probe_harness(
                 "claude", self.root, clock=self.clock, ttl_seconds=600,
-                runner=lambda *args: (0, "claude 9.9")))
+                runner=lambda *args: (0, "2.1.348 (Claude Code)")))
         attempt = self.attempt()
         self.clock.value += timedelta(seconds=300)
         outcome = routing.decide(
@@ -340,18 +350,33 @@ class AttestedProviderTests(unittest.TestCase):
 
     def test_claude_harness_keeps_empty_production_gate_and_allows_test_injection(self):
         root = self.root / "claude-project"
-        skill = root / ".claude/skills/teamcraft-ceo/SKILL.md"
-        skill.parent.mkdir(parents=True)
-        skill.write_text("fixture", encoding="utf-8")
-        self.assertFalse(providers.CLAUDE_COMPATIBLE_VERSIONS)
+        shutil.copytree(
+            CANONICAL_CLAUDE_SKILL,
+            root / ".claude/skills/teamcraft-ceo",
+        )
+        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
         no_contract = providers.probe_harness(
-            "claude", root, clock=self.clock, runner=lambda *args: (0, "claude 9.9"))
+            "claude", root, clock=self.clock,
+            runner=lambda *args: (0, "2.1.348 (Claude Code)"),
+        )
         self.assertEqual((no_contract.health, no_contract.reason_code),
                          ("unsupported", "adapter_pending_version_seen"))
-        with mock.patch.object(providers, "CLAUDE_COMPATIBLE_VERSIONS", frozenset({"claude 9.9"})):
+        self.assertEqual(no_contract.source, "local_process")
+        with mock.patch.object(
+            providers, "CLAUDE_COMPATIBLE_VERSIONS",
+            frozenset({"2.1.348 (Claude Code)"}),
+        ):
             compatible = providers.probe_harness(
-                "claude", root, clock=self.clock, runner=lambda *args: (0, "claude 9.9"))
+                "claude", root, clock=self.clock,
+                runner=lambda *args: (0, "2.1.348 (Claude Code)"),
+            )
+            unlisted = providers.probe_harness(
+                "claude", root, clock=self.clock,
+                runner=lambda *args: (0, "2.1.353 (Claude Code)"),
+            )
         self.assertEqual((compatible.health, compatible.reason_code), ("healthy", "ok"))
+        self.assertEqual((unlisted.health, unlisted.reason_code),
+                         ("unsupported", "adapter_pending_version_seen"))
 
     @mock.patch("os.fdopen", side_effect=AssertionError)
     def test_credential_and_symlink_paths_are_refused(self, opened):

@@ -9,6 +9,8 @@ from threading import Barrier
 import json
 import contextlib
 import io
+import os
+import shutil
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -21,6 +23,11 @@ from teamcraft import (dispatch_routing, domain, escalation, events, leader, pro
                        router, scheduler, storage, usage, fresh_start, runtime_adapter)
 from tests.test_teamctl import TEAMCTL
 from teamcraft.errors import ConflictError, ValidationError
+
+
+CANONICAL_CLAUDE_SKILL = (
+    Path(__file__).resolve().parents[1] / ".agents/skills/teamcraft-ceo"
+)
 
 
 class Clock:
@@ -528,13 +535,14 @@ class PollClock:
 
 
 class FakeHerdr:
-    def __init__(self):
+    def __init__(self, *, native_session_id: str = "n1"):
         self.effects = []
         self.agents = {}
         self.after = {}
         self.requests = []
         self.agent_responses = {}
         self.pane_responses = {}
+        self.native_session_id = native_session_id
 
     def list_agents(self):
         return list(self.agents.values())
@@ -563,9 +571,19 @@ class FakeHerdr:
 
     def start_agent(self, name, kind, pane, timeout, argv):
         self.argv = list(argv)
+        if kind == "claude":
+            agent_session = {
+                "agent": "claude",
+                "kind": "id",
+                "source": "herdr:claude",
+                "value": self.native_session_id,
+            }
+        else:
+            agent_session = {"kind": "native", "value": self.native_session_id}
         self.agents[name] = {
             "name": name, "agent": kind, "pane_id": pane, "terminal_id": "t1",
-            "agent_status": "idle", "agent_session": {"kind": "native", "value": "n1"}}
+            "agent_status": "idle", "agent_session": agent_session,
+        }
         self.record("start")
 
     def get_agent(self, name):
@@ -738,3 +756,310 @@ class ScheduledCloudLaunchTests(unittest.TestCase):
         self.assertIn(attempt.id, error)
         self.assertEqual(domain.get_attempt(self.conn, attempt.id).status, "created")
         self.assertFalse(self.herdr.effects)
+
+
+class ClaudeScheduledCloudLaunchTests(unittest.TestCase):
+    """M3: Dedicated offline integration tests for Claude scheduled cloud transport.
+
+    Uses FakeHerdr + injected clock + locally patched CLAUDE_COMPATIBLE_VERSIONS
+    (while verifying the real production constant stays empty).  Never invokes a
+    real ``claude`` CLI or external network.
+    """
+
+    PINNED_VERSION = "2.1.348 (Claude Code)"
+    UNAPPROVED_VERSION = "2.1.353 (Claude Code)"
+    MODEL = "claude-opus-5-5"
+    NATIVE_UUID = "11111111-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        # Verify production gate remains closed before any test-local patch.
+        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
+        clean_env = {k: "" for k in TEAMCTL._CLAUDE_CLOUD_FORBIDDEN_ENV_VARS}
+        env_patch = mock.patch.dict(os.environ, clean_env, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
+        temp = tempfile.TemporaryDirectory(prefix="tc-b3-claude-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        fresh_start.initialize_project_root(str(self.root))
+        shutil.copytree(
+            CANONICAL_CLAUDE_SKILL,
+            self.root / ".claude/skills/teamcraft-ceo",
+        )
+        folder = self.root / ".teamcraft"
+        self.catalog = (
+            dispatch_routing.CatalogEntry(
+                "claude", "anthropic", self.MODEL, "cloud", 3, 0
+            ),
+        )
+        (folder / "routes.json").write_text(
+            json.dumps([self.catalog[0].payload()]), encoding="utf-8"
+        )
+        self.conn = storage.connect(folder / "teamcraft.db")
+        self.addCleanup(self.conn.close)
+        self.pid = runtime_adapter.ensure_project(self.conn, str(self.root))
+        task = domain.create_task(
+            self.conn, self.pid, "claude cloud scout", ownership_json="[]"
+        )
+        domain.recompute_ready(self.conn, self.pid)
+        self.task = domain.get_task(self.conn, task.id)
+        self.lease = scheduler.acquire_or_renew(
+            self.conn, self.pid, "fixture", ttl_seconds=600
+        )
+        self.selection = router.RouteSelection("claude", "anthropic", self.MODEL)
+        self.limits = escalation.BudgetLimits(max_input_tokens=150)
+        scheduler.configure_cloud_budget(
+            self.conn, self.pid, self.lease, limits=self.limits,
+            actor="owner", reason="Claude scout cap",
+        )
+        self.now = datetime.now(timezone.utc)
+        self.clock = SimpleNamespace(now=lambda: self.now)
+        self._record_claude_harness(self.PINNED_VERSION, allow=frozenset({self.PINNED_VERSION}))
+        self._record_claude_provider(self.MODEL)
+
+        self.herdr = FakeHerdr(native_session_id=self.NATIVE_UUID)
+        timer = mock.patch.object(TEAMCTL, "time", PollClock())
+        timer.start()
+        self.addCleanup(timer.stop)
+        ceo = SimpleNamespace(state="initialized", teamcraft_session_id="ceo-claude-cloud")
+        for obj, method, value in (
+                (scheduler.ceo_initialization, "require_initialized", ceo),
+                (TEAMCTL.StateStore, "require_ceo_initialized", ceo),
+                (TEAMCTL, "current_session_identity", {"socket_path": "/fake/herdr"}),
+                (TEAMCTL, "_herdr_adapter", self.herdr),
+                (TEAMCTL, "require_herdr", None),
+                (TEAMCTL, "preflight_kind", None)):
+            patch = mock.patch.object(obj, method, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+        scheduler.approve_cloud_escalation(
+            self.conn, self.pid, task.id, selection=self.selection,
+            limits=self.limits, actor="ceo:ceo-claude-cloud",
+            reason="Claude scheduled grant", idempotency_key="claude-scheduled-grant",
+            lease=self.lease, ceo_session_id="ceo-claude-cloud",
+            expected_version=self.task.version,
+            projected=escalation.TokenUsage(input_tokens=50),
+            catalog=self.catalog,
+        )
+        usage.record_usage(
+            self.conn, self.pid,
+            usage.UsageRecord(
+                role="worker", source="billing", precision="exact",
+                task_id=task.id, input_tokens=100,
+                recorded_at=self.now.isoformat(),
+            ),
+        )
+
+    def _record_claude_harness(self, version_text: str, *, allow: frozenset[str] | None = None):
+        runner = lambda argv, cwd, timeout: (0, f"{version_text}\n")
+        if allow is None:
+            snap = providers.probe_harness("claude", self.root, runner=runner, clock=self.clock)
+        else:
+            with mock.patch.object(providers, "CLAUDE_COMPATIBLE_VERSIONS", allow):
+                snap = providers.probe_harness("claude", self.root, runner=runner, clock=self.clock)
+        providers.record_capability_probe(self.conn, self.pid, snap)
+        self.harness = snap
+        return snap
+
+    def _record_claude_provider(self, model: str, *, observed_at: datetime | None = None):
+        obs = observed_at or self.now
+        snap = providers.CapabilitySnapshot(
+            "provider", "anthropic", None, "anthropic", (model,),
+            {"model_catalog": "unknown", "session_ledger": "supported"},
+            {"inference_request": "supported", "event_stream": "unknown", "prompt_ack": "unknown"},
+            "healthy", "ledger_attested",
+            "harness_ledger/claude/" + "b" * 64,
+            obs.isoformat(), (obs + timedelta(minutes=5)).isoformat(),
+        )
+        providers.record_capability_probe(self.conn, self.pid, snap)
+        self.provider = snap
+        return snap
+
+    def invoke(self, *extra, expected=0):
+        args = [
+            "launch", "--role", "developer", "--name", "clouddev", "--route",
+            "--scheduled-task-id", self.task.id, "--cwd", str(self.root), *extra,
+        ]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(TEAMCTL.main(args), expected, err.getvalue())
+        return err.getvalue()
+
+    def test_happy_path_exact_argv_native_lineage_and_idempotent_replay(self):
+        attempt, = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=1,
+            catalog=self.catalog,
+            transports=(scheduler.CloudTransport("claude"),),
+        ).attempts
+        scheduler.release(self.conn, self.lease)
+
+        with mock.patch.object(dispatch_routing, "decide", side_effect=AssertionError):
+            self.invoke("--kind", "claude")
+            self.invoke("--kind", "claude")
+
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.herdr.agents["clouddev"]["agent"], "claude")
+        self.assertEqual(self.herdr.argv, ["--model", self.MODEL])
+        self.assertNotIn("--auto", self.herdr.argv)
+        self.assertNotIn("--dangerously-skip-permissions", self.herdr.argv)
+        self.assertIn(attempt.id, self.herdr.prompt)
+        # Native UUID lineage is bound in sessions table.
+        native_rows = self.conn.execute(
+            "SELECT native_session_id, backend FROM sessions WHERE attempt_id=?",
+            (attempt.id,),
+        ).fetchall()
+        self.assertEqual(len(native_rows), 1)
+        self.assertEqual(native_rows[0][0], self.NATIVE_UUID)
+        self.assertEqual(native_rows[0][1], "claude")
+        # Replay is idempotent: 1 Attempt, no duplicate usage/budget records.
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM events WHERE kind='usage.recorded'").fetchone()[0],
+            1,
+        )
+
+    def test_environment_contamination_fails_closed_before_herdr_without_leaking_secrets(self):
+        scheduler.release(self.conn, self.lease)
+        cases = (
+            ("ANTHROPIC_BASE_URL", "https://evil.example/SECRET_ENDPOINT_MARKER_1"),
+            ("ANTHROPIC_AUTH_TOKEN", "tok-SECRET_AUTH_MARKER_2"),
+            ("CLAUDE_CODE_USE_BEDROCK", "1-SECRET_BEDROCK_MARKER_3"),
+            ("HTTPS_PROXY", "http://user:SECRET_PROXY_MARKER_4@127.0.0.1:9999"),
+            ("ANTHROPIC_API_KEY", "sk-ant-SECRET_API_KEY_MARKER_5"),
+            ("CLAUDE_CODE_USE_VERTEX", "SECRET_VERTEX_MARKER_6"),
+        )
+        for env_name, secret_val in cases:
+            with self.subTest(env_name=env_name):
+                with mock.patch.dict(os.environ, {env_name: secret_val}, clear=False):
+                    err = self.invoke("--kind", "claude", expected=1)
+                self.assertIn("claude_cloud_env_forbidden", err)
+                self.assertIn(env_name, err)
+                self.assertNotIn(secret_val, err)
+                self.assertEqual(self.herdr.effects, [])
+                self.assertEqual(
+                    self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0
+                )
+                all_events = "\n".join(
+                    str(row[0]) for row in self.conn.execute("SELECT payload_json FROM events").fetchall()
+                )
+                self.assertNotIn(secret_val, all_events)
+
+    def test_unapproved_version_and_empty_production_gate_are_refused(self):
+        # 1. Unapproved 2.1.353 under local 2.1.348 allowlist is refused.
+        snap_353 = self._record_claude_harness(
+            self.UNAPPROVED_VERSION, allow=frozenset({self.PINNED_VERSION})
+        )
+        self.assertEqual(snap_353.health, "unsupported")
+        scheduler.release(self.conn, self.lease)
+        err = self.invoke("--kind", "claude", expected=1)
+        self.assertIn("cloud_route_unavailable", err)
+        self.assertEqual(self.herdr.effects, [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+
+        # 2. Real empty CLAUDE_COMPATIBLE_VERSIONS always refuses even 2.1.348.
+        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
+        snap_empty = self._record_claude_harness(self.PINNED_VERSION, allow=None)
+        self.assertEqual(snap_empty.health, "unsupported")
+        self.assertEqual(snap_empty.reason_code, "adapter_pending_version_seen")
+        err2 = self.invoke("--kind", "claude", expected=1)
+        self.assertIn("cloud_route_unavailable", err2)
+        self.assertEqual(self.herdr.effects, [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+
+    def test_missing_and_symlinked_claude_skill_refused(self):
+        scheduler.release(self.conn, self.lease)
+        skill_md = self.root / ".claude/skills/teamcraft-ceo/SKILL.md"
+        original_bytes = skill_md.read_bytes()
+
+        # Missing SKILL.md -> probe stays unsupported -> launch fails closed.
+        skill_md.unlink()
+        snap_missing = self._record_claude_harness(
+            self.PINNED_VERSION, allow=frozenset({self.PINNED_VERSION})
+        )
+        self.assertEqual(snap_missing.health, "unsupported")
+        self.assertEqual(snap_missing.discovery["skill_rules"], "unsupported")
+        self.assertIn("cloud_route_unavailable", self.invoke("--kind", "claude", expected=1))
+        self.assertEqual(self.herdr.effects, [])
+
+        # Symlinked SKILL.md -> probe stays unsupported -> launch fails closed.
+        outside = self.root / "outside-skill.md"
+        outside.write_bytes(original_bytes)
+        skill_md.symlink_to(outside)
+        snap_sym = self._record_claude_harness(
+            self.PINNED_VERSION, allow=frozenset({self.PINNED_VERSION})
+        )
+        self.assertEqual(snap_sym.health, "unsupported")
+        self.assertEqual(snap_sym.discovery["skill_rules"], "unsupported")
+        self.assertIn("cloud_route_unavailable", self.invoke("--kind", "claude", expected=1))
+        self.assertEqual(self.herdr.effects, [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+
+    def test_stale_probe_budget_provider_user_args_and_lost_lease_fail_closed(self):
+        # 1. User --agent-arg refused without echoing secret marker.
+        secret_arg = "sk-ant-USER-ARG-SECRET-MARKER"
+        err = self.invoke("--kind", "claude", "--agent-arg", secret_arg, expected=1)
+        self.assertIn("--agent-arg", err)
+        self.assertNotIn(secret_arg, err)
+        self.assertEqual(self.herdr.effects, [])
+
+        # 2. Non-anthropic provider refused at build_routed_launch_args.
+        with self.assertRaisesRegex(TEAMCTL.TeamctlError, "anthropic"):
+            TEAMCTL.build_routed_launch_args(
+                self.root, role="developer", kind="claude", user_args=(),
+                selection=router.RouteSelection("claude", "openai", self.MODEL),
+                cloud=True,
+            )
+
+        # 3. Stale probe refused before any Herdr effect.
+        scheduler.release(self.conn, self.lease)
+        later = self.now + timedelta(minutes=6)
+        with mock.patch.object(scheduler.SystemClock, "now", return_value=later):
+            stale_err = self.invoke("--kind", "claude", expected=1)
+        self.assertIn("cloud_route_unavailable", stale_err)
+        self.assertEqual(self.herdr.effects, [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+
+        # 4. Budget exceeded (100 + 20 + projected 50 = 170 > 150) -> refused.
+        usage.record_usage(
+            self.conn, self.pid,
+            usage.UsageRecord(
+                role="worker", source="billing", precision="exact",
+                task_id=self.task.id, input_tokens=20,
+                recorded_at=self.now.isoformat(),
+            ),
+        )
+        self.assertIn("budget", self.invoke("--kind", "claude", expected=1))
+        self.assertEqual(self.herdr.effects, [])
+
+        # 5. Unknown budget (usage with NULL tokens) -> refused before any Herdr effect.
+        usage.record_usage(
+            self.conn, self.pid,
+            usage.UsageRecord(
+                role="worker", source="billing", precision="unavailable",
+                task_id=self.task.id, input_tokens=None,
+                recorded_at=self.now.isoformat(),
+            ),
+        )
+        self.assertIn("budget", self.invoke("--kind", "claude", expected=1))
+        self.assertEqual(self.herdr.effects, [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+
+    def test_lost_lease_during_prompt_never_resends(self):
+        scheduler.release(self.conn, self.lease)
+
+        def lose_lease():
+            active = leader.current_lease(self.conn, leader.project_scope(self.pid))
+            scheduler.release(self.conn, active)
+
+        self.herdr.after["prompt"] = lose_lease
+        self.invoke("--kind", "claude", expected=1)
+        self.invoke("--kind", "claude")
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT state FROM commands WHERE kind=?",
+                (runtime_adapter.STAGE_PROMPT,),
+            ).fetchone()[0],
+            "unknown",
+        )

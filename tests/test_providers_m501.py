@@ -1,17 +1,17 @@
 """M5-01 capability registry, health, and Attempt snapshot acceptance.
 
-M6-06 P1 additions (Claude offline discovery probe, tests at the bottom): the
-no-runner Claude path must remain the historical static
-``unsupported/adapter_pending`` snapshot; an injected runner yields ONLY bounded
-version + project skill/rules observations, health stays ``unsupported`` until
-:data:`providers.CLAUDE_COMPATIBLE_VERSIONS` establishes an explicit contract,
-and ``event_stream``/``prompt_ack`` remain ``unknown`` — nothing here proves or
-claims live Claude support.
+Claude offline discovery probe tests (at the bottom): ``probe_harness("claude")``
+uses the same controlled bounded ``--version`` runner as ``agy`` (no test runs a
+real ``claude`` binary: every test injects a runner or mocks the default
+runner), validates the managed ``.claude/skills/teamcraft-ceo`` Skill and
+protocol tree, keeps ``CLAUDE_COMPATIBLE_VERSIONS`` empty so health stays
+``unsupported``, and leaves ``event_stream``/``prompt_ack`` as ``unknown``.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -21,6 +21,10 @@ from unittest import mock
 from teamcraft import domain, providers, storage
 from teamcraft.errors import ConflictError, ValidationError
 from teamcraft.query import QueryService
+
+CANONICAL_CLAUDE_SKILL = (
+    Path(__file__).resolve().parents[1] / ".agents/skills/teamcraft-ceo"
+)
 
 
 class FixedClock:
@@ -70,9 +74,14 @@ class ProviderCapabilitiesM501Tests(unittest.TestCase):
         self.assertEqual(snapshot.discovery["skill_rules"], "supported")
         self.assertEqual(snapshot.capabilities["prompt_ack"], "unknown")
 
-        claude = providers.probe_harness("claude", repo, clock=self.clock)
+        claude = providers.probe_harness(
+            "claude", repo,
+            runner=lambda argv, cwd, timeout: (0, "2.1.348 (Claude Code)\n"),
+            clock=self.clock,
+        )
         self.assertEqual(claude.health, "unsupported")
-        self.assertEqual(claude.reason_code, "adapter_pending")
+        self.assertEqual(claude.reason_code, "adapter_pending_version_seen")
+        self.assertEqual(claude.source, "local_process")
 
     def test_default_harness_runner_uses_isolated_minimal_environment(self) -> None:
         observed: dict[str, object] = {}
@@ -112,6 +121,7 @@ class ProviderCapabilitiesM501Tests(unittest.TestCase):
             (FileNotFoundError(), 127),
             (providers.subprocess.TimeoutExpired(["codex", "--version"], 5), 124),
             (PermissionError("denied"), 126),
+            (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"), 126),
         )
         for error, expected in cases:
             with self.subTest(expected=expected), mock.patch.object(
@@ -238,7 +248,11 @@ class ProviderCapabilitiesM501Tests(unittest.TestCase):
                 self.conn, self.attempt.id, harness=harness,
                 provider=unhealthy, model="model-a", clock=self.clock,
             )
-        unsupported = providers.probe_harness("claude", self.root, clock=self.clock)
+        unsupported = providers.probe_harness(
+            "claude", self.root,
+            runner=lambda argv, cwd, timeout: (0, "2.1.348 (Claude Code)\n"),
+            clock=self.clock,
+        )
         providers.record_capability_probe(self.conn, self.project.id, unsupported)
         with self.assertRaisesRegex(ValidationError, "not currently healthy"):
             providers.bind_attempt_capabilities(
@@ -497,14 +511,15 @@ class ProviderCapabilitiesM501Tests(unittest.TestCase):
 
 
 class ClaudeProbeM606P1Tests(unittest.TestCase):
-    """Offline bounded Claude version/discovery reporting (M6-06 P1).
+    """Offline bounded Claude version/discovery reporting (H2/D5-B).
 
     No test in this class runs a real ``claude`` binary: every probe uses an
-    injected runner.  Health and ack outcomes are asserted to stay conservative
-    regardless of probe output.
+    injected runner or mocks ``_default_process_runner``.  Health and ack
+    outcomes are asserted to stay conservative while
+    :data:`providers.CLAUDE_COMPATIBLE_VERSIONS` remains empty.
     """
 
-    PINNED = "Claude Code 2.1.284"
+    PINNED = "2.1.348 (Claude Code)"
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="teamcraft-m606p1-")
@@ -514,10 +529,10 @@ class ClaudeProbeM606P1Tests(unittest.TestCase):
         self.repo.mkdir()
         self.clock = FixedClock(datetime(2026, 11, 22, 9, 0, tzinfo=timezone.utc))
 
-    def _with_skill(self) -> None:
-        (self.repo / ".claude/skills/teamcraft-ceo").mkdir(parents=True)
-        (self.repo / ".claude/skills/teamcraft-ceo/SKILL.md").write_text(
-            "skill", encoding="utf-8")
+    def _with_skill(self) -> Path:
+        target = self.repo / ".claude/skills/teamcraft-ceo"
+        shutil.copytree(CANONICAL_CLAUDE_SKILL, target)
+        return target
 
     def _recording_runner(self, code: int, output: str):
         calls: list[tuple[tuple[str, ...], str, float]] = []
@@ -528,26 +543,42 @@ class ClaudeProbeM606P1Tests(unittest.TestCase):
 
         return run, calls
 
-    # -- static policy preservation -----------------------------------------
+    # -- default runner observation (mocked, never spawns real claude) ------
 
-    def test_static_path_without_runner_is_unchanged(self) -> None:
+    def test_default_runner_path_observes_version_and_stays_unsupported(self) -> None:
         self._with_skill()
-        snapshot = providers.probe_harness("claude", self.repo, clock=self.clock)
+        calls: list[tuple[tuple[str, ...], str, float]] = []
+
+        def fake_default(argv, cwd, timeout):
+            calls.append((tuple(argv), cwd, timeout))
+            return 0, f"{self.PINNED}\n"
+
+        with (
+            mock.patch.object(providers.shutil, "which", return_value="/mock/bin/claude"),
+            mock.patch.object(providers, "_default_process_runner", side_effect=fake_default),
+        ):
+            snapshot = providers.probe_harness("claude", self.repo, clock=self.clock)
+        self.assertEqual(
+            calls, [(("/mock/bin/claude", "--version"), str(self.repo.resolve()), 5.0)]
+        )
         self.assertEqual(snapshot.health, "unsupported")
-        self.assertEqual(snapshot.reason_code, "adapter_pending")
-        self.assertEqual(snapshot.source, "static_policy")
-        self.assertIsNone(snapshot.version)
-        self.assertEqual(snapshot.discovery,
-                         {"skill_rules": "unsupported",
-                          "project_rules": "unsupported"})
-        self.assertEqual(snapshot.capabilities,
-                         {"event_stream": "unknown", "prompt_ack": "unknown"})
+        self.assertEqual(snapshot.reason_code, "adapter_pending_version_seen")
+        self.assertEqual(snapshot.source, "local_process")
+        self.assertEqual(snapshot.version, self.PINNED)
+        self.assertEqual(
+            snapshot.discovery,
+            {"skill_rules": "supported", "project_rules": "unsupported"},
+        )
+        self.assertEqual(
+            snapshot.capabilities,
+            {"event_stream": "unknown", "prompt_ack": "unknown"},
+        )
         self.assertFalse(
-            snapshot.effective_health(now=self.clock.now())["healthy"])
+            snapshot.effective_health(now=self.clock.now())["healthy"]
+        )
 
     def test_contract_registry_is_empty_guard(self) -> None:
-        # Pins the CURRENT reality: no explicit compatible installed contract
-        # has been established, so nothing can report a healthy Claude.
+        # D5-B keeps the production gate closed: no version is whitelisted.
         self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
         self.assertTrue(providers.CLAUDE_CONTRACT_REQUIRES_SKILL)
 
@@ -577,19 +608,28 @@ class ClaudeProbeM606P1Tests(unittest.TestCase):
         self.assertEqual(snapshot.observed_at, self.clock.now().isoformat())
         self.assertGreater(snapshot.valid_until, snapshot.observed_at)
 
-    def test_skill_absent_is_reported_as_observed(self) -> None:
+    def test_skill_absent_and_agents_only_never_fall_back(self) -> None:
+        shutil.copytree(
+            CANONICAL_CLAUDE_SKILL,
+            self.repo / ".agents/skills/teamcraft-ceo",
+        )
         run, _ = self._recording_runner(0, f"{self.PINNED}\n")
-        snapshot = providers.probe_harness("claude", self.repo, runner=run,
-                                          clock=self.clock)
+        with mock.patch.object(
+            providers, "CLAUDE_COMPATIBLE_VERSIONS", frozenset({self.PINNED})
+        ):
+            snapshot = providers.probe_harness("claude", self.repo, runner=run,
+                                              clock=self.clock)
         self.assertEqual(snapshot.version, self.PINNED)
         self.assertEqual(snapshot.discovery,
                          {"skill_rules": "unsupported",
                           "project_rules": "unsupported"})
         self.assertEqual(snapshot.health, "unsupported")
+        self.assertEqual(snapshot.reason_code, "adapter_pending_version_seen")
 
     def test_failure_shapes_classified_and_stay_unsupported(self) -> None:
         cases = (
             (127, "", "executable_missing", None),
+            (124, "", "version_probe_failed", None),
             (1, "boom\n", "version_probe_failed", None),
             (0, "no digits in this output\n", "version_unparsable", None),
         )
@@ -601,6 +641,7 @@ class ClaudeProbeM606P1Tests(unittest.TestCase):
                 self.assertEqual(snapshot.health, "unsupported")
                 self.assertEqual(snapshot.reason_code, reason)
                 self.assertEqual(snapshot.version, version)
+                self.assertEqual(snapshot.source, "local_process")
                 self.assertEqual(snapshot.capabilities,
                                  {"event_stream": "unknown",
                                   "prompt_ack": "unknown"})
@@ -615,7 +656,7 @@ class ClaudeProbeM606P1Tests(unittest.TestCase):
 
     # -- future contract path (registry deliberately empty today) ----------
 
-    def test_contract_path_flags_health_but_never_ack(self) -> None:
+    def test_contract_path_flags_health_only_for_exact_version_and_valid_skill(self) -> None:
         self._with_skill()
         run, _ = self._recording_runner(0, f"{self.PINNED}\n")
         with mock.patch.object(
@@ -623,22 +664,90 @@ class ClaudeProbeM606P1Tests(unittest.TestCase):
                 frozenset({self.PINNED})):
             snapshot = providers.probe_harness("claude", self.repo, runner=run,
                                               clock=self.clock)
+            unlisted_run, _ = self._recording_runner(0, "2.1.353 (Claude Code)\n")
+            unlisted = providers.probe_harness("claude", self.repo, runner=unlisted_run,
+                                              clock=self.clock)
         self.assertEqual(snapshot.health, "healthy")
         self.assertEqual(snapshot.reason_code, "ok")
-        # Even contract-conformant observations leave ack/stream unmeasured;
-        # P4 must close PG-3 with real evidence, never this constant.
+        self.assertEqual(snapshot.source, "local_process")
+        # Even contract-conformant observations leave ack/stream unmeasured.
         self.assertEqual(snapshot.capabilities,
                          {"event_stream": "unknown", "prompt_ack": "unknown"})
+        self.assertEqual(unlisted.health, "unsupported")
+        self.assertEqual(unlisted.reason_code, "adapter_pending_version_seen")
 
-    def test_contract_version_without_skill_discovery_stays_unsupported(self) -> None:
+    def test_contract_version_without_skill_or_with_drifted_or_symlinked_skill_stays_unsupported(self) -> None:
         run, _ = self._recording_runner(0, f"{self.PINNED}\n")
+        # 1. Missing skill
         with mock.patch.object(
-                providers, "CLAUDE_COMPATIBLE_VERSIONS",
-                frozenset({self.PINNED})):
-            snapshot = providers.probe_harness("claude", self.repo, runner=run,
-                                              clock=self.clock)
-        self.assertEqual(snapshot.health, "unsupported")
-        self.assertEqual(snapshot.reason_code, "adapter_pending_version_seen")
+            providers, "CLAUDE_COMPATIBLE_VERSIONS", frozenset({self.PINNED})
+        ):
+            missing = providers.probe_harness("claude", self.repo, runner=run,
+                                             clock=self.clock)
+        self.assertEqual(missing.health, "unsupported")
+        self.assertEqual(missing.discovery["skill_rules"], "unsupported")
+
+        # 2. Bare SKILL.md without protocol references/manifest
+        bare_root = self.root / "bare"
+        (bare_root / ".claude/skills/teamcraft-ceo").mkdir(parents=True)
+        (bare_root / ".claude/skills/teamcraft-ceo/SKILL.md").write_text(
+            "---\nname: teamcraft-ceo\n---\n", encoding="utf-8"
+        )
+        with mock.patch.object(
+            providers, "CLAUDE_COMPATIBLE_VERSIONS", frozenset({self.PINNED})
+        ):
+            bare = providers.probe_harness("claude", bare_root, runner=run,
+                                          clock=self.clock)
+        self.assertEqual(bare.health, "unsupported")
+        self.assertEqual(bare.discovery["skill_rules"], "unsupported")
+
+        # 3. Drifted CEO_PROTOCOL.md hash
+        drifted_root = self.root / "drifted"
+        shutil.copytree(
+            CANONICAL_CLAUDE_SKILL,
+            drifted_root / ".claude/skills/teamcraft-ceo",
+        )
+        protocol_md = (
+            drifted_root / ".claude/skills/teamcraft-ceo/references/CEO_PROTOCOL.md"
+        )
+        protocol_md.write_bytes(protocol_md.read_bytes() + b"\n# drift\n")
+        with mock.patch.object(
+            providers, "CLAUDE_COMPATIBLE_VERSIONS", frozenset({self.PINNED})
+        ):
+            drifted = providers.probe_harness("claude", drifted_root, runner=run,
+                                             clock=self.clock)
+        self.assertEqual(drifted.health, "unsupported")
+        self.assertEqual(drifted.discovery["skill_rules"], "unsupported")
+
+        # 4. Symlinked components in .claude/skills/teamcraft-ceo chain
+        for case in ("claude_dir", "skills_dir", "skill_dir", "skill_md",
+                     "references", "protocol_md", "manifest_json"):
+            with self.subTest(symlink_case=case):
+                sym_root = self.root / f"sym-{case}"
+                skill = sym_root / ".claude/skills/teamcraft-ceo"
+                shutil.copytree(CANONICAL_CLAUDE_SKILL, skill)
+                outside = self.root / f"outside-{case}"
+                outside.mkdir()
+                targets = {
+                    "claude_dir": (sym_root / ".claude", True),
+                    "skills_dir": (sym_root / ".claude/skills", True),
+                    "skill_dir": (skill, True),
+                    "skill_md": (skill / "SKILL.md", False),
+                    "references": (skill / "references", True),
+                    "protocol_md": (skill / "references/CEO_PROTOCOL.md", False),
+                    "manifest_json": (skill / "references/protocol.manifest.json", False),
+                }
+                path, is_dir = targets[case]
+                moved = outside / path.name
+                path.rename(moved)
+                path.symlink_to(moved, target_is_directory=is_dir)
+                with mock.patch.object(
+                    providers, "CLAUDE_COMPATIBLE_VERSIONS", frozenset({self.PINNED})
+                ):
+                    snap = providers.probe_harness("claude", sym_root, runner=run,
+                                                  clock=self.clock)
+                self.assertEqual(snap.health, "unsupported")
+                self.assertEqual(snap.discovery["skill_rules"], "unsupported")
 
     def test_unhealthy_claude_can_never_bind_an_attempt(self) -> None:
         run, _ = self._recording_runner(0, f"{self.PINNED}\n")
