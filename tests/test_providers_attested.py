@@ -269,13 +269,9 @@ class AttestedProviderTests(unittest.TestCase):
             CANONICAL_CLAUDE_SKILL,
             self.root / ".claude/skills/teamcraft-ceo",
         )
-        with mock.patch.object(
-            providers, "CLAUDE_COMPATIBLE_VERSIONS",
-            frozenset({"2.1.348 (Claude Code)"}),
-        ):
-            harness = self.register(providers.probe_harness(
-                "claude", self.root, clock=self.clock, ttl_seconds=600,
-                runner=lambda *args: (0, "2.1.348 (Claude Code)")))
+        harness = self.register(providers.probe_harness(
+            "claude", self.root, clock=self.clock, ttl_seconds=600,
+            runner=lambda *args: (0, "2.1.348 (Claude Code)")))
         attempt = self.attempt()
         self.clock.value += timedelta(seconds=300)
         outcome = routing.decide(
@@ -348,35 +344,38 @@ class AttestedProviderTests(unittest.TestCase):
                     replace(snapshot, source=source), harness="claude",
                     provider="anthropic", model="claude-test"))
 
-    def test_claude_harness_keeps_empty_production_gate_and_allows_test_injection(self):
+    def test_claude_harness_enforces_exact_pinned_versions(self):
         root = self.root / "claude-project"
         shutil.copytree(
             CANONICAL_CLAUDE_SKILL,
             root / ".claude/skills/teamcraft-ceo",
         )
-        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
-        no_contract = providers.probe_harness(
-            "claude", root, clock=self.clock,
-            runner=lambda *args: (0, "2.1.348 (Claude Code)"),
+        self.assertEqual(
+            providers.CLAUDE_COMPATIBLE_VERSIONS,
+            frozenset({"2.1.348 (Claude Code)", "2.1.353 (Claude Code)"}),
         )
-        self.assertEqual((no_contract.health, no_contract.reason_code),
-                         ("unsupported", "adapter_pending_version_seen"))
-        self.assertEqual(no_contract.source, "local_process")
-        with mock.patch.object(
-            providers, "CLAUDE_COMPATIBLE_VERSIONS",
-            frozenset({"2.1.348 (Claude Code)"}),
-        ):
-            compatible = providers.probe_harness(
-                "claude", root, clock=self.clock,
-                runner=lambda *args: (0, "2.1.348 (Claude Code)"),
-            )
-            unlisted = providers.probe_harness(
-                "claude", root, clock=self.clock,
-                runner=lambda *args: (0, "2.1.353 (Claude Code)"),
-            )
-        self.assertEqual((compatible.health, compatible.reason_code), ("healthy", "ok"))
-        self.assertEqual((unlisted.health, unlisted.reason_code),
-                         ("unsupported", "adapter_pending_version_seen"))
+        for approved in ("2.1.348 (Claude Code)", "2.1.353 (Claude Code)"):
+            with self.subTest(approved=approved):
+                compatible = providers.probe_harness(
+                    "claude", root, clock=self.clock,
+                    runner=lambda *args, v=approved: (0, v),
+                )
+                self.assertEqual((compatible.health, compatible.reason_code), ("healthy", "ok"))
+                self.assertEqual(compatible.source, "local_process")
+                self.assertEqual(
+                    compatible.capabilities,
+                    {"event_stream": "unknown", "prompt_ack": "unknown"},
+                )
+        for rejected in ("2.1.354 (Claude Code)", "2.1.348", "2.1.353", "3.0.0 (Claude Code)"):
+            with self.subTest(rejected=rejected):
+                unlisted = providers.probe_harness(
+                    "claude", root, clock=self.clock,
+                    runner=lambda *args, v=rejected: (0, v),
+                )
+                self.assertEqual(
+                    (unlisted.health, unlisted.reason_code),
+                    ("unsupported", "adapter_pending_version_seen"),
+                )
 
     @mock.patch("os.fdopen", side_effect=AssertionError)
     def test_credential_and_symlink_paths_are_refused(self, opened):

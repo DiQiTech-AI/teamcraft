@@ -545,8 +545,11 @@ class ClaudeProjectionTests(ClaudeLedgerCase):
         ):
             self.assertNotIn(marker, serialized)
 
-    def test_claude_production_gate_remains_empty(self):
-        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
+    def test_claude_production_gate_is_exact_pinned_versions(self):
+        self.assertEqual(
+            providers.CLAUDE_COMPATIBLE_VERSIONS,
+            frozenset({"2.1.348 (Claude Code)", "2.1.353 (Claude Code)"}),
+        )
 
     def test_missing_ledger_is_unavailable(self):
         result = self.read()
@@ -1122,5 +1125,8 @@ class ClaudeD5ASecurityAndDagTests(ClaudeLedgerCase):
         self.assertFalse(res_big.available)
         self.assertEqual(res_big.reason, "ledger_invalid")
 
-        # Gate remains closed.
-        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
+        # Gate remains pinned to exact verified versions.
+        self.assertEqual(
+            providers.CLAUDE_COMPATIBLE_VERSIONS,
+            frozenset({"2.1.348 (Claude Code)", "2.1.353 (Claude Code)"}),
+        )

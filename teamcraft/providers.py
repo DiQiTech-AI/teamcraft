@@ -33,11 +33,16 @@ HEALTH_STATES = frozenset({"healthy", "unhealthy", "unknown", "unsupported"})
 CAPABILITY_STATES = frozenset({"supported", "unsupported", "unknown"})
 DEFAULT_TTL_SECONDS = 300
 MAX_HARNESS_VERSION_OUTPUT_BYTES = 4096
-#: Explicit M6-06 compatibility contract registry (P3 fills this deliberately
-#: once a pinned target version's skill/rules semantics are established).
-#: While empty, Claude snapshots stay ``unsupported`` no matter what the
-#: version probe observes — observing a version is NOT claiming support.
-CLAUDE_COMPATIBLE_VERSIONS: frozenset[str] = frozenset()
+#: Exact Claude Code releases independently verified against the adapter
+#: contract (E1-E8).  Unlisted versions (including bare numeric strings such
+#: as ``"2.1.348"`` / ``"2.1.353"``, future releases, prefixes, or wildcards)
+#: fail closed as ``unsupported`` even when observed; Skill/protocol validation
+#: remains required (:data:`CLAUDE_CONTRACT_REQUIRES_SKILL`) and
+#: ``event_stream`` / ``prompt_ack`` stay ``"unknown"``.
+CLAUDE_COMPATIBLE_VERSIONS: frozenset[str] = frozenset({
+    "2.1.348 (Claude Code)",
+    "2.1.353 (Claude Code)",
+})
 #: A contract version alone is insufficient: skill discovery must also pass.
 #: (Kept as an explicit named requirement for the P3 contract review.)
 CLAUDE_CONTRACT_REQUIRES_SKILL = True
@@ -318,7 +323,8 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
     output) plus project Skill/protocol checks.  Observing a version never
     claims support on its own: health stays ``unsupported`` unless the exact
     observed version is listed in the harness's compatible contract registry
-    (currently empty for Claude) and Skill/protocol validation passes.
+    (pinned exact releases for Claude and Antigravity) and Skill/protocol
+    validation passes.
     Unmeasured ``event_stream`` and ``prompt_ack`` capabilities stay
     ``unknown``.
     """

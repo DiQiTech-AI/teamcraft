@@ -761,19 +761,23 @@ class ScheduledCloudLaunchTests(unittest.TestCase):
 class ClaudeScheduledCloudLaunchTests(unittest.TestCase):
     """M3: Dedicated offline integration tests for Claude scheduled cloud transport.
 
-    Uses FakeHerdr + injected clock + locally patched CLAUDE_COMPATIBLE_VERSIONS
-    (while verifying the real production constant stays empty).  Never invokes a
-    real ``claude`` CLI or external network.
+    Uses FakeHerdr + injected clock + real CLAUDE_COMPATIBLE_VERSIONS (exact
+    pinned 2.1.348 / 2.1.353 allowlist).  Never invokes a real ``claude`` CLI
+    or external network.
     """
 
     PINNED_VERSION = "2.1.348 (Claude Code)"
-    UNAPPROVED_VERSION = "2.1.353 (Claude Code)"
+    PINNED_VERSION_353 = "2.1.353 (Claude Code)"
+    UNAPPROVED_VERSION = "2.1.354 (Claude Code)"
     MODEL = "claude-opus-5-5"
     NATIVE_UUID = "11111111-2222-3333-4444-555555555555"
 
     def setUp(self):
-        # Verify production gate remains closed before any test-local patch.
-        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
+        # Verify production gate is pinned to the exact verified versions.
+        self.assertEqual(
+            providers.CLAUDE_COMPATIBLE_VERSIONS,
+            frozenset({self.PINNED_VERSION, self.PINNED_VERSION_353}),
+        )
         clean_env = {k: "" for k in TEAMCTL._CLAUDE_CLOUD_FORBIDDEN_ENV_VARS}
         env_patch = mock.patch.dict(os.environ, clean_env, clear=False)
         env_patch.start()
@@ -815,7 +819,7 @@ class ClaudeScheduledCloudLaunchTests(unittest.TestCase):
         )
         self.now = datetime.now(timezone.utc)
         self.clock = SimpleNamespace(now=lambda: self.now)
-        self._record_claude_harness(self.PINNED_VERSION, allow=frozenset({self.PINNED_VERSION}))
+        self._record_claude_harness(self.PINNED_VERSION)
         self._record_claude_provider(self.MODEL)
 
         self.herdr = FakeHerdr(native_session_id=self.NATIVE_UUID)
@@ -919,6 +923,36 @@ class ClaudeScheduledCloudLaunchTests(unittest.TestCase):
             1,
         )
 
+    def test_happy_path_2_1_353_uses_real_compatible_versions(self):
+        snap = self._record_claude_harness(self.PINNED_VERSION_353)
+        self.assertEqual((snap.health, snap.reason_code), ("healthy", "ok"))
+        self.assertEqual(snap.capabilities, {"event_stream": "unknown", "prompt_ack": "unknown"})
+        attempt, = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=1,
+            catalog=self.catalog,
+            transports=(scheduler.CloudTransport("claude"),),
+        ).attempts
+        scheduler.release(self.conn, self.lease)
+
+        with mock.patch.object(dispatch_routing, "decide", side_effect=AssertionError):
+            self.invoke("--kind", "claude")
+            self.invoke("--kind", "claude")
+
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.herdr.agents["clouddev"]["agent"], "claude")
+        self.assertEqual(self.herdr.argv, ["--model", self.MODEL])
+        self.assertNotIn("--auto", self.herdr.argv)
+        self.assertNotIn("--dangerously-skip-permissions", self.herdr.argv)
+        self.assertIn(attempt.id, self.herdr.prompt)
+        native_rows = self.conn.execute(
+            "SELECT native_session_id, backend FROM sessions WHERE attempt_id=?",
+            (attempt.id,),
+        ).fetchall()
+        self.assertEqual(len(native_rows), 1)
+        self.assertEqual(native_rows[0][0], self.NATIVE_UUID)
+        self.assertEqual(native_rows[0][1], "claude")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
+
     def test_environment_contamination_fails_closed_before_herdr_without_leaking_secrets(self):
         scheduler.release(self.conn, self.lease)
         cases = (
@@ -945,27 +979,24 @@ class ClaudeScheduledCloudLaunchTests(unittest.TestCase):
                 )
                 self.assertNotIn(secret_val, all_events)
 
-    def test_unapproved_version_and_empty_production_gate_are_refused(self):
-        # 1. Unapproved 2.1.353 under local 2.1.348 allowlist is refused.
-        snap_353 = self._record_claude_harness(
-            self.UNAPPROVED_VERSION, allow=frozenset({self.PINNED_VERSION})
-        )
-        self.assertEqual(snap_353.health, "unsupported")
+    def test_unapproved_versions_are_refused_by_real_compatible_versions(self):
         scheduler.release(self.conn, self.lease)
-        err = self.invoke("--kind", "claude", expected=1)
-        self.assertIn("cloud_route_unavailable", err)
-        self.assertEqual(self.herdr.effects, [])
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
-
-        # 2. Real empty CLAUDE_COMPATIBLE_VERSIONS always refuses even 2.1.348.
-        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
-        snap_empty = self._record_claude_harness(self.PINNED_VERSION, allow=None)
-        self.assertEqual(snap_empty.health, "unsupported")
-        self.assertEqual(snap_empty.reason_code, "adapter_pending_version_seen")
-        err2 = self.invoke("--kind", "claude", expected=1)
-        self.assertIn("cloud_route_unavailable", err2)
-        self.assertEqual(self.herdr.effects, [])
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+        for rejected in (
+            self.UNAPPROVED_VERSION,
+            "2.1.348",
+            "2.1.353",
+            "3.0.0 (Claude Code)",
+        ):
+            with self.subTest(rejected=rejected):
+                snap = self._record_claude_harness(rejected)
+                self.assertEqual(snap.health, "unsupported")
+                self.assertEqual(snap.reason_code, "adapter_pending_version_seen")
+                err = self.invoke("--kind", "claude", expected=1)
+                self.assertIn("cloud_route_unavailable", err)
+                self.assertEqual(self.herdr.effects, [])
+                self.assertEqual(
+                    self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0
+                )
 
     def test_missing_and_symlinked_claude_skill_refused(self):
         scheduler.release(self.conn, self.lease)
@@ -974,26 +1005,26 @@ class ClaudeScheduledCloudLaunchTests(unittest.TestCase):
 
         # Missing SKILL.md -> probe stays unsupported -> launch fails closed.
         skill_md.unlink()
-        snap_missing = self._record_claude_harness(
-            self.PINNED_VERSION, allow=frozenset({self.PINNED_VERSION})
-        )
-        self.assertEqual(snap_missing.health, "unsupported")
-        self.assertEqual(snap_missing.discovery["skill_rules"], "unsupported")
-        self.assertIn("cloud_route_unavailable", self.invoke("--kind", "claude", expected=1))
-        self.assertEqual(self.herdr.effects, [])
+        for version in (self.PINNED_VERSION, self.PINNED_VERSION_353):
+            with self.subTest(case="missing", version=version):
+                snap_missing = self._record_claude_harness(version)
+                self.assertEqual(snap_missing.health, "unsupported")
+                self.assertEqual(snap_missing.discovery["skill_rules"], "unsupported")
+                self.assertIn("cloud_route_unavailable", self.invoke("--kind", "claude", expected=1))
+                self.assertEqual(self.herdr.effects, [])
 
         # Symlinked SKILL.md -> probe stays unsupported -> launch fails closed.
         outside = self.root / "outside-skill.md"
         outside.write_bytes(original_bytes)
         skill_md.symlink_to(outside)
-        snap_sym = self._record_claude_harness(
-            self.PINNED_VERSION, allow=frozenset({self.PINNED_VERSION})
-        )
-        self.assertEqual(snap_sym.health, "unsupported")
-        self.assertEqual(snap_sym.discovery["skill_rules"], "unsupported")
-        self.assertIn("cloud_route_unavailable", self.invoke("--kind", "claude", expected=1))
-        self.assertEqual(self.herdr.effects, [])
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+        for version in (self.PINNED_VERSION, self.PINNED_VERSION_353):
+            with self.subTest(case="symlink", version=version):
+                snap_sym = self._record_claude_harness(version)
+                self.assertEqual(snap_sym.health, "unsupported")
+                self.assertEqual(snap_sym.discovery["skill_rules"], "unsupported")
+                self.assertIn("cloud_route_unavailable", self.invoke("--kind", "claude", expected=1))
+                self.assertEqual(self.herdr.effects, [])
+                self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
 
     def test_stale_probe_budget_provider_user_args_and_lost_lease_fail_closed(self):
         # 1. User --agent-arg refused without echoing secret marker.

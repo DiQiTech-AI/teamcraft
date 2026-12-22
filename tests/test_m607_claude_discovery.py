@@ -158,26 +158,45 @@ class ClaudeDiscoveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ProtocolError, "symbolic link"):
                     discover_protocol(root, "claude")
 
-    def test_claude_probe_uses_controlled_runner_and_keeps_empty_gate(self):
+    def test_claude_probe_uses_controlled_runner_and_enforces_pinned_versions(self):
         install_skill(self.root, ".claude")
-        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
-        with (
-            mock.patch.object(providers.shutil, "which", return_value="/mock/bin/claude"),
-            mock.patch.object(
-                providers, "_default_process_runner",
-                return_value=(0, "2.1.348 (Claude Code)\n"),
-            ) as default_runner,
-        ):
-            snapshot = providers.probe_harness("claude", self.root)
-        default_runner.assert_called_once()
-        self.assertEqual(snapshot.name, "claude")
-        self.assertEqual(snapshot.version, "2.1.348 (Claude Code)")
-        self.assertEqual(snapshot.health, "unsupported")
-        self.assertEqual(snapshot.reason_code, "adapter_pending_version_seen")
-        self.assertEqual(snapshot.source, "local_process")
-        self.assertEqual(snapshot.discovery.get("skill_rules"), "supported")
-        self.assertEqual(snapshot.capabilities.get("event_stream"), "unknown")
-        self.assertEqual(snapshot.capabilities.get("prompt_ack"), "unknown")
+        self.assertEqual(
+            providers.CLAUDE_COMPATIBLE_VERSIONS,
+            frozenset({"2.1.348 (Claude Code)", "2.1.353 (Claude Code)"}),
+        )
+        for approved in ("2.1.348 (Claude Code)", "2.1.353 (Claude Code)"):
+            with self.subTest(approved=approved):
+                with (
+                    mock.patch.object(providers.shutil, "which", return_value="/mock/bin/claude"),
+                    mock.patch.object(
+                        providers, "_default_process_runner",
+                        return_value=(0, f"{approved}\n"),
+                    ) as default_runner,
+                ):
+                    snapshot = providers.probe_harness("claude", self.root)
+                default_runner.assert_called_once()
+                self.assertEqual(snapshot.name, "claude")
+                self.assertEqual(snapshot.version, approved)
+                self.assertEqual(snapshot.health, "healthy")
+                self.assertEqual(snapshot.reason_code, "ok")
+                self.assertEqual(snapshot.source, "local_process")
+                self.assertEqual(snapshot.discovery.get("skill_rules"), "supported")
+                self.assertEqual(snapshot.capabilities.get("event_stream"), "unknown")
+                self.assertEqual(snapshot.capabilities.get("prompt_ack"), "unknown")
+
+        for rejected in ("2.1.354 (Claude Code)", "2.1.348", "2.1.353", "3.0.0 (Claude Code)"):
+            with self.subTest(rejected=rejected):
+                with (
+                    mock.patch.object(providers.shutil, "which", return_value="/mock/bin/claude"),
+                    mock.patch.object(
+                        providers, "_default_process_runner",
+                        return_value=(0, f"{rejected}\n"),
+                    ) as default_runner,
+                ):
+                    snapshot = providers.probe_harness("claude", self.root)
+                default_runner.assert_called_once()
+                self.assertEqual(snapshot.health, "unsupported")
+                self.assertEqual(snapshot.reason_code, "adapter_pending_version_seen")
 
 
 if __name__ == "__main__":

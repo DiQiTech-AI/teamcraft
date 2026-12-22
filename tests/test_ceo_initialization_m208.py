@@ -1342,23 +1342,52 @@ class CEOInitializationM208Tests(unittest.TestCase):
         self.assertIsNotNone(result.nonce_consumed_at)
 
     def test_claude_allowlist_admission_does_not_claim_live_capability(self):
-        # Controlled probe uses injected runner (never spawns real claude);
-        # while CLAUDE_COMPATIBLE_VERSIONS stays empty, Claude stays unsupported.
-        fake_runner = lambda argv, cwd, timeout: (0, "2.1.348 (Claude Code)\n")
-        snapshot = providers.probe_harness(
-            "claude", self.root, runner=fake_runner, clock=self.clock,
+        # Controlled probe uses injected runner (never spawns real claude).
+        # Pinned versions with valid .claude/skills are healthy, while
+        # unmeasured event_stream/prompt_ack stay unknown and unapproved
+        # versions or missing skills stay unsupported.
+        for approved in ("2.1.348 (Claude Code)", "2.1.353 (Claude Code)"):
+            with self.subTest(approved=approved):
+                fake_runner = lambda argv, cwd, timeout, v=approved: (0, f"{v}\n")
+                snapshot = providers.probe_harness(
+                    "claude", self.root, runner=fake_runner, clock=self.clock,
+                )
+                self.assertEqual((snapshot.health, snapshot.reason_code), ("healthy", "ok"))
+                self.assertEqual(snapshot.source, "local_process")
+                self.assertEqual(snapshot.version, approved)
+                self.assertEqual(
+                    snapshot.capabilities,
+                    {"event_stream": "unknown", "prompt_ack": "unknown"},
+                )
+
+        unapproved_runner = lambda argv, cwd, timeout: (0, "2.1.354 (Claude Code)\n")
+        unapproved = providers.probe_harness(
+            "claude", self.root, runner=unapproved_runner, clock=self.clock,
         )
-        self.assertEqual((snapshot.health, snapshot.reason_code),
-                         ("unsupported", "adapter_pending_version_seen"))
-        self.assertEqual(snapshot.source, "local_process")
-        self.assertEqual(snapshot.version, "2.1.348 (Claude Code)")
+        self.assertEqual(
+            (unapproved.health, unapproved.reason_code),
+            ("unsupported", "adapter_pending_version_seen"),
+        )
+
+        # Missing .claude/skills refuses even a pinned version.
+        no_skill_root = Path(self.temp.name) / "no-skill"
+        no_skill_root.mkdir()
+        no_skill = providers.probe_harness(
+            "claude", no_skill_root,
+            runner=lambda argv, cwd, timeout: (0, "2.1.348 (Claude Code)\n"),
+            clock=self.clock,
+        )
+        self.assertEqual(
+            (no_skill.health, no_skill.reason_code),
+            ("unsupported", "adapter_pending_version_seen"),
+        )
 
         self.set_ceo_harness("claude")
         record, _ = self.issue()
         self.assertEqual(record.state, "discovered")
         self.assertEqual(record.receipt_source, "unverified")
         self.assertEqual(providers.probe_harness(
-            "claude", self.root, runner=fake_runner, clock=self.clock,
+            "claude", self.root, runner=unapproved_runner, clock=self.clock,
         ).health, "unsupported")
 
     def test_claude_ceo_bootstrap_backfills_session_native_id_after_pane_created(

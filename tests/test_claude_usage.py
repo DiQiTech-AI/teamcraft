@@ -773,8 +773,11 @@ class ClaudeWorkerCollectorTests(unittest.TestCase):
         self.assertEqual(identity.reason, "reader_unavailable")
         self.assertFalse(identity.applicable)
 
-    def test_claude_phase2_keeps_cloud_gate_closed(self) -> None:
-        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())
+    def test_claude_production_gate_is_exact_pinned_versions(self) -> None:
+        self.assertEqual(
+            providers.CLAUDE_COMPATIBLE_VERSIONS,
+            frozenset({"2.1.348 (Claude Code)", "2.1.353 (Claude Code)"}),
+        )
 
     def test_query_project_roster_claude_provider_fallback(self) -> None:
         state = {
