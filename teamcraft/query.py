@@ -363,6 +363,32 @@ _EVENT_COLUMNS = (
 )
 
 
+def _sanitize_event_payload(kind: str, payload: Any) -> Any:
+    """Redact legacy Claude absolute rollout paths on read without mutating SQLite."""
+    if kind != "usage.session_binding" or not isinstance(payload, dict):
+        return payload
+    if payload.get("harness") != "claude":
+        return payload
+    ledger_ref = payload.get("ledger_ref")
+    if not isinstance(ledger_ref, dict):
+        return payload
+    raw_path = ledger_ref.get("path")
+    if not isinstance(raw_path, str) or raw_path.startswith("claude-session://"):
+        return payload
+    native = payload.get("native_session_id")
+    if (isinstance(native, str) and native
+            and "/" not in native and "\\" not in native
+            and ".." not in native and all(ord(ch) >= 32 for ch in native)):
+        safe_ref = f"claude-session://{native}"
+    else:
+        safe_ref = "claude-session://redacted"
+    redacted_ref = dict(ledger_ref)
+    redacted_ref["path"] = safe_ref
+    redacted = dict(payload)
+    redacted["ledger_ref"] = redacted_ref
+    return redacted
+
+
 def _event_dto(row: Any) -> dict[str, Any]:
     kind = str(row[2])
     return {
@@ -373,7 +399,7 @@ def _event_dto(row: Any) -> dict[str, Any]:
         "task_id": None if row[4] is None else str(row[4]),
         "attempt_id": None if row[5] is None else str(row[5]),
         # Payloads are bounded to 64 KiB by the event store itself.
-        "payload": _parse_json_container(row[6]),
+        "payload": _sanitize_event_payload(kind, _parse_json_container(row[6])),
         "occurred_at": str(row[7]),
         # Advisory only: which progress class this signal belongs to
         # (process liveness / agent activity / task progress); None for

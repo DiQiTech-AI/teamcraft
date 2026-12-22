@@ -845,16 +845,78 @@ def _finite_float(text: str) -> float:
 
 
 _CLAUDE_PROJECT_KEY = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}")
+_CLAUDE_LOGICAL_LEDGER_PREFIX = "claude-session://"
+_CLAUDE_CLOCK_SKEW = timedelta(seconds=60)
+_CLAUDE_USAGE_MAX_DEPTH = 16
+_CLAUDE_USAGE_MAX_NODES = 1024
+_CLAUDE_USAGE_MAX_BYTES = 65_536
+_CLAUDE_MAX_DISTINCT_CWDS = 256
+
+
+def _claude_logical_ledger_ref(session_id: str) -> str:
+    return f"{_CLAUDE_LOGICAL_LEDGER_PREFIX}{session_id}"
+
+
+def _is_legacy_claude_ledger_path(path_text: str) -> bool:
+    return (isinstance(path_text, str) and bool(path_text)
+            and not path_text.startswith(_CLAUDE_LOGICAL_LEDGER_PREFIX)
+            and (path_text.startswith("/") or "/" in path_text or "\\" in path_text))
+
+
+def _claude_usage_digest(counts: dict[str, Any]) -> str:
+    """Return a fixed-length SHA-256 digest of a bounded usage mapping.
+
+    Uses iterative traversal to enforce depth/node bounds without risking
+    Python recursion, and bounds serialized UTF-8 byte length.
+    """
+    stack: list[tuple[Any, int]] = [(counts, 0)]
+    nodes = 0
+    while stack:
+        value, depth = stack.pop()
+        nodes += 1
+        if depth > _CLAUDE_USAGE_MAX_DEPTH or nodes > _CLAUDE_USAGE_MAX_NODES:
+            raise ValueError("usage exceeds complexity bounds")
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if not isinstance(key, str):
+                    raise ValueError("non-string usage key")
+                stack.append((child, depth + 1))
+        elif isinstance(value, list):
+            for item in value:
+                stack.append((item, depth + 1))
+    serialized = json.dumps(
+        counts, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+    if len(serialized) > _CLAUDE_USAGE_MAX_BYTES:
+        raise ValueError("usage exceeds serialized byte bound")
+    return hashlib.sha256(serialized).hexdigest()
+
+
+def _normalize_trusted_dir(raw: object) -> Path | None:
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        return None
+    candidate = Path(raw)
+    if not candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    try:
+        return candidate.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def _parse_claude_handle(stream, path_text: str, native: str, *,
-                         include_usage: bool = False) -> RolloutUsage:
+                         include_usage: bool = False,
+                         attribution: dict[str, Any] | None = None) -> RolloutUsage:
     digest = hashlib.sha256()
     size = route_count = 0
     total_inputs = total_outputs = total_cache_create = total_cache_read = 0
     all_cache_create = all_cache_read = True
     model = timestamp = active_mid = None
+    first_assistant_dt: datetime | None = None
     last_assistant_dt: datetime | None = None
+    cwds: set[str] = set()
+    cwd_missing = cwd_invalid = False
     end_turn_seen = False
     seen_graph_uuids: set[str] = set()
     closed_mids: set[str] = set()
@@ -959,13 +1021,16 @@ def _parse_claude_handle(stream, path_text: str, native: str, *,
             closed_mids.add(active_mid)
         if mid in closed_mids:
             return unattributed
+        try:
+            usage_hash = _claude_usage_digest(counts)
+        except (RecursionError, OverflowError, ValueError, TypeError):
+            return invalid
         usage_sig = (
             in_tok,
             out_tok,
             cache_create if "cache_creation_input_tokens" in counts else None,
             cache_read if "cache_read_input_tokens" in counts else None,
-            json.dumps(counts, ensure_ascii=False, sort_keys=True,
-                       separators=(",", ":"), allow_nan=False),
+            usage_hash,
         )
         if mid not in groups:
             if block_idx != 0:
@@ -986,13 +1051,27 @@ def _parse_claude_handle(stream, path_text: str, native: str, *,
                     return unattributed
             else:
                 all_cache_read = False
-            groups[mid] = [label, stop_reason, usage_sig, 1]
+            groups[mid] = [label, stop_reason, usage_sig, 1, uid]
         else:
             group = groups[mid]
             if (group[0] != label or group[1] != stop_reason
-                    or group[2] != usage_sig or block_idx != group[3]):
+                    or group[2] != usage_sig or block_idx != group[3]
+                    or parent_uid != group[4]):
                 return unattributed
             group[3] += 1
+            group[4] = uid
+        if include_usage and attribution is not None:
+            if "cwd" not in row or row["cwd"] is None:
+                cwd_missing = True
+            else:
+                raw_cwd = row["cwd"]
+                if (not isinstance(raw_cwd, str) or not raw_cwd.strip()
+                        or "\x00" in raw_cwd or len(cwds) >= _CLAUDE_MAX_DISTINCT_CWDS):
+                    cwd_invalid = True
+                else:
+                    cwds.add(raw_cwd)
+        if first_assistant_dt is None:
+            first_assistant_dt = current_dt
         active_mid = mid
         last_assistant_dt = current_dt
         timestamp, model = current, label
@@ -1000,6 +1079,12 @@ def _parse_claude_handle(stream, path_text: str, native: str, *,
             end_turn_seen = True
     if not groups or not end_turn_seen or route_count == 0:
         return unattributed
+    if include_usage and attribution is not None:
+        attribution["cwds"] = frozenset(cwds)
+        attribution["cwd_missing"] = cwd_missing
+        attribution["cwd_invalid"] = cwd_invalid
+        attribution["first_response_at"] = first_assistant_dt
+        attribution["last_response_at"] = last_assistant_dt
     if include_usage:
         input_tokens: int | None = total_inputs
         output_tokens: int | None = total_outputs
@@ -1105,7 +1190,8 @@ def _discover_claude_rollout(root: Path, native: str, *,
 
 
 def _read_claude_rollout(path: Path, *, sessions_root: Path,
-                         include_usage: bool = False) -> RolloutUsage:
+                         include_usage: bool = False,
+                         attribution: dict[str, Any] | None = None) -> RolloutUsage:
     text = str(path)
     try:
         for item in (sessions_root, path):
@@ -1128,7 +1214,9 @@ def _read_claude_rollout(path: Path, *, sessions_root: Path,
                 if info.st_size > _CLAUDE_MAX_BYTES:
                     return _unavailable(text, "ledger_invalid")
                 result = (
-                    _parse_claude_handle(stream, text, path.stem, include_usage=True)
+                    _parse_claude_handle(
+                        stream, text, path.stem, include_usage=True,
+                        attribution=attribution)
                     if include_usage
                     else _parse_claude_handle(stream, text, path.stem)
                 )
@@ -1275,13 +1363,19 @@ def emit_session_binding(conn, project_id: str, *, attempt_id: str,
         except (json.JSONDecodeError, ValueError) as exc:
             raise ConflictError("stored session binding payload is malformed") from exc
         stored_ref = stored.get("ledger_ref")
+        stored_path = stored_ref.get("path") if isinstance(stored_ref, dict) else None
+        path_matches = stored_path == ledger_path
+        if (not path_matches and harness == HARNESS_CLAUDE
+                and ledger_path == _claude_logical_ledger_ref(native_session_id)
+                and _is_legacy_claude_ledger_path(stored_path)):
+            path_matches = True
         same_identity = (
             isinstance(stored, dict)
             and stored.get("attempt_id") == attempt_id
             and stored.get("harness") == harness
             and stored.get("native_session_id") == native_session_id
             and isinstance(stored_ref, dict)
-            and stored_ref.get("path") == ledger_path
+            and path_matches
             and stored_ref.get("digest") == ledger_digest)
         if not same_identity:
             raise ConflictError(
@@ -1343,6 +1437,7 @@ class _Identity:
     started_at: str | None = None
     finished_at: str | None = None
     selection: Mapping[str, Any] | None = None
+    worktree_path: str | None = None
 
 
 class CollectionPending(ConflictError):
@@ -1470,22 +1565,69 @@ def _claude_model_from_args(args_value: list[str]) -> str | None:
 def _claude_worker_ledger(identity, _root):
     # Ignore the Codex sessions_root passed by the collector; resolve the
     # Claude projects root dynamically so tests can monkeypatch it safely.
+    logical_path = _claude_logical_ledger_ref(identity.native)
     root = default_claude_sessions_root()
     path = _discover_claude_rollout(root, identity.native)
-    ledger = _read_claude_rollout(path, sessions_root=root, include_usage=True)
+    attribution: dict[str, Any] = {}
+    ledger = _read_claude_rollout(
+        path, sessions_root=root, include_usage=True, attribution=attribution)
     if not ledger.available:
-        return ledger
+        return replace(ledger, path=logical_path)
     if ledger.session_id != identity.native or ledger.provider != "anthropic":
         return _unavailable(
-            ledger.path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+            logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
     if identity.selection is not None:
         expected_provider = identity.selection.get("provider")
         expected_model = identity.selection.get("model")
         if ((expected_provider is not None and expected_provider != "anthropic")
                 or (expected_model is not None and ledger.model != expected_model)):
             return _unavailable(
-                ledger.path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
-    return ledger
+                logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+    # M2-1: Working directory attribution (every assistant cwd must fall under
+    # the trusted project_root or this Attempt's bound worktree_path).
+    trusted_root = _normalize_trusted_dir(identity.project_root)
+    if trusted_root is None:
+        return _unavailable(
+            logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+    allowed_roots = [trusted_root]
+    if identity.worktree_path is not None:
+        trusted_worktree = _normalize_trusted_dir(identity.worktree_path)
+        if trusted_worktree is None:
+            return _unavailable(
+                logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+        allowed_roots.append(trusted_worktree)
+    cwds = attribution.get("cwds") or frozenset()
+    if attribution.get("cwd_missing") or attribution.get("cwd_invalid") or not cwds:
+        return _unavailable(
+            logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+    for raw_cwd in cwds:
+        resolved_cwd = _normalize_trusted_dir(raw_cwd)
+        if resolved_cwd is None or not any(
+                resolved_cwd.is_relative_to(allowed) for allowed in allowed_roots):
+            return _unavailable(
+                logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+    # M2-2: Attempt time-window attribution (first/last assistant responses
+    # must fall within [started_at - skew, finished_at + skew]).
+    start_iso = _normalize_ledger_timestamp(identity.started_at, require_zone=True)
+    finish_iso = _normalize_ledger_timestamp(identity.finished_at, require_zone=True)
+    first_dt = attribution.get("first_response_at")
+    last_dt = attribution.get("last_response_at")
+    if (start_iso is None or finish_iso is None
+            or not isinstance(first_dt, datetime)
+            or not isinstance(last_dt, datetime)):
+        return _unavailable(
+            logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+    started_dt = datetime.fromisoformat(start_iso)
+    finished_dt = datetime.fromisoformat(finish_iso)
+    if finished_dt < started_dt:
+        return _unavailable(
+            logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+    if (first_dt < started_dt - _CLAUDE_CLOCK_SKEW
+            or last_dt > finished_dt + _CLAUDE_CLOCK_SKEW):
+        return _unavailable(
+            logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
+    # M1: Never persist or project the raw filesystem path in Phase-2 bindings.
+    return replace(ledger, path=logical_path)
 
 
 @dataclass(frozen=True)
@@ -1980,7 +2122,8 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
     return _Identity(kind, native, role if role in ("ceo", "verifier") else "worker",
                      locality, session=session, terminal=terminal, pane=pane,
                      project_root=project_root, started_at=attempt.started_at,
-                     finished_at=attempt.finished_at, selection=selection)
+                     finished_at=attempt.finished_at, selection=selection,
+                     worktree_path=attempt.worktree_path)
 
 
 def _request(conn, project_id, attempt_id):
@@ -2051,11 +2194,17 @@ def _binding_conflict(conn, project, attempt, identity, ledger):
         if not isinstance(payload, dict):
             return True
         ref = payload.get("ledger_ref")
+        ref_path = ref.get("path") if isinstance(ref, dict) else None
+        path_matches = ref_path == ledger.path
+        if (not path_matches and identity.harness == HARNESS_CLAUDE
+                and ledger.path == _claude_logical_ledger_ref(identity.native)
+                and _is_legacy_claude_ledger_path(ref_path)):
+            path_matches = True
         if (scope != project or task not in (None, attempt.task_id)
                 or payload.get("attempt_id") != attempt.id
                 or payload.get("native_session_id") != identity.native
                 or payload.get("harness") != identity.harness
-                or not isinstance(ref, dict) or ref.get("path") != ledger.path
+                or not isinstance(ref, dict) or not path_matches
                 or (identity.harness in _POST_SUBMIT_NATIVE_HARNESSES
                     and ref.get("digest") != ledger.ledger_digest)):
             return True

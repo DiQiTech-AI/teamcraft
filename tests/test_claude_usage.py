@@ -28,11 +28,30 @@ from teamcraft import (
     storage,
     usage,
 )
-from teamcraft.errors import ValidationError
+from teamcraft.errors import ConflictError, ValidationError
 
 SESSION = claude_fixtures.SESSION
 OTHER_SESSION = claude_fixtures.OTHER_SESSION
 PROJECT = claude_fixtures.PROJECT
+
+
+def _align_entries(
+    entries: list[dict],
+    *,
+    cwd: str | None = None,
+    base_time: datetime | None = None,
+) -> list[dict]:
+    """Return a deep-copied fixture list aligned to a test cwd and/or clock."""
+    copied = json.loads(json.dumps(entries))
+    for idx, row in enumerate(copied):
+        if cwd is not None and row.get("type") in ("assistant", "user"):
+            if row.get("type") == "assistant" or "cwd" in row:
+                row["cwd"] = cwd
+        if base_time is not None and "timestamp" in row:
+            row["timestamp"] = (
+                base_time + timedelta(seconds=10 + idx)
+            ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return copied
 
 
 def _write_jsonl(path: Path, entries: list[dict]) -> bytes:
@@ -59,13 +78,26 @@ class ClaudePhase2ReaderTests(unittest.TestCase):
         os.chmod(self.project_dir, 0o700)
         self.path = self.project_dir / f"{SESSION}.jsonl"
 
-    def _identity(self, *, native: str = SESSION, selection=None):
+    def _identity(
+        self,
+        *,
+        native: str = SESSION,
+        selection=None,
+        project_root: str | None = "/synthetic/repo",
+        started_at: str | None = "2026-12-21T05:00:00+00:00",
+        finished_at: str | None = "2026-12-21T05:15:00+00:00",
+        worktree_path: str | None = None,
+    ):
         return harness_usage._Identity(
             harness=harness_usage.HARNESS_CLAUDE,
             native=native,
             role="worker",
             locality="cloud",
+            project_root=project_root,
+            started_at=started_at,
+            finished_at=finished_at,
             selection=selection,
+            worktree_path=worktree_path,
         )
 
     def test_phase1_probe_keeps_tokens_null_while_phase2_projects_21353_exact(self) -> None:
@@ -93,6 +125,8 @@ class ClaudePhase2ReaderTests(unittest.TestCase):
                 self._identity(), bogus_codex_root)
 
         self.assertTrue(phase2.available, phase2.reason)
+        self.assertEqual(phase2.path, f"claude-session://{SESSION}")
+        self.assertNotIn(str(self.root), phase2.path)
         self.assertEqual(phase2.session_id, SESSION)
         self.assertEqual(phase2.provider, "anthropic")
         self.assertEqual(phase2.model, "claude-opus-5-5")
@@ -135,7 +169,12 @@ class ClaudePhase2ReaderTests(unittest.TestCase):
             return_value=self.root,
         ):
             result = harness_usage._claude_worker_ledger(
-                self._identity(), self.root)
+                self._identity(
+                    started_at="2026-12-14T03:00:00+00:00",
+                    finished_at="2026-12-14T03:10:00+00:00",
+                ),
+                self.root,
+            )
         self.assertTrue(result.available, result.reason)
         self.assertEqual(result.provider, "anthropic")
         self.assertEqual(result.model, "claude-opus-5-5")
@@ -153,7 +192,12 @@ class ClaudePhase2ReaderTests(unittest.TestCase):
             return_value=self.root,
         ):
             result = harness_usage._claude_worker_ledger(
-                self._identity(), self.root)
+                self._identity(
+                    started_at="2026-12-21T05:59:00+00:00",
+                    finished_at="2026-12-21T06:10:00+00:00",
+                ),
+                self.root,
+            )
         self.assertTrue(result.available, result.reason)
         self.assertEqual(result.session_id, SESSION)
         self.assertEqual(result.provider, "anthropic")
@@ -167,6 +211,10 @@ class ClaudePhase2ReaderTests(unittest.TestCase):
         self.assertNotIn("SYNTHETIC_WIRE_INGEST_SECRET", repr(result))
 
     def test_missing_cache_fields_stay_none_and_zero_is_preserved(self) -> None:
+        minimal_id = self._identity(
+            started_at="2026-12-01T00:55:00+00:00",
+            finished_at="2026-12-01T01:10:00+00:00",
+        )
         # Missing cache_read / cache_creation in all groups -> None (never 0).
         _write_jsonl(self.path, claude_fixtures._minimal_valid())
         with mock.patch.object(
@@ -174,7 +222,7 @@ class ClaudePhase2ReaderTests(unittest.TestCase):
             return_value=self.root,
         ):
             missing_all = harness_usage._claude_worker_ledger(
-                self._identity(), self.root)
+                minimal_id, self.root)
         self.assertTrue(missing_all.available)
         self.assertEqual(missing_all.input_tokens, 40)
         self.assertEqual(missing_all.output_tokens, 60)
@@ -197,7 +245,7 @@ class ClaudePhase2ReaderTests(unittest.TestCase):
             return_value=self.root,
         ):
             missing_one = harness_usage._claude_worker_ledger(
-                self._identity(), self.root)
+                minimal_id, self.root)
         self.assertTrue(missing_one.available)
         self.assertIsNone(missing_one.cached_input_tokens)
         self.assertIsNone(missing_one.cache_write_input_tokens)
@@ -217,7 +265,7 @@ class ClaudePhase2ReaderTests(unittest.TestCase):
             return_value=self.root,
         ):
             zero_res = harness_usage._claude_worker_ledger(
-                self._identity(), self.root)
+                minimal_id, self.root)
         self.assertTrue(zero_res.available)
         self.assertEqual(zero_res.input_tokens, 0)
         self.assertEqual(zero_res.output_tokens, 0)
@@ -474,7 +522,10 @@ class ClaudeWorkerCollectorTests(unittest.TestCase):
     def test_collect_terminal_usage_exact_and_replay_idempotent(self) -> None:
         attempt = self._managed_terminal(agent_args=["--model", "claude-opus-5-5"])
         rollout_path = self.project_dir / f"{SESSION}.jsonl"
-        _write_jsonl(rollout_path, claude_fixtures._session_21353())
+        _write_jsonl(
+            rollout_path,
+            _align_entries(claude_fixtures._session_21353(), cwd=self.project.repo_path),
+        )
 
         with mock.patch.object(
             harness_usage, "default_claude_sessions_root",
@@ -543,7 +594,14 @@ class ClaudeWorkerCollectorTests(unittest.TestCase):
     def test_collect_terminal_usage_interactive_dag_session_exact(self) -> None:
         attempt = self._managed_terminal(agent_args=["--model", "claude-opus-5-5"])
         rollout_path = self.project_dir / f"{SESSION}.jsonl"
-        _write_jsonl(rollout_path, claude_fixtures._session_21353_interactive())
+        _write_jsonl(
+            rollout_path,
+            _align_entries(
+                claude_fixtures._session_21353_interactive(),
+                cwd=self.project.repo_path,
+                base_time=datetime(2026, 12, 21, 5, 1, 0, tzinfo=timezone.utc),
+            ),
+        )
 
         with mock.patch.object(
             harness_usage, "default_claude_sessions_root",
@@ -572,7 +630,7 @@ class ClaudeWorkerCollectorTests(unittest.TestCase):
         attempt = self._managed_terminal(agent_args=[], worktree_path=wt)
         _write_jsonl(
             self.project_dir / f"{SESSION}.jsonl",
-            claude_fixtures._session_21353(),
+            _align_entries(claude_fixtures._session_21353(), cwd=wt),
         )
         with mock.patch.object(
             harness_usage, "default_claude_sessions_root",
@@ -933,9 +991,6 @@ class ClaudeWorkerCollectorTests(unittest.TestCase):
         self.assertEqual(usage.list_usage(self.conn, self.project.id), ())
 
     def test_ledger_missing_then_reconcile_terminal_usage_appends_exact(self) -> None:
-        # Note (M2 known boundary): Claude rollout cwd/timestamps are not
-        # cross-checked against worktree/Attempt windows; this remains a
-        # documented manual security review residual.
         attempt = self._managed_terminal(agent_args=["--model", "claude-opus-5-5"])
         rollout_path = self.project_dir / f"{SESSION}.jsonl"
         self.assertFalse(rollout_path.exists())
@@ -964,7 +1019,10 @@ class ClaudeWorkerCollectorTests(unittest.TestCase):
 
         # Ledger arrives later -> reconcile_terminal_usage appends reconciled marker
         # without mutating the original finalized row.
-        _write_jsonl(rollout_path, claude_fixtures._session_21353())
+        _write_jsonl(
+            rollout_path,
+            _align_entries(claude_fixtures._session_21353(), cwd=self.project.repo_path),
+        )
         with mock.patch.object(
             harness_usage, "default_claude_sessions_root",
             return_value=self.claude_root,
@@ -1032,6 +1090,172 @@ class ClaudeWorkerCollectorTests(unittest.TestCase):
         self.assertEqual(rec.cache_tokens, 19509)
         self.assertEqual(rec.response_count, 3)
         self.assertIsNone(rec.cost_microunits)
+
+        # M1: Reconcile session binding must persist logical reference, never raw path.
+        binding_event = events.get_event(self.conn, reconciled["binding_event_id"])
+        binding_payload = json.loads(binding_event.payload_json)
+        self.assertEqual(
+            binding_payload["ledger_ref"]["path"], f"claude-session://{SESSION}")
+        self.assertNotIn(str(self.root), binding_event.payload_json)
+        self.assertNotIn(str(rollout_path), binding_event.payload_json)
+
+    def test_m1_initial_binding_uses_logical_ref_and_legacy_replay_is_idempotent(self) -> None:
+        attempt = self._managed_terminal(agent_args=["--model", "claude-opus-5-5"])
+        rollout_path = self.project_dir / f"{SESSION}.jsonl"
+        _write_jsonl(
+            rollout_path,
+            _align_entries(claude_fixtures._session_21353(), cwd=self.project.repo_path),
+        )
+        with mock.patch.object(
+            harness_usage, "default_claude_sessions_root",
+            return_value=self.claude_root,
+        ):
+            final = harness_usage.collect_terminal_usage(
+                self.conn, self.project.id, attempt.id,
+                sessions_root=self.root / "codex-unused", clock=self.clock)
+        fin_payload = json.loads(final.payload_json)
+        self.assertEqual(fin_payload["status"], "exact")
+        binding_event = events.get_event(self.conn, fin_payload["binding_event_id"])
+        binding_payload = json.loads(binding_event.payload_json)
+        self.assertEqual(
+            binding_payload["ledger_ref"]["path"], f"claude-session://{SESSION}")
+        self.assertNotIn(str(self.root), binding_event.payload_json)
+
+        # Legacy append-only binding with raw absolute path replays cleanly under
+        # the new logical reference without mutating the stored event.
+        task2 = domain.create_task(
+            self.conn, self.project.id, "legacy binding task", clock=self.clock)
+        task2 = domain.apply_task_event(
+            self.conn, task2.id, "dependencies_satisfied",
+            expected_version=task2.version, clock=self.clock)
+        attempt2 = domain.create_attempt(
+            self.conn, task2.id, expected_version=task2.version, clock=self.clock)
+        legacy_path = f"/Users/alice/.claude/projects/{PROJECT}/{OTHER_SESSION}.jsonl"
+        digest = "d" * 64
+        legacy_evt = harness_usage.emit_session_binding(
+            self.conn, self.project.id, attempt_id=attempt2.id,
+            native_session_id=OTHER_SESSION, ledger_path=legacy_path,
+            ledger_digest=digest, harness="claude", clock=self.clock)
+        replayed = harness_usage.emit_session_binding(
+            self.conn, self.project.id, attempt_id=attempt2.id,
+            native_session_id=OTHER_SESSION,
+            ledger_path=f"claude-session://{OTHER_SESSION}",
+            ledger_digest=digest, harness="claude", clock=self.clock)
+        self.assertEqual(replayed.event_id, legacy_evt.event_id)
+        # Underlying append-only row is untouched.
+        raw_stored = self.conn.execute(
+            "SELECT payload_json FROM events WHERE event_id=?",
+            (legacy_evt.event_id,),
+        ).fetchone()[0]
+        self.assertEqual(json.loads(raw_stored)["ledger_ref"]["path"], legacy_path)
+
+        # Conflicting replay with a different raw path still raises ConflictError.
+        with self.assertRaises(ConflictError):
+            harness_usage.emit_session_binding(
+                self.conn, self.project.id, attempt_id=attempt2.id,
+                native_session_id=OTHER_SESSION,
+                ledger_path="/Users/bob/.claude/projects/other/file.jsonl",
+                ledger_digest=digest, harness="claude", clock=self.clock)
+
+    def test_m2_cwd_and_attempt_window_cross_checks_initial_and_reconcile(self) -> None:
+        # 1. Cross-project cwd fails closed to ambiguous_session on initial collection.
+        attempt = self._managed_terminal(agent_args=["--model", "claude-opus-5-5"])
+        rollout_path = self.project_dir / f"{SESSION}.jsonl"
+        _write_jsonl(
+            rollout_path,
+            _align_entries(claude_fixtures._session_21353(), cwd="/other/unrelated/project"),
+        )
+        with mock.patch.object(
+            harness_usage, "default_claude_sessions_root",
+            return_value=self.claude_root,
+        ):
+            final = harness_usage.collect_terminal_usage(
+                self.conn, self.project.id, attempt.id,
+                sessions_root=self.root / "codex-unused", clock=self.clock)
+        payload = json.loads(final.payload_json)
+        self.assertEqual(payload["status"], "unavailable")
+        self.assertEqual(payload["reason_code"], "ambiguous_session")
+
+        # 2. Reconcile enforces the same M2 policy: out-of-window timestamps fail closed.
+        # Earlier than started_at - 60s.
+        _write_jsonl(
+            rollout_path,
+            _align_entries(
+                claude_fixtures._session_21353(),
+                cwd=self.project.repo_path,
+                base_time=datetime(2026, 12, 21, 4, 50, 0, tzinfo=timezone.utc),
+            ),
+        )
+        with mock.patch.object(
+            harness_usage, "default_claude_sessions_root",
+            return_value=self.claude_root,
+        ):
+            early = harness_usage.reconcile_terminal_usage(
+                self.conn, self.project.id, attempt.id,
+                sessions_root=self.root / "codex-unused",
+                actor="operator", reason="test early window", clock=self.clock)
+        self.assertEqual(early["status"], "unavailable")
+        self.assertEqual(early["reason_code"], "ambiguous_session")
+
+        # Later than finished_at + 60s (future response).
+        _write_jsonl(
+            rollout_path,
+            _align_entries(
+                claude_fixtures._session_21353(),
+                cwd=self.project.repo_path,
+                base_time=datetime(2026, 12, 21, 5, 20, 0, tzinfo=timezone.utc),
+            ),
+        )
+        with mock.patch.object(
+            harness_usage, "default_claude_sessions_root",
+            return_value=self.claude_root,
+        ):
+            late = harness_usage.reconcile_terminal_usage(
+                self.conn, self.project.id, attempt.id,
+                sessions_root=self.root / "codex-unused",
+                actor="operator", reason="test late window", clock=self.clock)
+        self.assertEqual(late["status"], "unavailable")
+        self.assertEqual(late["reason_code"], "ambiguous_session")
+
+        # Missing cwd on an assistant row fails closed.
+        missing_cwd = _align_entries(
+            claude_fixtures._session_21353(), cwd=self.project.repo_path)
+        for row in missing_cwd:
+            if row.get("type") == "assistant":
+                row.pop("cwd", None)
+                break
+        _write_jsonl(rollout_path, missing_cwd)
+        with mock.patch.object(
+            harness_usage, "default_claude_sessions_root",
+            return_value=self.claude_root,
+        ):
+            no_cwd = harness_usage.reconcile_terminal_usage(
+                self.conn, self.project.id, attempt.id,
+                sessions_root=self.root / "codex-unused",
+                actor="operator", reason="test missing cwd", clock=self.clock)
+        self.assertEqual(no_cwd["status"], "unavailable")
+        self.assertEqual(no_cwd["reason_code"], "ambiguous_session")
+
+        # Subdirectory within project_root and within Attempt window succeeds on reconcile.
+        subdir = str(Path(self.project.repo_path) / "subdir")
+        _write_jsonl(
+            rollout_path,
+            _align_entries(
+                claude_fixtures._session_21353(),
+                cwd=subdir,
+                base_time=datetime(2026, 12, 21, 5, 2, 0, tzinfo=timezone.utc),
+            ),
+        )
+        with mock.patch.object(
+            harness_usage, "default_claude_sessions_root",
+            return_value=self.claude_root,
+        ):
+            ok = harness_usage.reconcile_terminal_usage(
+                self.conn, self.project.id, attempt.id,
+                sessions_root=self.root / "codex-unused",
+                actor="operator", reason="valid subdir and window", clock=self.clock)
+        self.assertEqual(ok["status"], "reconciled")
+        self.assertEqual(ok["total_tokens"], 683)
 
 
 if __name__ == "__main__":

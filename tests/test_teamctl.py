@@ -2006,6 +2006,24 @@ class TeamctlRoutedLaunchArgsTests(unittest.TestCase):
                     "--agent-arg",
                 )
 
+    def test_m5_cloud_routed_refusal_never_echoes_secret_user_args(self) -> None:
+        secret = "sk-ant-SECRET-MARKER-DO-NOT-ECHO-987654321"
+        for kind, (provider, model) in (
+            ("claude", ("anthropic", "claude-test")),
+            ("codex", ("openai", "gpt-test")),
+        ):
+            with self.subTest(kind=kind):
+                with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                    self._build(
+                        kind,
+                        selection=self._selection(kind, provider, model),
+                        user_args=("--api-key", secret),
+                    )
+                message = str(ctx.exception)
+                self.assertIn("--agent-arg", message)
+                self.assertNotIn(secret, message)
+                self.assertNotIn("--api-key", message)
+
     def test_invalid_model_identifier_is_refused_with_zero_effects(self) -> None:
         for model in [
             "-danger", "--model=x", "bad model", "", "bad\nmodel",

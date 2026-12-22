@@ -1015,3 +1015,112 @@ class ClaudeDescriptorTests(ClaudeLedgerCase):
         self.assertFalse(result.available)
         self.assertEqual(result.reason, "ledger_changed")
         self.assertIsNone(result.ledger_digest)
+
+
+class ClaudeD5ASecurityAndDagTests(ClaudeLedgerCase):
+    """D5-A DAG negative cases and M4 usage-complexity resource hardening."""
+
+    def test_sibling_branches_reusing_same_message_id_rejected(self):
+        u1, u2, u3 = _uid(101), _uid(102), _uid(103)
+        usage_1 = _usage_21353(inp=5, out=10)
+        entries = [
+            _route("anthropic"),
+            _graph_node("user", u1, None, "2026-12-21T06:00:00Z"),
+            _assistant_21353(u2, u1, "2026-12-21T06:00:01Z", "msg_dup",
+                             block_index=0, stop_reason="end_turn", usage=usage_1),
+            _assistant_21353(u3, u1, "2026-12-21T06:00:02Z", "msg_dup",
+                             block_index=0, stop_reason="end_turn", usage=usage_1),
+        ]
+        self.write(entries)
+        result = self.read()
+        self.assertFalse(result.available)
+        self.assertEqual(result.reason, "ledger_unattributed")
+
+    def test_closed_message_group_reopened_on_another_branch_rejected(self):
+        u1, u2, u3, u4 = _uid(111), _uid(112), _uid(113), _uid(114)
+        usage_1 = _usage_21353(inp=5, out=10)
+        usage_2 = _usage_21353(inp=6, out=12)
+        entries = [
+            _route("anthropic"),
+            _graph_node("user", u1, None, "2026-12-21T06:00:00Z"),
+            _assistant_21353(u2, u1, "2026-12-21T06:00:01Z", "msg_a",
+                             block_index=0, stop_reason="tool_use", usage=usage_1),
+            _assistant_21353(u3, u2, "2026-12-21T06:00:02Z", "msg_b",
+                             block_index=0, stop_reason="end_turn", usage=usage_2),
+            # Branch back to u1 and attempt to reopen closed msg_a.
+            _assistant_21353(u4, u1, "2026-12-21T06:00:03Z", "msg_a",
+                             block_index=1, stop_reason="tool_use", usage=usage_1),
+        ]
+        self.write(entries)
+        result = self.read()
+        self.assertFalse(result.available)
+        self.assertEqual(result.reason, "ledger_unattributed")
+
+    def test_same_message_id_blocks_on_different_parent_branches_rejected(self):
+        u1, u2, u3, u4 = _uid(121), _uid(122), _uid(123), _uid(124)
+        usage_1 = _usage_21353(inp=5, out=10)
+        entries = [
+            _route("anthropic"),
+            _graph_node("user", u1, None, "2026-12-21T06:00:00Z"),
+            _graph_node("user", u2, u1, "2026-12-21T06:00:01Z"),
+            _assistant_21353(u3, u1, "2026-12-21T06:00:02Z", "msg_split",
+                             block_index=0, stop_reason="end_turn", usage=usage_1),
+            # apiBlockIndex=1 but parentUuid points to u2 instead of u3.
+            _assistant_21353(u4, u2, "2026-12-21T06:00:03Z", "msg_split",
+                             block_index=1, stop_reason="end_turn", usage=usage_1),
+        ]
+        self.write(entries)
+        result = self.read()
+        self.assertFalse(result.available)
+        self.assertEqual(result.reason, "ledger_unattributed")
+
+    def test_early_end_turn_followed_by_trailing_tool_use_contract(self):
+        """Pin §12.79 contract: at least one end_turn suffices for availability."""
+        u1, u2, u3, u4 = _uid(131), _uid(132), _uid(133), _uid(134)
+        usage_1 = _usage_21353(inp=5, out=10)
+        usage_2 = _usage_21353(inp=7, out=14)
+        entries = [
+            _route("anthropic"),
+            _graph_node("user", u1, None, "2026-12-21T06:00:00Z"),
+            _assistant_21353(u2, u1, "2026-12-21T06:00:01Z", "msg_done",
+                             block_index=0, stop_reason="end_turn", usage=usage_1),
+            _graph_node("user", u3, u2, "2026-12-21T06:00:02Z"),
+            _assistant_21353(u4, u3, "2026-12-21T06:00:03Z", "msg_tail_tool",
+                             block_index=0, stop_reason="tool_use", usage=usage_2),
+        ]
+        self.write(entries)
+        result = self.read()
+        self.assertTrue(result.available, result.reason)
+        self.assertEqual(result.response_count, 2)
+        self.assertEqual(result.attested_response_at, "2026-12-21T06:00:03+00:00")
+
+    def test_m4_deeply_nested_and_oversized_usage_fails_closed_ledger_invalid(self):
+        # 1. Exceeds nesting depth bound (_CLAUDE_USAGE_MAX_DEPTH = 16).
+        deep: dict = {"leaf": 1}
+        for _ in range(25):
+            deep = {"nested": deep}
+        entries_deep = _minimal_valid()
+        entries_deep[2]["message"]["usage"]["cache_creation"] = deep
+        self.write(entries_deep)
+        res_deep = self.read()
+        self.assertFalse(res_deep.available)
+        self.assertEqual(res_deep.reason, "ledger_invalid")
+
+        # 2. Exceeds node count bound (_CLAUDE_USAGE_MAX_NODES = 1024).
+        entries_wide = _minimal_valid()
+        entries_wide[2]["message"]["usage"]["iterations"] = [1] * 1200
+        self.write(entries_wide)
+        res_wide = self.read()
+        self.assertFalse(res_wide.available)
+        self.assertEqual(res_wide.reason, "ledger_invalid")
+
+        # 3. Exceeds serialized byte bound (_CLAUDE_USAGE_MAX_BYTES = 65536).
+        entries_big = _minimal_valid()
+        entries_big[2]["message"]["usage"]["service_tier"] = "x" * 70_000
+        self.write(entries_big)
+        res_big = self.read()
+        self.assertFalse(res_big.available)
+        self.assertEqual(res_big.reason, "ledger_invalid")
+
+        # Gate remains closed.
+        self.assertEqual(providers.CLAUDE_COMPATIBLE_VERSIONS, frozenset())

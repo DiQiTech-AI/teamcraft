@@ -403,20 +403,23 @@ class ClaudeUsageApiTests(unittest.TestCase):
         self.assertEqual(dq["exact_only_tokens"]["cache_tokens"], 19509)
 
     def test_collector_to_api_end_to_end_claude_exact_usage(self) -> None:
-        """L1: Real collect_terminal_usage -> SQLite -> QueryService -> HTTP API.
-
-        Note (M2 known boundary): ledger cwd/timestamps are not cross-checked
-        against worktree/Attempt windows; preserved as a manual review residual.
-        """
+        """L1: Real collect_terminal_usage -> SQLite -> QueryService -> HTTP API."""
         claude_root = Path(self.tmp.name).resolve() / "claude_projects"
         project_dir = claude_root / claude_fixtures.PROJECT
         project_dir.mkdir(parents=True)
         os.chmod(claude_root, 0o700)
         os.chmod(project_dir, 0o700)
         rollout_path = project_dir / f"{claude_fixtures.SESSION}.jsonl"
+        entries = json.loads(json.dumps(claude_fixtures._session_21353()))
+        base = datetime(2026, 12, 21, 12, 1, 0, tzinfo=timezone.utc)
+        for idx, row in enumerate(entries):
+            if row.get("type") == "assistant" or (row.get("type") == "user" and "cwd" in row):
+                row["cwd"] = str(self.repo)
+            if "timestamp" in row:
+                row["timestamp"] = (base + timedelta(seconds=idx)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         raw = b"".join(
             json.dumps(item, separators=(",", ":")).encode("utf-8") + b"\n"
-            for item in claude_fixtures._session_21353()
+            for item in entries
         )
         rollout_path.write_bytes(raw)
         os.chmod(rollout_path, 0o600)
@@ -528,6 +531,87 @@ class ClaudeUsageApiTests(unittest.TestCase):
             body["data_quality"]["counts"],
             {"exact": 1, "estimated": 0, "unavailable": 0},
         )
+
+        # M1: None of usage/task-usage/events APIs leak the rollout filesystem path.
+        auth = {"Authorization": f"Bearer {self.token}"}
+        task_usage = self.client.get(
+            f"/api/v1/tasks/{task.id}/usage", headers=auth)
+        self.assertEqual(task_usage.status_code, 200, task_usage.text)
+        events_list = self.client.get(
+            f"/api/v1/events?project_id={self.project.id}", headers=auth)
+        self.assertEqual(events_list.status_code, 200, events_list.text)
+        binding_evt = self.client.get(
+            f"/api/v1/events/{fin_payload['binding_event_id']}", headers=auth)
+        self.assertEqual(binding_evt.status_code, 200, binding_evt.text)
+        for text in (
+            json.dumps(body), task_usage.text, events_list.text, binding_evt.text,
+        ):
+            self.assertNotIn(str(claude_root), text)
+            self.assertNotIn(str(rollout_path), text)
+        self.assertEqual(
+            binding_evt.json()["payload"]["ledger_ref"]["path"],
+            f"claude-session://{claude_fixtures.SESSION}",
+        )
+
+    def test_m1_legacy_claude_session_binding_path_redacted_on_query_without_mutating_db(self) -> None:
+        task, attempt = self._create_attempt("legacy-claude-binding-privacy")
+        legacy_path = (
+            "/Users/alice_private/.claude/projects/"
+            "-Users-alice_private-secret-repo/"
+            f"{claude_fixtures.SESSION}.jsonl"
+        )
+        digest = "e" * 64
+        evt = harness_usage.emit_session_binding(
+            self.conn, self.project.id, attempt_id=attempt.id,
+            native_session_id=claude_fixtures.SESSION,
+            ledger_path=legacy_path, ledger_digest=digest,
+            harness="claude", clock=self.clock,
+        )
+        # Also create a codex binding to ensure non-Claude bindings stay intact.
+        task_codex, attempt_codex = self._create_attempt("codex-binding-unchanged")
+        codex_path = "/Users/codex_user/.codex/sessions/2026/12/21/rollout-1.jsonl"
+        codex_evt = harness_usage.emit_session_binding(
+            self.conn, self.project.id, attempt_id=attempt_codex.id,
+            native_session_id=claude_fixtures.OTHER_SESSION,
+            ledger_path=codex_path, ledger_digest="f" * 64,
+            harness="codex", clock=self.clock,
+        )
+
+        # QueryService DTO redacts legacy Claude path.
+        single = self.service.get_event(evt.event_id)
+        self.assertEqual(
+            single["payload"]["ledger_ref"]["path"],
+            f"claude-session://{claude_fixtures.SESSION}",
+        )
+        self.assertEqual(single["payload"]["ledger_ref"]["digest"], digest)
+        self.assertNotIn("alice_private", json.dumps(single))
+
+        # HTTP Event API list and single endpoints also redact legacy Claude path.
+        auth = {"Authorization": f"Bearer {self.token}"}
+        res_single = self.client.get(f"/api/v1/events/{evt.event_id}", headers=auth)
+        self.assertEqual(res_single.status_code, 200, res_single.text)
+        self.assertNotIn("alice_private", res_single.text)
+        self.assertEqual(
+            res_single.json()["payload"]["ledger_ref"]["path"],
+            f"claude-session://{claude_fixtures.SESSION}",
+        )
+        res_list = self.client.get(
+            f"/api/v1/events?project_id={self.project.id}&kind=usage.session_binding",
+            headers=auth,
+        )
+        self.assertEqual(res_list.status_code, 200, res_list.text)
+        self.assertNotIn("alice_private", res_list.text)
+
+        # Codex binding is unchanged.
+        codex_dto = self.service.get_event(codex_evt.event_id)
+        self.assertEqual(codex_dto["payload"]["ledger_ref"]["path"], codex_path)
+
+        # Underlying append-only SQLite event was NOT mutated.
+        raw_db = self.conn.execute(
+            "SELECT payload_json FROM events WHERE event_id=?",
+            (evt.event_id,),
+        ).fetchone()[0]
+        self.assertEqual(json.loads(raw_db)["ledger_ref"]["path"], legacy_path)
 
 
 if __name__ == "__main__":

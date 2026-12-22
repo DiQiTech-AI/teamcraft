@@ -2420,9 +2420,8 @@ def build_routed_launch_args(
     # trusted parameter is generated.
     if user_args:
         raise TeamctlError(
-            "routed cloud launches do not accept user --agent-arg"
-            f" (refused: {list(user_args)!r}); the route decision already"
-            " fixes the model, provider, and session"
+            "routed cloud launches do not accept user --agent-arg;"
+            " the route decision already fixes the model, provider, and session"
         )
     if kind == "codex":
         args = [*launch_agent_args(role, kind, user_args), "-m", selection.model]
