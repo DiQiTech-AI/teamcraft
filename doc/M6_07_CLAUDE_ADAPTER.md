@@ -2,13 +2,13 @@
 
 | 字段 | 值 |
 |---|---|
-| 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。E3–E6 证据绑定 2.1.348。2.1.353 仅在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76）。§12.80 已离线完成 Phase-2 Claude worker 终结用量采集、界面显示与预算扣减。**§12.82 更新**：用户授权的 Claude Code 2.1.353 主项目 worker 已产生真实 `exact` Claude 用量，交互转录的单根分支 DAG 与遗留元数据兼容修复为 `b41359e`，Classic Web 已显示该行。门禁仍关闭，云侧仍 PENDING。 |
-| A4 云路径 | **PENDING**。§12.77 设计评审已完成，采用 D1–D4 方案 A。§12.79 记录了 Slice 1 真实格式 Phase-1 reader 的实现。§12.82 的主项目 worker 在修复后完成真实终结采集并在 Classic Web 可见，`usage-2772cbaf…` 为 `exact`。独立人类安全评审与签字、版本契约/门禁开放、真实云 E2E 与独立账单对账仍 PENDING。`CLAUDE_COMPATIBLE_VERSIONS` 仍为空，独立 harness 与云路由门禁关闭。 |
+| 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-22 的 D5-C（`1410941` + M1/L1 补强，§12.86）已将 `CLAUDE_COMPATIBLE_VERSIONS` 精确 pin 为 `2.1.348 (Claude Code)` 与 `2.1.353 (Claude Code)`，强制 Skill/协议校验并 fail-closed 拒绝未列版本。2.1.348 已完成 E1–E8 契约验证（§12.74/§12.75）。2.1.353 已完成直接 CLI E1/E2（§12.76），以及隔离/主项目真实 worker smoke 与 Phase-2 exact 用量采集（§12.81/§12.82），尚未在该版本复跑完整正式成员 E3–E8。独立只读 CTO 对 `1410941` 给出 CONDITIONAL PASS，M1/L1 已落实。 |
+| A4 云路径 | **PENDING**。D5-C 精确版本门已开放，D6 真实 Claude cloud transport E2E 仍未执行且须独立授权云预算与调用，真实云端 attestation contract E2E 仍 PENDING。`event_stream` 与 `prompt_ack` 保持 `unknown`，无 host-trusted receipt。本地 JSONL 为弱信任证据，费用仅为 estimated，严格账单成本为 NULL。 |
 | 路线图条目 | M0 review §9.6 M6-06（Claude 行已转 M6-07，§12.46）；依赖 M1-08、M2-09、M3-06、M4-04、M5-03 |
 | 真实 Claude leg | M0 评审 §12.74。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实云端 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。 |
 | 历史暂停记录 | **`DEFERRED`（2026-12-20 用户确认暂不做；本机 Claude Code `no_credential` / `"Not logged in · run /login"`，E2–E6 真实云端 leg 当时待操作者登录后重启；见第 4、5 节）** |
 | 协议 | `protocol_version=1.1.0`，`sha256=256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451` |
-| 记录基线 | `main` @ `c97f4ad`（前次基线 `b32330f`，历史初始登记：`1b52ea2` / 2026-11-27）；更新时间 2026-12-21 |
+| 记录基线 | D5-C `1410941` 与 M0 review §12.86（前次基线 `c97f4ad`，历史初始登记：`1b52ea2` / 2026-11-27）；更新时间 2026-12-22 |
 | 相关历史文档 | `doc/M6_06_HARNESS_READINESS.md`（M6-06 就绪计划，作为前序证据保留，不改写） |
 
 **初始登记口径（历史）**：M6-06 已按路径 B 关闭（OpenCode + Codex 真实 local-only leg PASS；Claude 延期，`pending:PG-1`，见 §12.45）。本文件记录 M6-07 的范围、安装布局、发现/漂移校验、当前 Phase 0/1 真实环境事实、退出条件与降级规则，供后续实现与独立验收引用。**本文件不声称真实 Claude leg（E2–E6）已发现、已初始化、已派工、已 Wake、已验证或已通过，也不替代任何测试或操作者验收。**
@@ -102,11 +102,13 @@
 
 ---
 
-## 4. 当前状态（2026-12-21）
+## 4. 当前状态（2026-12-22）
 
 M0 评审 §12.74 记录了两次独立测试。直接 CLI 的 `skill_listing` 包含两项项目技能。正式 CEO `claude_ceo_m607` 以 native 身份初始化（`assumed_default`，无 host-trusted receipt），处理 Wake 至 `processed`。Dev `dev_e6_agy2` 首次通过的交付对应 Task `6228e80f…`、提交 `8057b174`。此前 Task `9f14b45a…` 因未授权的字节码缓存进入 `needs_human`，新 Task 使用 `-B` 通过验证。直接启动未扩大 router/probe 版本契约。
 
-同日 E7/E8 补跑通过（§12.75）。§12.76 仅确认 2.1.353 在隔离临时项目通过直接 CLI E1/E2 最小发现复验，未跑正式成员 E3–E6，也未在该版本复跑 E7/E8。E3–E6 仍绑定 2.1.348，兼容版本列表为空，门禁关闭，云侧仍 PENDING。
+同日 E7/E8 补跑通过（§12.75）。因此 `2.1.348 (Claude Code)` 的证据覆盖 E1–E8 契约验证，并包含 real/mock 分栏。`2.1.353 (Claude Code)` 的证据覆盖 §12.76 直接 CLI E1/E2，以及 §12.81/§12.82 的隔离与主项目真实 worker smoke / Phase-2 exact 用量采集，尚未在该版本复跑完整正式成员 E3–E8。
+
+§12.86 登记 D5-C 提交 `1410941` 与本轮 M1/L1 补强。`CLAUDE_COMPATIBLE_VERSIONS` 已精确 pin 上述两个完整版本字符串，Skill/协议校验继续强制，所有未列版本 fail-closed。独立只读 `cto_d5c_astra` 对 `1410941` 给出 CONDITIONAL PASS，M1/L1 已落实。A4 整体仍 PENDING，D6 真实 Claude cloud transport E2E 与真实云端 attestation contract E2E 仍 PENDING。`event_stream` / `prompt_ack` 保持 `unknown`，无 host-trusted receipt。
 
 ### 4.1 初始状态（2026-11-27，历史快照）
 

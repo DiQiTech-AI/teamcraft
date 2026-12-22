@@ -2927,3 +2927,40 @@ GitHub Actions run `50763904351` @ `6067359`（含 `35d8417`）的 package 通�
 
 - **A4 仍为 PENDING**：Slice 1、Slice 2 人类签字、D5-A/D5-B 离线准备已完成；**D5-C（版本门开放，`CLAUDE_COMPATIBLE_VERSIONS` 仍为 `frozenset()`）与 D6（真实 Claude cloud transport E2E，须独立授权云预算）仍未执行**。
 - **A5 BLOCKED**，**M5-06 真实本地 2-bit 对照 DEFERRED**，**独立供应商账单对账 DEFERRED / ACCEPTED LIMITATION**，**GAP-7 OPEN**，**M2–M6 34/34 里程碑统计不变**；CI 绿灯仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。
+
+### 12.86 A4 D5-C 精确版本门、独立 CTO 复核与台账同步（2026-12-22）
+
+#### D5-C 版本门实现与复核跟随修复
+
+- 提交 `1410941`（`feat: pin Claude Code 2.1.348 and 2.1.353 exact contract versions (A4 D5-C)`，8 文件 +376/-260）将 `CLAUDE_COMPATIBLE_VERSIONS` 从 `frozenset()` 精确 pin 为 `{"2.1.348 (Claude Code)", "2.1.353 (Claude Code)"}`。`CLAUDE_CONTRACT_REQUIRES_SKILL = True` 持续强制，并要求 7 个受管组件均通过防符号链接、无 `.agents/` 回退校验。`event_stream` 与 `prompt_ack` 保持 `unknown`。云端环境守卫、scheduled transport 门禁不变，`tests/test_m606_runner.py` 保留 `pending:PG-1`。
+- 本轮跟随修复落实 CTO 的 M1 与 L1。`teamcraft/providers.py` 注释现已区分两个版本的验证深度，`tests/test_providers_m501.py` 补齐前缀 `2.1.35`、通配符 `2.1.*` 与额外后缀 `2.1.353 (Claude Code) extra` 的 fail-closed 拒绝用例，并断言两项未测能力保持 `unknown`。
+
+#### 独立开门决策与双版本证据边界
+
+- D5-C 是独立决策。§12.85 的 Slice 2 人类安全签字不包含 D5-C 开门，也不包含 D6 云端调用授权。
+- `2.1.348 (Claude Code)` 已完成 E1–E8 完整契约实测，含 real/mock 分栏，见 §12.74/§12.75。
+- `2.1.353 (Claude Code)` 已完成直接 CLI E1/E2 最小发现复验（§12.76），以及隔离和主项目真实 worker smoke / Phase-2 exact 用量采集（§12.81/§12.82）。该版本尚未复跑完整正式成员 E3–E8。
+- 未列入精确集合的版本，包括裸数字 `2.1.348` / `2.1.353`、未来版本、前缀、通配符与额外后缀，均 fail-closed 为 `unsupported`。
+
+#### 独立只读 CTO 复核
+
+- `cto_d5c_astra`（Codex `gpt-6.3-astra`，session `01a29e29-b0a7-7733-aaca-523d8a33398d`）对 `1410941` 的全部 8 个文件完成独立只读复核，结论为 **CONDITIONAL PASS**（0 Critical、0 High、1 Medium M1、1 Low L1）。9 项安全不变量全部 PASS，Ruff 8 文件 PASS，注入 runner 独立探测 8/8 PASS。完整 unittest 受只读沙箱与测试包遮蔽阻断，该限制已明确标注。
+- M1 与 L1 已由本轮 `dev_d5c_astra`（Codex `gpt-6.3-astra`，session `01a29e36-0b0e-7512-9f9d-ece15b1c9bf8`）落实，Dev 沙箱自检通过 Ruff、83 项定向测试与 `git diff --check`。
+- CEO 合并复核补跑完整离线回归：`tests.test_providers_m501`、`tests.test_providers_attested`、`tests.test_m607_claude_discovery`、`tests.test_claude_attestation`、`tests.test_claude_usage`、`tests.test_b3_cloud_transport`、`tests.test_ceo_initialization_m208`、`tests.test_m606_runner`、`tests.test_teamctl` 共 **383/383 OK**（95.7s），Skill 契约套件 **145/145 OK**（33.2s），合计 **528/528 OK**；`ruff check` 与 `git diff --check` 均通过。CTO 所列转 PASS 条件（修正源码注释、完成文档登记、取得完整离线定向回归通过证据）已全部满足。
+
+#### CI 证据（测试级）
+
+- GitHub Actions run `51048654225` @ `1410941` **4/4 全绿**。
+  - `ubuntu-latest / Python 3.10 (M1-07 gate)` 核心 `2548` OK（skipped=8，321.3s），Skill `145/145` OK，隔离安装器 smoke `145/145` OK，总耗时 7m05s。
+  - `ubuntu-latest / Python 3.13 (baseline)` 核心 `2548` OK（skipped=8，301.4s），Skill `145/145` OK，隔离安装器 smoke `145/145` OK，总耗时 6m29s。
+  - `macos-latest / Python 3.13 (baseline)` 核心 `2548` OK（skipped=5，745.0s），Skill `145/145` OK，隔离安装器 smoke `145/145` OK，总耗时 14m22s。
+  - `package (ubuntu-latest, Python 3.13)` OK（14s）。
+  - 三个测试腿均另通过 Ruff 与 `node --check`。
+- 本轮 M1/L1 补强与文档提交尚未推送至 CI，推送后须关注新 CI 结果。上述 CI 仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。
+
+#### 治理与未声称边界
+
+- **A4 整体仍 PENDING**。**D6 真实 Claude cloud transport E2E PENDING**，须独立授权云预算与调用。**真实云端 attestation contract E2E PENDING**。
+- `event_stream` 与 `prompt_ack` 保持 `unknown`，无 host-trusted receipt。
+- 本地 JSONL 仍属弱信任证据，费用为 `estimated`，严格账单成本为 `NULL`。
+- **A5 BLOCKED**，**M5-06 真实本地 2-bit 对照 DEFERRED**，**独立供应商账单对账 DEFERRED / ACCEPTED LIMITATION**，**GAP-7 OPEN**，**M2–M6 34/34 里程碑统计不变**。

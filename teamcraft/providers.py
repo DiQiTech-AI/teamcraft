@@ -33,9 +33,14 @@ HEALTH_STATES = frozenset({"healthy", "unhealthy", "unknown", "unsupported"})
 CAPABILITY_STATES = frozenset({"supported", "unsupported", "unknown"})
 DEFAULT_TTL_SECONDS = 300
 MAX_HARNESS_VERSION_OUTPUT_BYTES = 4096
-#: Exact Claude Code releases independently verified against the adapter
-#: contract (E1-E8).  Unlisted versions (including bare numeric strings such
-#: as ``"2.1.348"`` / ``"2.1.353"``, future releases, prefixes, or wildcards)
+#: Exact Claude Code releases pinned to their verified adapter scope:
+#: ``"2.1.348 (Claude Code)"`` completed E1-E8 contract verification with
+#: real/mock separation (sections 12.74/12.75); ``"2.1.353 (Claude Code)"``
+#: completed direct-CLI E1/E2 discovery plus isolated/main-project real worker
+#: smoke and Phase-2 exact usage collection (sections 12.76/12.81/12.82), but
+#: has not rerun the full formal-member E3-E8 suite.  Unlisted versions
+#: (including bare numeric strings such as ``"2.1.348"`` / ``"2.1.353"``,
+#: future releases, prefixes, wildcards, or additional suffixes)
 #: fail closed as ``unsupported`` even when observed; Skill/protocol validation
 #: remains required (:data:`CLAUDE_CONTRACT_REQUIRES_SKILL`) and
 #: ``event_stream`` / ``prompt_ack`` stay ``"unknown"``.

@@ -44,6 +44,7 @@
 
 ### Changed
 
+- §12.86（`1410941` 及本轮补强）A4 D5-C 精确 pin Claude Code `2.1.348 (Claude Code)` 与 `2.1.353 (Claude Code)` 契约版本，持续强制 Skill/协议校验并 fail-closed 拒绝所有未列版本。`event_stream` 与 `prompt_ack` 保持 `unknown`。本轮补强区分双版本验证深度，并补齐前缀、通配符与额外后缀拒绝测试。
 - §12.85（`fa73ff2`）Claude 用量绑定改用逻辑引用，读取旧路径时脱敏，采集与补采均校验工作目录和时间窗。摘要改用有界迭代。
 - §12.83（`a74facf`）双端 Usage 每页 200 条，支持前后翻页，token 数以 K/M/B/T 缩写，API 保留精确值。模型费用沿用 `openrouter-2026-12-18` 默认价与版本，项目调整仅重算估算。
 - Claude 交互会话（§12.82，`b41359e`）允许同一会话内的单根分支 DAG 和 file-history-delta，忽略 wireIngestContext 的值。主项目补采得到 25 次响应、15601 个非缓存输入输出 tokens，缓存读取 1312472 单列。
@@ -70,6 +71,7 @@
 
 ### Docs
 
+- §12.86 登记 D5-C 独立只读 CTO 复核。`cto_d5c_astra` 对 `1410941` 给出 CONDITIONAL PASS，M1/L1 随后已修复。同步 GitHub Actions run `51048654225` 4/4 全绿、2548 项核心测试及双版本实测边界。2.1.348 已覆盖 E1–E8，2.1.353 已覆盖直接 CLI E1/E2、真实 worker smoke 与 Phase-2 exact 用量采集，尚未复跑完整正式成员 E3–E8。
 - §12.85 登记 A4 Slice 2 人类签字、D5-A/D5-B 离线验证和 A7 方式 1 隔离 HTTP/CLI/Wake 接管证据。A4 仍 PENDING，D5-C 与 D6 未执行，A7 真实云端接管仍 PENDING。
 - §12.83 登记 CEO 复跑结果（A7 5 项及回归 79 项、Usage 112 项、费用修复后含双端 Chrome 148 项、M3-06 21 项）。OpenCode Qwen4 独立审查均为有条件通过，Usage 112/112、A7 5/5，费用修复前 144/144 及合成检查 38/38。
 - §12.82 登记主项目补采事件、API 与 Classic Chrome/CDP 只读核验。CEO 三组复跑分别通过 216、21、176 项，atower Qwen4 独立复验通过 216/216 与合成检查 11/11。
@@ -94,6 +96,7 @@
 
 ### Notes
 
+- **2026-12-22（§12.86）** D5-C 已独立开门，但 A4 整体仍 PENDING，D6 真实 Claude cloud transport E2E 与真实云端 attestation contract E2E 仍 PENDING，且须独立授权云预算与调用。§12.85 的人类安全签字不包含 D5-C 开门或 D6 授权。A5 BLOCKED、GAP-7 OPEN、M5-06 真实本地 2-bit 对照与独立供应商账单对账仍 DEFERRED，34/34 不变。本地 JSONL 仍属弱信任，严格账单成本为 NULL，无 host-trusted receipt。
 - **2026-12-21（§12.83）** A7 部分通过，真实样本仍为 `needs_human` v2、0 Attempt，完整人工接管与云 E2E 待验。A4 PENDING，双门禁关闭。主项目未写费用文件，估算未经供应商对账，正式 cloud-vs-mixed 对照 PENDING。A5 BLOCKED、M5-06 真实本地 2-bit 对照 DEFERRED、GAP-7 OPEN、34/34 不变。本轮 CI 尚未全部验证。
 - **2026-12-21（§12.82）** A7 部分通过，真实样本仍为 needs_human v2、0 Attempt，完整人工接管与云 E2E 待验。A4 PENDING，双门禁关闭，账单成本 NULL，Web 费用为估算，独立对账及正式 cloud-vs-mixed 对照待验。GAP-7 OPEN，34/34 不变。三个提交登记时未推送，无新 CI 结论。
 - **2026-12-21（§12.81）** 隔离 smoke 未改主库或主 Web 数据。已停止隔离 API 并关闭两个 smoke pane，保留隔离目录和脱敏响应供复核。A4 仍 PENDING。

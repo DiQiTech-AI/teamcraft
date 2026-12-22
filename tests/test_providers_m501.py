@@ -533,6 +533,9 @@ class ClaudeProbeM606P1Tests(unittest.TestCase):
         "2.1.354 (Claude Code)",
         "2.1.348",
         "2.1.353",
+        "2.1.35",
+        "2.1.*",
+        "2.1.353 (Claude Code) extra",
         "3.0.0 (Claude Code)",
     )
 
@@ -705,7 +708,14 @@ class ClaudeProbeM606P1Tests(unittest.TestCase):
                 unlisted = providers.probe_harness("claude", self.repo, runner=unlisted_run,
                                                   clock=self.clock)
                 self.assertEqual(unlisted.health, "unsupported")
-                self.assertEqual(unlisted.reason_code, "adapter_pending_version_seen")
+                expected_reason = (
+                    "version_unparsable"
+                    if rejected == "2.1.*"
+                    else "adapter_pending_version_seen"
+                )
+                self.assertEqual(unlisted.reason_code, expected_reason)
+                self.assertEqual(unlisted.capabilities["event_stream"], "unknown")
+                self.assertEqual(unlisted.capabilities["prompt_ack"], "unknown")
                 self.assertFalse(unlisted.effective_health(now=self.clock.now())["healthy"])
 
     def test_contract_version_without_skill_or_with_drifted_or_symlinked_skill_stays_unsupported(self) -> None:
