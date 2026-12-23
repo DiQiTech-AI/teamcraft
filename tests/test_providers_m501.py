@@ -793,6 +793,70 @@ class ClaudeProbeM606P1Tests(unittest.TestCase):
             snapshot.effective_health(now=self.clock.now())["reason_code"],
             "adapter_pending_version_seen")
 
+    def test_omlx_probe_supports_custom_provider_name_and_rejects_reserved(self) -> None:
+        body = json.dumps({"version": "1.0", "data": [{"id": "qwen4-35b-a3b"}]}).encode()
+        default_snap = providers.probe_omlx(
+            "http://127.0.0.1:8080/v1",
+            getter=lambda url, timeout: (200, body),
+            clock=self.clock,
+        )
+        self.assertEqual(default_snap.name, "omlx")
+
+        custom_snap = providers.probe_omlx(
+            "http://127.0.0.1:8080/v1",
+            provider_name="razer",
+            getter=lambda url, timeout: (200, body),
+            clock=self.clock,
+        )
+        self.assertEqual(custom_snap.entity_type, "provider")
+        self.assertEqual(custom_snap.name, "razer")
+        self.assertEqual(custom_snap.provider, "openai_compatible")
+        self.assertEqual(custom_snap.models, ("qwen4-35b-a3b",))
+        self.assertEqual(custom_snap.health, "healthy")
+
+        inf_body = json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode()
+        default_inf = providers.probe_omlx_inference(
+            "http://127.0.0.1:8080/v1",
+            model="qwen4-35b-a3b",
+            poster=lambda url, payload, timeout: (200, inf_body),
+            clock=self.clock,
+        )
+        self.assertEqual(default_inf.name, "omlx-inference")
+        self.assertEqual(default_inf.provider, "omlx")
+
+        custom_inf = providers.probe_omlx_inference(
+            "http://127.0.0.1:8080/v1",
+            model="qwen4-35b-a3b",
+            provider_name="razer",
+            poster=lambda url, payload, timeout: (200, inf_body),
+            clock=self.clock,
+        )
+        self.assertEqual(custom_inf.name, "razer-inference")
+        self.assertEqual(custom_inf.provider, "razer")
+        self.assertEqual(custom_inf.health, "healthy")
+
+        for bad in (
+            "", "Razer", "../bad", "bad/name", "has space", "a" * 33,
+            "openai", "anthropic", "deepseek", "openrouter", "google", "gemini",
+            "claude", "codex", "opencode", "agy", "my_secret", "api_key",
+        ):
+            with self.subTest(provider_name=bad):
+                with self.assertRaises(ValidationError):
+                    providers.probe_omlx(
+                        "http://127.0.0.1:8080/v1",
+                        provider_name=bad,
+                        getter=lambda url, timeout: (_ for _ in ()).throw(AssertionError("must not fetch")),
+                        clock=self.clock,
+                    )
+                with self.assertRaises(ValidationError):
+                    providers.probe_omlx_inference(
+                        "http://127.0.0.1:8080/v1",
+                        model="qwen4-35b-a3b",
+                        provider_name=bad,
+                        poster=lambda url, payload, timeout: (_ for _ in ()).throw(AssertionError("must not post")),
+                        clock=self.clock,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

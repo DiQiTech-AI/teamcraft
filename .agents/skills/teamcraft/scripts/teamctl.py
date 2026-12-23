@@ -2851,10 +2851,13 @@ def providers_probe(args: argparse.Namespace) -> int:
         )
     if options and (
         getattr(args, "harness", None) or hasattr(args, "omlx_url")
+        or hasattr(args, "provider_name")
         or getattr(args, "inference", False) or getattr(args, "inference_model", None) is not None
     ):
         raise TeamctlError(f"{options[0]} cannot be combined with other probes")
 
+    has_provider_name = hasattr(args, "provider_name")
+    provider_name = getattr(args, "provider_name", "omlx")
     inference = bool(getattr(args, "inference", False))
     inference_model = getattr(args, "inference_model", None)
     if inference != (inference_model is not None):
@@ -2866,6 +2869,16 @@ def providers_probe(args: argparse.Namespace) -> int:
             "providers-probe requires a current TeamCraft core with M5-01"
             " providers; refresh the bundled core"
         )
+    if has_provider_name:
+        if not hasattr(_providers, "_validate_local_provider_name"):
+            raise TeamctlError(
+                "providers-probe --provider-name requires a current TeamCraft core;"
+                " refresh the bundled core"
+            )
+        try:
+            provider_name = _providers._validate_local_provider_name(provider_name)
+        except _CoreError as exc:
+            raise TeamctlError(f"invalid --provider-name: {exc}") from exc
     if ((agy_transcript is not None or "agy" in (getattr(args, "harness", None) or ()))
             and not hasattr(_providers, "AGY_COMPATIBLE_VERSIONS")):
         raise TeamctlError(
@@ -2958,9 +2971,12 @@ def providers_probe(args: argparse.Namespace) -> int:
                 )
             snapshots.append(item)
 
+        omlx_url = getattr(args, "omlx_url", "http://127.0.0.1:8000/v1")
         try:
-            omlx = _providers.probe_omlx(
-                getattr(args, "omlx_url", "http://127.0.0.1:8000/v1")
+            omlx = (
+                _providers.probe_omlx(omlx_url, provider_name=provider_name)
+                if has_provider_name
+                else _providers.probe_omlx(omlx_url)
             )
         except _CoreError as exc:
             raise TeamctlError(f"cannot probe oMLX: {exc}") from exc
@@ -2975,9 +2991,14 @@ def providers_probe(args: argparse.Namespace) -> int:
                     f" (observed: {', '.join(omlx.models) or 'none'})"
                 )
             try:
-                inference_snapshot = _providers.probe_omlx_inference(
-                    getattr(args, "omlx_url", "http://127.0.0.1:8000/v1"),
-                    model=inference_model,
+                inference_snapshot = (
+                    _providers.probe_omlx_inference(
+                        omlx_url, model=inference_model, provider_name=provider_name,
+                    )
+                    if has_provider_name
+                    else _providers.probe_omlx_inference(
+                        omlx_url, model=inference_model,
+                    )
                 )
             except _CoreError as exc:
                 raise TeamctlError(
@@ -3258,27 +3279,72 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
                 except _CoreError as exc:
                     raise TeamctlError("cloud_approval_invalid") from exc
                 config = _scheduler.get_cloud_budget(conn, project_id)
-                if (not grant or not config or not config.enabled
-                        or _scheduler._local_redirect(conn, grant)):
-                    raise TeamctlError("cloud_intent_inactive")
-                if grant.projected is None:
-                    raise TeamctlError("cloud_reapproval_required")
-                selection = grant.approval.selection
-                if attempt and _scheduler.get_reserved_cloud_selection(
-                        conn, project_id, attempt_id) != selection:
-                    raise TeamctlError("cloud_intent_inactive")
+                has_active_grant = bool(grant and not _scheduler._local_redirect(conn, grant))
+                if has_active_grant:
+                    if not config or not config.enabled:
+                        raise TeamctlError("cloud_intent_inactive")
+                    if grant.projected is None:
+                        raise TeamctlError("cloud_reapproval_required")
+                    is_cloud = True
+                    selection = grant.approval.selection
+                    if attempt and _scheduler.get_reserved_cloud_selection(
+                            conn, project_id, attempt_id) != selection:
+                        raise TeamctlError("cloud_intent_inactive")
+                else:
+                    is_cloud = False
+                    selection = None
+                    if attempt:
+                        selection = _scheduler.get_reserved_local_selection(
+                            conn, project_id, attempt_id)
+                        if selection is None:
+                            raise TeamctlError("cloud_intent_inactive")
         finally:
             conn.close()
         canonical = root / RUNTIME_DIRECTORY_NAME / _dispatch_routing.CATALOG_FILENAME
-        if ((args.route_risk and args.route_risk != task.risk)
-                or (args.route_tag and sorted(set(args.route_tag)) != grant.binding["tags"])
-                or _route_catalog_path(args, root).resolve() != canonical.resolve()):
-            raise TeamctlError("scheduled cloud launch refuses route overrides")
-        if args.kind is not None and args.kind != selection.harness:
-            raise TeamctlError("--kind does not match the approved cloud selection")
-        _worker_core(args.role, selection.harness)
-        build_routed_launch_args(root, role=args.role, kind=selection.harness,
-                                 user_args=args.agent_arg, selection=selection, cloud=True)
+        if is_cloud:
+            if ((args.route_risk and args.route_risk != task.risk)
+                    or (args.route_tag and sorted(set(args.route_tag)) != grant.binding["tags"])
+                    or _route_catalog_path(args, root).resolve() != canonical.resolve()):
+                raise TeamctlError("scheduled cloud launch refuses route overrides")
+            if args.kind is not None and args.kind != selection.harness:
+                raise TeamctlError("--kind does not match the approved cloud selection")
+            _worker_core(args.role, selection.harness)
+            build_routed_launch_args(root, role=args.role, kind=selection.harness,
+                                     user_args=args.agent_arg, selection=selection, cloud=True)
+            local_tags: tuple[str, ...] = ()
+        else:
+            if ((args.route_risk and args.route_risk != task.risk)
+                    or _route_catalog_path(args, root).resolve() != canonical.resolve()):
+                raise TeamctlError("scheduled cloud launch refuses route overrides")
+            if args.agent_arg:
+                raise TeamctlError("scheduled local launch refuses user --agent-arg")
+            local_tags = tuple(sorted(set(args.route_tag or ())))
+            if not attempt:
+                if not canonical.is_file():
+                    raise TeamctlError("cloud_intent_inactive")
+                catalog = _dispatch_routing.load_catalog(canonical)
+                conn = store._connect()
+                try:
+                    with _storage.transaction(conn, immediate=False):
+                        try:
+                            outcome = _dispatch_routing.decide(
+                                conn, project_id, catalog=catalog, risk=task.risk,
+                                tags=local_tags,
+                            )
+                        except _dispatch_routing.RouteUnavailable as exc:
+                            raise TeamctlError(f"cloud_intent_inactive: {exc.reason_code}") from exc
+                finally:
+                    conn.close()
+                if outcome.locality != "local" or outcome.decision.selection is None:
+                    raise TeamctlError("local_route_requires_cloud_approval")
+                selection = outcome.decision.selection
+            else:
+                catalog = ()
+            if args.kind is not None and args.kind != selection.harness:
+                raise TeamctlError("--kind does not match the routed local selection")
+            _worker_core(args.role, selection.harness)
+            build_routed_launch_args(root, role=args.role, kind=selection.harness,
+                                     user_args=(), selection=selection, cloud=False)
         state = store.read_unlocked() or {}
         existing = state.get("members", {}).get(args.name)
         if existing:
@@ -3289,10 +3355,17 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
                 return _resume_operation(argparse.Namespace(
                     **vars(args), prompt_action="inspect", split_action="inspect"))
         if attempt and attempt.status != "created":
-            raise TeamctlError("existing cloud Attempt requires inspection")
+            raise TeamctlError(
+                "existing cloud Attempt requires inspection"
+                if is_cloud else "existing local Attempt requires inspection"
+            )
         # A committed reservation never needs a new catalog or route decision.
-        catalog = () if attempt else _dispatch_routing.load_catalog(canonical)
-        transports = _cloud_runtime_transports(selection.harness)
+        if is_cloud:
+            catalog = () if attempt else _dispatch_routing.load_catalog(canonical)
+            transports = _cloud_runtime_transports(selection.harness)
+        else:
+            transports = ()
+            preflight_kind(selection.harness)
         ensure_live_name_available(args.name)
         session = current_session_identity()
         parent = resolve_pane(args.from_pane)
@@ -3305,18 +3378,31 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
                 try:
                     with _storage.transaction(conn):
                         latest = _scheduler._latest_cloud_grant(conn, project_id, task_id)
-                        config = _scheduler.get_cloud_budget(conn, project_id)
-                        if (latest != grant or not config or not config.enabled
-                                or _scheduler._local_redirect(conn, grant)):
-                            raise TeamctlError("cloud_intent_inactive")
-                        result = _scheduler.dispatch_ready(
-                            conn, project_id, lease, concurrency_limit=args.concurrency_limit,
-                            catalog=catalog, transports=transports, only_task_id=task_id)
-                        if result.attempts:
-                            attempt_id = result.attempts[0].id
-                            if _scheduler.get_reserved_cloud_selection(
-                                    conn, project_id, attempt_id) != selection:
-                                raise TeamctlError("approval_target_mismatch")
+                        if is_cloud:
+                            config = _scheduler.get_cloud_budget(conn, project_id)
+                            if (latest != grant or not config or not config.enabled
+                                    or _scheduler._local_redirect(conn, grant)):
+                                raise TeamctlError("cloud_intent_inactive")
+                            result = _scheduler.dispatch_ready(
+                                conn, project_id, lease, concurrency_limit=args.concurrency_limit,
+                                catalog=catalog, transports=transports, only_task_id=task_id)
+                            if result.attempts:
+                                attempt_id = result.attempts[0].id
+                                if _scheduler.get_reserved_cloud_selection(
+                                        conn, project_id, attempt_id) != selection:
+                                    raise TeamctlError("approval_target_mismatch")
+                        else:
+                            if latest and not _scheduler._local_redirect(conn, latest):
+                                raise TeamctlError("cloud_intent_inactive")
+                            result = _scheduler.dispatch_ready(
+                                conn, project_id, lease, concurrency_limit=args.concurrency_limit,
+                                catalog=catalog, route_local=True, local_tags=local_tags,
+                                only_task_id=task_id)
+                            if result.attempts:
+                                attempt_id = result.attempts[0].id
+                                if _scheduler.get_reserved_local_selection(
+                                        conn, project_id, attempt_id) != selection:
+                                    raise TeamctlError("local_route_target_mismatch")
                 finally:
                     conn.close()
                 if not attempt_id:
@@ -3395,8 +3481,13 @@ def launch_reserved(
         if normalized != task_ownership:
             raise TeamctlError("reserved Task ownership is not canonical")
         selection = _scheduler.get_reserved_cloud_selection(conn, project_id, attempt_id)
+        local_selection = None
         if selection:
             _scheduler.validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease)
+        else:
+            local_selection = _scheduler.get_reserved_local_selection(conn, project_id, attempt_id)
+        routed_selection = selection or local_selection
+        if routed_selection:
             if conn.execute(
                     "SELECT 1 FROM members WHERE attempt_id=? UNION ALL "
                     "SELECT 1 FROM commands WHERE kind IN (?,?,?) "
@@ -3418,22 +3509,35 @@ def launch_reserved(
             raise TeamctlError(f"member {field} does not match the reserved ID")
         assigned[field] = requested
     assigned["ownership"] = normalized
-    if selection:
+    if routed_selection:
+        is_cloud_selection = selection is not None
         if assigned.get("role") == "ceo":
-            raise TeamctlError("scheduled cloud launch requires a named worker")
-        _worker_core(assigned.get("role"), selection.harness)
+            raise TeamctlError(
+                "scheduled cloud launch requires a named worker"
+                if is_cloud_selection else "scheduled local launch requires a named worker"
+            )
+        _worker_core(assigned.get("role"), routed_selection.harness)
         assigned.update(task=task_record.description or task_record.title,
                         read_only=not normalized, cwd=str(store.project_root))
-        if assigned.get("kind") not in (None, selection.harness):
-            raise TeamctlError("reserved member kind does not match its frozen cloud selection")
+        if assigned.get("kind") not in (None, routed_selection.harness):
+            raise TeamctlError(
+                "reserved member kind does not match its frozen cloud selection"
+                if is_cloud_selection else "reserved member kind does not match its frozen local selection"
+            )
         if any(assigned.get(k) is not None for k in
                ("model", "config", "opencode_model", "opencode_config_content",
                 "provider", "selection", "env", "agent_session")):
-            raise TeamctlError("reserved cloud launch refuses model or config overrides")
-        assigned["kind"] = selection.harness
+            raise TeamctlError(
+                "reserved cloud launch refuses model or config overrides"
+                if is_cloud_selection else "reserved local launch refuses model or config overrides"
+            )
+        if not is_cloud_selection and assigned.get("agent_args"):
+            raise TeamctlError("reserved local launch refuses user --agent-arg")
+        assigned["kind"] = routed_selection.harness
         routed_args = build_routed_launch_args(
-            store.project_root, role=assigned["role"], kind=selection.harness,
-            user_args=tuple(assigned.get("agent_args") or ()), selection=selection, cloud=True)
+            store.project_root, role=assigned["role"], kind=routed_selection.harness,
+            user_args=tuple(assigned.get("agent_args") or ()) if is_cloud_selection else (),
+            selection=routed_selection, cloud=is_cloud_selection)
         assigned["agent_args"] = list(routed_args.agent_args)
         assigned["opencode_config_content"] = routed_args.opencode_config_content
     assigned["phase"] = "reserved"
@@ -8131,6 +8235,10 @@ def build_parser() -> argparse.ArgumentParser:
     providers_probe_parser.add_argument(
         "--omlx-url", default=argparse.SUPPRESS,
         help="loopback oMLX base URL",
+    )
+    providers_probe_parser.add_argument(
+        "--provider-name", metavar="NAME", default=argparse.SUPPRESS,
+        help="local OpenAI-compatible provider snapshot name (default: omlx)",
     )
     providers_probe_parser.add_argument(
         "--inference", action="store_true",

@@ -383,6 +383,7 @@ def _plan_snapshot(
     concurrency_limit: int,
     catalog=(), transports=(), clock=None, only_task_id: str | None = None,
     denials: dict[str, _ReservationFacts] | None = None,
+    route_local: bool = False, local_tags: tuple[str, ...] = (),
 ) -> Plan:
     """Build a plan from the caller's already-open consistent snapshot."""
     if not isinstance(concurrency_limit, int) or isinstance(concurrency_limit, bool) or concurrency_limit <= 0:
@@ -423,9 +424,10 @@ def _plan_snapshot(
         # Task on a cloud route, approval/budget/transport are enforced
         # here — fail closed, never a relabeled local dispatch.
         facts = _reservation_facts(
-            conn, project_id, task.id, catalog=catalog, transports=transports, clock=clock)
+            conn, project_id, task.id, catalog=catalog, transports=transports, clock=clock,
+            route_local=route_local, local_tags=local_tags)
         if not facts.gate.allowed:
-            if denials is not None:
+            if denials is not None and facts.gate.decision is not None:
                 denials[task.id] = facts
             deferred.append(DeferredTask(task.id, facts.gate.reason_code))
             continue
@@ -455,12 +457,14 @@ def plan(
     *,
     concurrency_limit: int,
     catalog=(), transports=(), clock=None, only_task_id: str | None = None,
+    route_local: bool = False, local_tags: tuple[str, ...] = (),
 ) -> Plan:
     """Read-only deterministic plan from one stable SQLite snapshot."""
     with transaction(conn, immediate=False):
         return _plan_snapshot(conn, project_id, concurrency_limit=concurrency_limit,
                               catalog=catalog, transports=transports, clock=clock,
-                              only_task_id=only_task_id)
+                              only_task_id=only_task_id, route_local=route_local,
+                              local_tags=local_tags)
 
 
 def dispatch_ready(
@@ -471,6 +475,7 @@ def dispatch_ready(
     concurrency_limit: int,
     clock: Clock | None = None,
     catalog=(), transports=(), only_task_id: str | None = None,
+    route_local: bool = False, local_tags: tuple[str, ...] = (),
 ) -> DispatchResult:
     """Reserve eligible READY tasks atomically, rechecking fencing at write time."""
     if lease.scope != project_scope(project_id):
@@ -490,7 +495,8 @@ def dispatch_ready(
             used = int(conn.execute("SELECT COUNT(*) FROM attempts WHERE task_id = ?", (task.id,)).fetchone()[0])
             if used >= task.max_attempts and domain.occupying_attempt(conn, task.id) is None:
                 recovery.escalate_attempt_limit(conn, task.id, lease=lease, clock=clock)
-        inputs = dict(catalog=catalog, transports=transports, clock=clock)
+        inputs = dict(catalog=catalog, transports=transports, clock=clock,
+                      route_local=route_local, local_tags=local_tags)
         denials = {}
         current = _plan_snapshot(conn, project_id, concurrency_limit=concurrency_limit,
                                  only_task_id=only_task_id, denials=denials, **inputs)
@@ -523,14 +529,16 @@ def dispatch_ready(
             facts = _reservation_facts(conn, project_id, task_id, **inputs)
             if not facts.gate.allowed:
                 deferred.append(DeferredTask(task_id, facts.gate.reason_code))
-                _audit_reservation(conn, task, facts, None, clock)
+                if facts.gate.decision is not None:
+                    _audit_reservation(conn, task, facts, None, clock)
                 continue
             attempt = domain.create_attempt(
                 conn, task_id, expected_version=task.version, clock=clock)
             if facts.gate.outcome is not None:
                 dispatch_routing.commit(conn, attempt.id, facts.gate.outcome, clock=clock)
-                _audit_reservation(conn, task, facts, attempt.id, clock)
-                _write_cloud_reserved(conn, task, attempt, facts.gate, clock)
+                if facts.gate.outcome.locality == "cloud":
+                    _audit_reservation(conn, task, facts, attempt.id, clock)
+                    _write_cloud_reserved(conn, task, attempt, facts.gate, clock)
             attempts.append(attempt)
         leader.require_project_lease(conn, lease, project_id, clock=clock)
     return DispatchResult(lease, tuple(attempts), tuple(deferred))
@@ -1412,11 +1420,41 @@ def _check_reserved_grant(conn, project_id, task_id, attempt_id, grant, clock):
         raise ConflictError(decision.reason_code)
 
 
-def _reservation_facts(conn, project_id, task_id, *, catalog, transports, clock):
+def _local_reservation_facts(conn, project_id, task_id, *, catalog, local_tags, clock):
+    tags = tuple(_cloud_identifiers(local_tags, "tag"))
+    if (not isinstance(catalog, tuple) or not catalog
+            or not all(isinstance(e, dispatch_routing.CatalogEntry) for e in catalog)):
+        return _ReservationFacts(CloudGate(False, None, "local_catalog_required", None, None))
+    task = domain.get_task(conn, task_id)
+    try:
+        outcome = dispatch_routing.decide(
+            conn, project_id, catalog=catalog, risk=task.risk,
+            tags=tags, now=(clock or SystemClock()).now(),
+        )
+    except dispatch_routing.RouteUnavailable as exc:
+        return _ReservationFacts(
+            CloudGate(False, None, exc.reason_code, None, None),
+            route_reason=exc.payload(),
+        )
+    except ValidationError:
+        return _ReservationFacts(CloudGate(False, None, "local_catalog_invalid", None, None))
+    if outcome.locality != "local" or outcome.decision.selection is None:
+        return _ReservationFacts(
+            CloudGate(False, None, "local_route_requires_cloud_approval", None, None),
+            selection=outcome.decision.selection,
+        )
+    return _ReservationFacts(
+        CloudGate(True, None, None, outcome, None),
+        selection=outcome.decision.selection,
+    )
+
+
+def _reservation_facts(conn, project_id, task_id, *, catalog, transports, clock,
+                       route_local=False, local_tags=()):
     _validate_transports(transports)
     local = _ReservationFacts(CloudGate(True, None, None, None, None))
     config = get_cloud_budget(conn, project_id)
-    if config and not config.enabled:
+    if config and not config.enabled and not route_local:
         return local
     grant = None
     used = escalation.TokenUsage()
@@ -1441,7 +1479,13 @@ def _reservation_facts(conn, project_id, task_id, *, catalog, transports, clock)
     except ConflictError:
         return denied("cloud_approval_invalid")
     if not grant or _local_redirect(conn, grant):
+        if route_local:
+            return _local_reservation_facts(
+                conn, project_id, task_id, catalog=catalog,
+                local_tags=local_tags, clock=clock)
         return local
+    if config and not config.enabled:
+        return denied("cloud_intent_inactive")
     task = domain.get_task(conn, task_id)
     problem = _grant_problem(conn, task, config, grant)
     if problem:
@@ -1686,6 +1730,57 @@ def get_reserved_cloud_selection(conn, project_id, attempt_id) -> router.RouteSe
     with nullcontext() if conn.in_transaction else transaction(conn, immediate=False):
         grant = _reserved_grant(conn, project_id, attempt_id)
         return grant.approval.selection if grant else None
+
+
+def get_reserved_local_selection(
+    conn: TeamCraftConnection, project_id: str, attempt_id: str,
+) -> router.RouteSelection | None:
+    """Read the frozen local route selection for an Attempt, or None."""
+    with nullcontext() if conn.in_transaction else transaction(conn, immediate=False):
+        try:
+            attempt = domain.get_attempt(conn, attempt_id)
+            task = domain.get_task(conn, attempt.task_id)
+        except (NotFoundError, ValidationError):
+            return None
+        if task.project_id != project_id:
+            return None
+        if conn.execute(
+            "SELECT 1 FROM events WHERE attempt_id=? AND kind=? LIMIT 1",
+            (attempt_id, CLOUD_RESERVED_EVENT),
+        ).fetchone():
+            return None
+        row = conn.execute(
+            "SELECT payload_json FROM events"
+            " WHERE project_id=? AND task_id=? AND attempt_id=? AND kind=?"
+            " ORDER BY seq DESC LIMIT 1",
+            (project_id, task.id, attempt_id, dispatch_routing.ROUTE_DECIDED_EVENT),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            payload = json.loads(str(row[0]))
+            if (not isinstance(payload, dict)
+                    or payload.get("schema_version") != 1
+                    or payload.get("attempt_id") != attempt_id
+                    or payload.get("locality") != "local"):
+                return None
+            decision = payload.get("decision")
+            if (not isinstance(decision, dict)
+                    or _sha256(decision) != payload.get("decision_digest")):
+                return None
+            sel = payload.get("selection")
+            if (not isinstance(sel, dict)
+                    or set(sel) != {"harness", "provider", "model"}
+                    or decision.get("selection") != sel):
+                return None
+            selection = router.RouteSelection(
+                harness=sel["harness"], provider=sel["provider"], model=sel["model"],
+            )
+            if providers.is_reserved_pair(selection.harness, selection.provider):
+                return None
+            return selection
+        except (TypeError, ValueError, KeyError, ValidationError):
+            return None
 
 
 def validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease, *, clock=None):

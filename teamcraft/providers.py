@@ -60,6 +60,11 @@ CLAUDE_CONTRACT_REQUIRES_SKILL = True
 AGY_COMPATIBLE_VERSIONS: frozenset[str] = frozenset({"1.6.0"})
 AGY_CONTRACT_REQUIRES_SKILL = True
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
+_LOCAL_PROVIDER_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
+_RESERVED_LOCAL_PROVIDER_NAMES = frozenset({
+    "openai", "anthropic", "deepseek", "openrouter", "google", "gemini",
+    "claude", "codex", "opencode", "agy",
+})
 _SAFE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+:/()-]{0,199}\Z")
 _VERSION_DIAGNOSTIC = re.compile(r"(?:warning|warn|error|platformerror)\b", re.I)
 #: Scan untrusted metadata for credential-shaped *fields* and *text*.  The
@@ -555,10 +560,24 @@ def _default_http_post(url: str, body: bytes, timeout: float) -> tuple[int, byte
         return 0, b""
 
 
-def probe_omlx(base_url: str = "http://127.0.0.1:8000/v1", *, getter: HttpGetter | None = None,
+def _validate_local_provider_name(provider_name: str) -> str:
+    if not isinstance(provider_name, str) or not _LOCAL_PROVIDER_NAME.fullmatch(provider_name):
+        raise ValidationError(
+            "provider_name must be a lowercase identifier matching [a-z][a-z0-9_-]{0,31}"
+        )
+    if _SECRET_KEY.search(provider_name) or _CREDENTIAL_TEXT.search(provider_name):
+        raise ValidationError("provider_name contains forbidden credential-shaped text")
+    if provider_name in _RESERVED_LOCAL_PROVIDER_NAMES:
+        raise ValidationError(f"provider_name {provider_name!r} is reserved")
+    return provider_name
+
+
+def probe_omlx(base_url: str = "http://127.0.0.1:8000/v1", *, provider_name: str = "omlx",
+               getter: HttpGetter | None = None,
                clock: Clock | None = None, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> CapabilitySnapshot:
     if ttl_seconds <= 0:
         raise ValidationError("ttl_seconds must be positive")
+    provider_name = _validate_local_provider_name(provider_name)
     url = _loopback_models_url(base_url)
     observed = _now(clock)
     status, body = (getter or _default_http_get)(url, 5.0)
@@ -595,7 +614,7 @@ def probe_omlx(base_url: str = "http://127.0.0.1:8000/v1", *, getter: HttpGetter
     # A read-only /v1/models fetch establishes catalog readability only.  It
     # cannot prove that the service accepts an inference request, so that
     # capability stays "unknown" rather than being inferred from a GET.
-    return CapabilitySnapshot("provider", "omlx", version, "openai_compatible", models,
+    return CapabilitySnapshot("provider", provider_name, version, "openai_compatible", models,
         {"model_catalog": "supported" if health == "healthy" else "unknown"},
         {"inference_request": "unknown", "event_stream": "unsupported", "prompt_ack": "unsupported"},
         health, reason, url, _iso(observed), _iso(observed + timedelta(seconds=ttl_seconds)))
@@ -627,6 +646,7 @@ def _inference_body(model: str) -> bytes:
 
 
 def probe_omlx_inference(base_url: str = "http://127.0.0.1:8000/v1", *, model: str,
+                         provider_name: str = "omlx",
                          poster: HttpPoster | None = None, clock: Clock | None = None,
                          ttl_seconds: int = DEFAULT_TTL_SECONDS,
                          timeout: float = INFERENCE_PROBE_TIMEOUT_SECONDS) -> CapabilitySnapshot:
@@ -648,6 +668,7 @@ def probe_omlx_inference(base_url: str = "http://127.0.0.1:8000/v1", *, model: s
 
     if ttl_seconds <= 0:
         raise ValidationError("ttl_seconds must be positive")
+    provider_name = _validate_local_provider_name(provider_name)
     # Validate the model before touching the network.  ``_safe_name`` applies
     # both the bounded-identifier rule and the existing secret detector, so a
     # credential-shaped model can never be echoed into a snapshot.
@@ -708,7 +729,7 @@ def probe_omlx_inference(base_url: str = "http://127.0.0.1:8000/v1", *, model: s
                     TypeError, ValueError, ValidationError):
                 reason = "invalid_response"
     return CapabilitySnapshot(
-        "provider", "omlx-inference", None, "omlx", (model,),
+        "provider", f"{provider_name}-inference", None, provider_name, (model,),
         {"model_catalog": "unknown"}, capabilities, health, reason, url,
         _iso(observed), _iso(observed + timedelta(seconds=ttl_seconds)))
 

@@ -1211,3 +1211,263 @@ class ClaudeScheduledCloudLaunchTests(unittest.TestCase):
         self._run_cli(["complete", "clouddev", "--cwd", str(self.root)])
         self.assertEqual(domain.get_attempt(self.conn, attempt.id).status, "finished")
         self.assertEqual(domain.get_task(self.conn, self.task.id).status, "verifying")
+
+
+class LocalScheduledReservationTests(unittest.TestCase):
+    """Offline regression tests for local routed reservations and scheduled CLI."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="tc-local-sched-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        fresh_start.initialize_project_root(str(self.root))
+        (self.root / ".opencode" / "agents").mkdir(parents=True)
+        (self.root / ".opencode" / "agents" / "herdr-developer.md").write_text(
+            "# developer\n", encoding="utf-8"
+        )
+        folder = self.root / ".teamcraft"
+        self.local_entry = dispatch_routing.CatalogEntry(
+            "opencode", "razer", "qwen4-35b-a3b", "local", 1, 0,
+        )
+        self.cloud_entry = dispatch_routing.CatalogEntry(
+            "codex", "openai", "gpt-test", "cloud", 3, 10,
+        )
+        self.catalog = (self.local_entry, self.cloud_entry)
+        (folder / "routes.json").write_text(
+            json.dumps([e.payload() for e in self.catalog]), encoding="utf-8"
+        )
+        self.conn = storage.connect(folder / "teamcraft.db")
+        self.addCleanup(self.conn.close)
+        self.pid = runtime_adapter.ensure_project(self.conn, str(self.root))
+        self.lease = scheduler.acquire_or_renew(self.conn, self.pid, "local-fixture", ttl_seconds=600)
+        self.now = datetime.now(timezone.utc)
+        self.times = (self.now.isoformat(), (self.now + timedelta(minutes=5)).isoformat())
+        self.opencode_harness = providers.CapabilitySnapshot(
+            "harness", "opencode", "2.2.6", None, (), {},
+            {"event_stream": "unknown", "prompt_ack": "unknown"},
+            "healthy", "ok", "local_process", *self.times,
+        )
+        self.razer_provider = providers.CapabilitySnapshot(
+            "provider", "razer", "1.0", "openai_compatible", ("qwen4-35b-a3b",),
+            {"model_catalog": "supported"},
+            {"inference_request": "unknown", "event_stream": "unsupported", "prompt_ack": "unsupported"},
+            "healthy", "ok", "http://127.0.0.1:8080/v1/models", *self.times,
+        )
+        self.codex_harness = providers.CapabilitySnapshot(
+            "harness", "codex", "1.0", None, (), {},
+            {"event_stream": "supported", "prompt_ack": "supported"},
+            "healthy", "ok", "local_process", *self.times,
+        )
+        self.openai_provider = providers.CapabilitySnapshot(
+            "provider", "openai", None, "openai", ("gpt-test",),
+            {"model_catalog": "unknown", "session_ledger": "supported"},
+            {"inference_request": "supported", "event_stream": "unknown", "prompt_ack": "unknown"},
+            "healthy", "ledger_attested", "harness_ledger/codex/" + "b" * 64, *self.times,
+        )
+        for snap in (self.opencode_harness, self.razer_provider,
+                     self.codex_harness, self.openai_provider):
+            providers.record_capability_probe(self.conn, self.pid, snap)
+
+        self.herdr = FakeHerdr()
+        self.herdr.native_session_id = "ses_" + "a" * 26
+        self.split_extras: list[tuple[str, ...]] = []
+        orig_split = self.herdr.split_pane
+        orig_start = self.herdr.start_agent
+
+        def recording_split(parent, direction, cwd, extra=()):
+            self.split_extras.append(tuple(extra))
+            return orig_split(parent, direction, cwd, extra=extra)
+
+        def opencode_start(name, kind, pane, timeout, argv):
+            orig_start(name, kind, pane, timeout, argv)
+            if kind == "opencode" and name in self.herdr.agents:
+                self.herdr.agents[name]["agent_session"] = {
+                    "agent": "opencode",
+                    "kind": "id",
+                    "source": "herdr:opencode",
+                    "value": self.herdr.native_session_id,
+                }
+
+        self.herdr.split_pane = recording_split
+        self.herdr.start_agent = opencode_start
+        timer = mock.patch.object(TEAMCTL, "time", PollClock())
+        timer.start()
+        self.addCleanup(timer.stop)
+        ceo = SimpleNamespace(state="initialized", teamcraft_session_id="ceo-local")
+        for obj, method, value in (
+            (scheduler.ceo_initialization, "require_initialized", ceo),
+            (TEAMCTL.StateStore, "require_ceo_initialized", ceo),
+            (TEAMCTL, "current_session_identity", {"socket_path": "/fake/herdr"}),
+            (TEAMCTL, "_herdr_adapter", self.herdr),
+            (TEAMCTL, "require_herdr", None),
+            (TEAMCTL, "preflight_kind", None),
+        ):
+            patch = mock.patch.object(obj, method, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _ready_task(self, title="local work", *, risk="normal", ownership='["src/local/**"]'):
+        task = domain.create_task(self.conn, self.pid, title, ownership_json=ownership, risk=risk)
+        domain.recompute_ready(self.conn, self.pid)
+        return domain.get_task(self.conn, task.id)
+
+    def _invoke_cli(self, task_id, *extra, name="localdev", expected=0):
+        args = ["launch", "--role", "developer", "--name", name, "--route",
+                "--scheduled-task-id", task_id, "--cwd", str(self.root), *extra]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(TEAMCTL.main(args), expected, err.getvalue())
+        return out.getvalue(), err.getvalue()
+
+    def test_dispatch_ready_route_local_commits_local_route_without_cloud_reserved(self):
+        task = self._ready_task()
+        result = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=1,
+            catalog=self.catalog, route_local=True, only_task_id=task.id,
+        )
+        self.assertEqual(len(result.attempts), 1)
+        attempt = result.attempts[0]
+        expected_sel = router.RouteSelection("opencode", "razer", "qwen4-35b-a3b")
+        self.assertEqual(
+            scheduler.get_reserved_local_selection(self.conn, self.pid, attempt.id),
+            expected_sel,
+        )
+        self.assertIsNone(
+            scheduler.get_reserved_cloud_selection(self.conn, self.pid, attempt.id)
+        )
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM events WHERE kind=?",
+                              (scheduler.CLOUD_RESERVED_EVENT,)).fetchone()[0],
+            0,
+        )
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM events WHERE kind=?",
+                              (scheduler.CLOUD_DECISION_EVENT,)).fetchone()[0],
+            0,
+        )
+        # Verify harness_usage derives cloud=False, locality="local" from route.decided.
+        from teamcraft import harness_usage
+        self.assertEqual(
+            harness_usage._route_identity(self.conn, self.pid, attempt, "opencode"),
+            (False, "local"),
+        )
+
+    def test_dispatch_ready_route_local_defers_high_risk_sensitive_tag_and_stale_probe(self):
+        high_task = self._ready_task("high risk work", risk="high", ownership='["src/high/**"]')
+        high_res = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=2,
+            catalog=self.catalog, route_local=True, only_task_id=high_task.id,
+        )
+        self.assertEqual(high_res.attempts, ())
+        self.assertEqual(high_res.deferred[0].reason, "local_route_requires_cloud_approval")
+
+        normal_task = self._ready_task("cred work", risk="normal", ownership='["src/cred/**"]')
+        tag_res = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=2,
+            catalog=self.catalog, route_local=True, local_tags=("credential",),
+            only_task_id=normal_task.id,
+        )
+        self.assertEqual(tag_res.attempts, ())
+        self.assertEqual(tag_res.deferred[0].reason, "local_route_requires_cloud_approval")
+
+        no_cat = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=2,
+            catalog=(), route_local=True, only_task_id=normal_task.id,
+        )
+        self.assertEqual(no_cat.attempts, ())
+        self.assertEqual(no_cat.deferred[0].reason, "local_catalog_required")
+
+        # Stale local provider snapshot -> fail-closed defer.
+        stale_past = (self.now - timedelta(minutes=10)).isoformat()
+        stale_end = (self.now - timedelta(minutes=5)).isoformat()
+        providers.record_capability_probe(
+            self.conn, self.pid,
+            replace(self.razer_provider, observed_at=stale_past, valid_until=stale_end),
+        )
+        stale_res = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=2,
+            catalog=self.catalog, route_local=True, only_task_id=normal_task.id,
+        )
+        self.assertEqual(stale_res.attempts, ())
+        self.assertTrue(stale_res.deferred)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+
+    def test_scheduled_local_cli_end_to_end_and_idempotent_replay(self):
+        task = self._ready_task()
+        scheduler.release(self.conn, self.lease)
+        out1, _ = self._invoke_cli(task.id, "--kind", "opencode")
+        payload = json.loads(out1)
+        self.assertEqual(payload["task_id"], task.id)
+        attempt_id = payload["attempt_id"]
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.herdr.agents["localdev"]["agent"], "opencode")
+        # OPENCODE_CONFIG_CONTENT carries razer/qwen4-35b-a3b.
+        env_arg = next(a for a in self.split_extras[0] if a.startswith("OPENCODE_CONFIG_CONTENT="))
+        config = json.loads(env_arg.split("=", 1)[1])
+        self.assertEqual(config["model"], "razer/qwen4-35b-a3b")
+        self.assertEqual(config["agents"]["herdr-developer"]["model"], "razer/qwen4-35b-a3b")
+        self.assertIn(attempt_id, self.herdr.prompt)
+
+        # Repeated invocation is idempotent (inspect only; does not re-send prompt).
+        self._invoke_cli(task.id, "--kind", "opencode")
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
+
+        from teamcraft import harness_usage
+        attempt_obj = domain.get_attempt(self.conn, attempt_id)
+        self.assertEqual(
+            harness_usage._route_identity(self.conn, self.pid, attempt_obj, "opencode"),
+            (False, "local"),
+        )
+
+    def test_scheduled_local_cli_fail_closed_guards_zero_side_effects(self):
+        task = self._ready_task("guard work")
+        high_task = self._ready_task("high guard", risk="high", ownership='["src/h/**"]')
+        other_project = domain.create_project(self.conn, "other", str(self.root / "other"))
+        other_task = domain.create_task(self.conn, other_project.id, "foreign", ownership_json='["src/o/**"]')
+        scheduler.release(self.conn, self.lease)
+
+        cases = [
+            (other_task.id, ()),
+            (task.id, ("--kind", "codex")),
+            (task.id, ("--agent-arg=--model=evil",)),
+            (task.id, ("--opencode-model", "razer/other")),
+            (task.id, ("--route-risk", "high")),
+            (task.id, ("--route-tag", "credential")),
+            (high_task.id, ()),
+        ]
+        for tid, extra in cases:
+            with self.subTest(task_id=tid, extra=extra):
+                self._invoke_cli(tid, *extra, expected=1)
+        self.assertFalse(self.herdr.effects)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+
+    def test_launch_reserved_local_guards_refuse_overrides_and_duplicates(self):
+        task = self._ready_task("direct launch_reserved")
+        attempt, = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=1,
+            catalog=self.catalog, route_local=True, only_task_id=task.id,
+        ).attempts
+        store = TEAMCTL.StateStore(self.root)
+        session = {"socket_path": "/fake/herdr"}
+        base_member = {
+            "name": "localdev", "role": "developer", "responsibility": "dev",
+            "kind": "opencode", "task": "ignored", "ownership": ["src/local/**"],
+            "read_only": False, "cwd": str(self.root), "from_pane_id": "p0",
+            "agent_session": None, "direction": "right", "start_timeout_ms": 15000,
+            "live_state": "missing", "created_at": 1, "updated_at": 1, "error": None,
+        }
+        bad_variants = [
+            {**base_member, "role": "ceo"},
+            {**base_member, "kind": "codex"},
+            {**base_member, "opencode_model": "razer/other"},
+            {**base_member, "opencode_config_content": "{}"},
+            {**base_member, "agent_args": ["--model=evil"]},
+        ]
+        for variant in bad_variants:
+            with self.assertRaises(TEAMCTL.TeamctlError):
+                TEAMCTL.launch_reserved(
+                    store, session, variant, task_id=task.id,
+                    attempt_id=attempt.id, lease=self.lease,
+                )
+        self.assertFalse(self.herdr.effects)

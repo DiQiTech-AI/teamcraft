@@ -1633,6 +1633,53 @@ class TeamctlRoutingM502Tests(unittest.TestCase):
         self.assertIn("not probed", static_item["probe_note"])
         self.assertIn("claude was not probed", static_result["notes"][0])
 
+    def test_providers_probe_custom_provider_name_and_fail_closed(self) -> None:
+        harness = self._snapshot("harness", "opencode")
+        razer = self._snapshot("provider", "razer", models=("qwen4-35b-a3b",))
+        out = io.StringIO()
+        with mock.patch.object(
+            TEAMCTL._providers, "probe_harness", return_value=harness,
+        ), mock.patch.object(
+            TEAMCTL._providers, "probe_omlx", return_value=razer,
+        ) as probe_omlx:
+            with contextlib.redirect_stdout(out):
+                code = TEAMCTL.main([
+                    "providers-probe", "--harness", "opencode",
+                    "--omlx-url", "http://127.0.0.1:8080/v1",
+                    "--provider-name", "razer",
+                    "--cwd", self.root,
+                ])
+        self.assertEqual(code, 0)
+        probe_omlx.assert_called_once_with(
+            "http://127.0.0.1:8080/v1", provider_name="razer"
+        )
+        result = json.loads(out.getvalue())
+        self.assertEqual([item["name"] for item in result["snapshots"]], ["opencode", "razer"])
+
+        for bad in ("openai", "deepseek", "anthropic", "../bad"):
+            with self.subTest(provider_name=bad):
+                err = io.StringIO()
+                with mock.patch.object(
+                    TEAMCTL._providers, "probe_harness", side_effect=AssertionError("must not probe"),
+                ), mock.patch.object(
+                    TEAMCTL._providers, "probe_omlx", side_effect=AssertionError("must not probe"),
+                ), contextlib.redirect_stderr(err):
+                    code = TEAMCTL.main([
+                        "providers-probe", "--provider-name", bad, "--cwd", self.root,
+                    ])
+                self.assertEqual(code, 1)
+                self.assertIn("invalid --provider-name", err.getvalue())
+
+        # Combining --provider-name with attestation fails closed.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = TEAMCTL.main([
+                "providers-probe", "--attest-codex-rollout", "/tmp/rollout.jsonl",
+                "--provider-name", "razer", "--cwd", self.root,
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("cannot be combined", err.getvalue())
+
     def _member(self):
         return {
             "name": "dev1", "role": "developer", "kind": "opencode",
