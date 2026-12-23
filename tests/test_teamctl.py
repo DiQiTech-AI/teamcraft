@@ -659,7 +659,7 @@ class TeamctlOpenCodeLaunchTests(unittest.TestCase):
 
 class WorkerLaunchMixin:
     def _launch(self, *, kind="codex", extra=(), wait=False, after=None,
-                start=None, before=None, expected=0):
+                start=None, before=None, expected=0, opencode_version="1.0"):
         from test_b3_cloud_transport import FakeHerdr, PollClock
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -678,12 +678,12 @@ class WorkerLaunchMixin:
                 model="Qwen4-35B-A3B", locality="local", assurance=2, cost_rank=0)]))
             now = datetime.now(timezone.utc)
             with contextlib.closing(store._connect()) as conn:
-                for entity, name, models, discovery, capabilities in (
-                        ("harness", "opencode", (), {"skill_rules": "supported"}, {}),
-                        ("provider", "qwen4", ("Qwen4-35B-A3B",), {},
+                for entity, name, version, models, discovery, capabilities in (
+                        ("harness", "opencode", opencode_version, (), {"skill_rules": "supported"}, {}),
+                        ("provider", "qwen4", "1.0", ("Qwen4-35B-A3B",), {},
                          {"inference_request": "supported"})):
                     providers.record_capability_probe(conn, project_id, providers.CapabilitySnapshot(
-                        entity, name, "1.0", None, models, discovery, capabilities,
+                        entity, name, version, None, models, discovery, capabilities,
                         "healthy", "ok", "test", now.isoformat(),
                         (now + timedelta(minutes=5)).isoformat()))
         self.fake = fake = FakeHerdr()
@@ -867,6 +867,91 @@ class WorkerNativeCliTests(WorkerLaunchMixin, unittest.TestCase):
                         "resume", "dev", "--prompt-action", "inspect", "--cwd", self.root,
                     ]), 0)
                 self.assertEqual(self.fake.effects, ["split", "start", "prompt"])
+
+    def test_opencode_requires_standalone_version_parsing(self):
+        for version in ("opencode v2.6.6", "2.4.1", "v2.0.0", "2.0", "opencode 3.1.0"):
+            with self.subTest(version=version, expected=True):
+                self.assertTrue(TEAMCTL._opencode_requires_standalone(version))
+        for version in ("1.18.29", "1.0", "v1.9.9", None, "", "unknown"):
+            with self.subTest(version=version, expected=False):
+                self.assertFalse(TEAMCTL._opencode_requires_standalone(version))
+
+    def test_probed_opencode_standalone_handles_missing_providers(self):
+        with mock.patch.object(TEAMCTL, "_providers", None):
+            self.assertFalse(TEAMCTL._probed_opencode_standalone(object(), "proj-1"))
+
+    def test_build_routed_launch_args_opencode_standalone_toggle(self):
+        from teamcraft import router
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            profile = root / ".opencode" / "agents" / "herdr-developer.md"
+            profile.parent.mkdir(parents=True)
+            profile.write_text("# profile\n", encoding="utf-8")
+            cloud_sel = router.RouteSelection("opencode", "deepseek", "deepseek-flash")
+            local_sel = router.RouteSelection("opencode", "razer", "qwen4-35b-a3b")
+
+            self.assertEqual(
+                TEAMCTL.build_routed_launch_args(
+                    root, role="developer", kind="opencode",
+                    user_args=(), selection=cloud_sel, cloud=True,
+                ).agent_args,
+                ("--auto",),
+            )
+            self.assertEqual(
+                TEAMCTL.build_routed_launch_args(
+                    root, role="developer", kind="opencode",
+                    user_args=(), selection=cloud_sel, cloud=True, standalone=True,
+                ).agent_args,
+                ("--auto", "--standalone"),
+            )
+            self.assertEqual(
+                TEAMCTL.build_routed_launch_args(
+                    root, role="developer", kind="opencode",
+                    user_args=(), selection=local_sel, cloud=False,
+                ).agent_args,
+                ("--auto",),
+            )
+            self.assertEqual(
+                TEAMCTL.build_routed_launch_args(
+                    root, role="developer", kind="opencode",
+                    user_args=(), selection=local_sel, cloud=False, standalone=True,
+                ).agent_args,
+                ("--auto", "--standalone"),
+            )
+            # Deduplicates --standalone when already supplied by caller.
+            dedup = TEAMCTL.build_routed_launch_args(
+                root, role="developer", kind="opencode",
+                user_args=("--standalone",), selection=local_sel, cloud=False, standalone=True,
+            ).agent_args
+            self.assertEqual(dedup.count("--standalone"), 1)
+            self.assertEqual(dedup.count("--auto"), 1)
+
+    def test_routed_opencode_cli_launch_respects_probed_version(self):
+        native = "ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+        def after(fake, agent):
+            agent.update(agent_session={
+                "agent": "opencode", "kind": "id", "value": native,
+                "source": "herdr:opencode",
+            })
+
+        self._launch(
+            kind="opencode", extra=("--route",), after=after,
+            opencode_version="opencode v2.6.6",
+        )
+        self.assertEqual(self.fake.argv, ["--auto", "--standalone"])
+        persisted_v2 = json.loads(self.conn.execute(
+            "SELECT agent_args_json FROM members WHERE name='dev'"
+        ).fetchone()[0])
+        self.assertEqual(persisted_v2, ["--auto", "--standalone"])
+
+        for v1 in ("1.18.29", "1.0"):
+            with self.subTest(version=v1):
+                self._launch(
+                    kind="opencode", extra=("--route",), after=after,
+                    opencode_version=v1,
+                )
+                self.assertEqual(self.fake.argv, ["--auto"])
 
     def test_claude_launch_verifies_native_window_and_inspects_without_replay(self):
         """Claude non-CEO worker follows member.native_window -> member.native_verified."""

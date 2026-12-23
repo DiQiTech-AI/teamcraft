@@ -1471,3 +1471,232 @@ class LocalScheduledReservationTests(unittest.TestCase):
                     attempt_id=attempt.id, lease=self.lease,
                 )
         self.assertFalse(self.herdr.effects)
+
+
+class OpenCodeV2StandaloneLaunchTests(unittest.TestCase):
+    """Regression coverage for OpenCode v2 --standalone injection vs v1 omission."""
+
+    def _setup_project(self, *, opencode_version: str):
+        tmp = tempfile.TemporaryDirectory(prefix="tc-oc-standalone-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        fresh_start.initialize_project_root(str(root))
+        (root / ".opencode" / "agents").mkdir(parents=True)
+        (root / ".opencode" / "agents" / "herdr-developer.md").write_text(
+            "# developer\n", encoding="utf-8"
+        )
+        folder = root / ".teamcraft"
+        local_entry = dispatch_routing.CatalogEntry(
+            "opencode", "razer", "qwen4-35b-a3b", "local", 1, 0,
+        )
+        cloud_entry = dispatch_routing.CatalogEntry(
+            "opencode", "deepseek", "deepseek-flash", "cloud", 3, 10,
+        )
+        catalog = (local_entry, cloud_entry)
+        (folder / "routes.json").write_text(
+            json.dumps([e.payload() for e in catalog]), encoding="utf-8"
+        )
+        conn = storage.connect(folder / "teamcraft.db")
+        self.addCleanup(conn.close)
+        pid = runtime_adapter.ensure_project(conn, str(root))
+        lease = scheduler.acquire_or_renew(conn, pid, "oc-fixture", ttl_seconds=600)
+        now = datetime.now(timezone.utc)
+        times = (now.isoformat(), (now + timedelta(minutes=5)).isoformat())
+        snaps = (
+            providers.CapabilitySnapshot(
+                "harness", "opencode", opencode_version, None, (), {},
+                {"event_stream": "supported", "prompt_ack": "supported"},
+                "healthy", "ok", "local_process", *times,
+            ),
+            providers.CapabilitySnapshot(
+                "provider", "razer", "1.0", "openai_compatible", ("qwen4-35b-a3b",),
+                {"model_catalog": "supported"},
+                {"inference_request": "unknown", "event_stream": "unsupported",
+                 "prompt_ack": "unsupported"},
+                "healthy", "ok", "http://127.0.0.1:8080/v1/models", *times,
+            ),
+            providers.CapabilitySnapshot(
+                "provider", "deepseek", None, "deepseek", ("deepseek-flash",),
+                {"model_catalog": "unknown", "session_ledger": "supported"},
+                {"inference_request": "supported", "event_stream": "unknown",
+                 "prompt_ack": "unknown"},
+                "healthy", "ledger_attested", "harness_ledger/opencode/" + "d" * 64, *times,
+            ),
+        )
+        for snap in snaps:
+            providers.record_capability_probe(conn, pid, snap)
+
+        herdr = FakeHerdr()
+        herdr.native_session_id = "ses_" + "b" * 26
+        split_extras: list[tuple[str, ...]] = []
+        orig_split = herdr.split_pane
+        orig_start = herdr.start_agent
+
+        def recording_split(parent, direction, cwd, extra=()):
+            split_extras.append(tuple(extra))
+            return orig_split(parent, direction, cwd, extra=extra)
+
+        def opencode_start(name, kind, pane, timeout, argv):
+            orig_start(name, kind, pane, timeout, argv)
+            if kind == "opencode" and name in herdr.agents:
+                herdr.agents[name]["agent_session"] = {
+                    "agent": "opencode",
+                    "kind": "id",
+                    "source": "herdr:opencode",
+                    "value": herdr.native_session_id,
+                }
+
+        herdr.split_pane = recording_split
+        herdr.start_agent = opencode_start
+        ceo = SimpleNamespace(state="initialized", teamcraft_session_id="ceo-oc")
+        patches = [
+            mock.patch.object(TEAMCTL, "time", PollClock()),
+            mock.patch.object(scheduler.ceo_initialization, "require_initialized", return_value=ceo),
+            mock.patch.object(TEAMCTL.StateStore, "require_ceo_initialized", return_value=ceo),
+            mock.patch.object(TEAMCTL, "current_session_identity", return_value={"socket_path": "/fake/herdr"}),
+            mock.patch.object(TEAMCTL, "_herdr_adapter", return_value=herdr),
+            mock.patch.object(TEAMCTL, "require_herdr", return_value=None),
+            mock.patch.object(TEAMCTL, "preflight_kind", return_value=None),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return SimpleNamespace(
+            root=root, conn=conn, pid=pid, lease=lease, catalog=catalog,
+            herdr=herdr, split_extras=split_extras, times=times,
+        )
+
+    def _run_scheduled_cli(self, env, task_id: str, name: str) -> dict:
+        args = [
+            "launch", "--role", "developer", "--name", name, "--route",
+            "--scheduled-task-id", task_id, "--kind", "opencode",
+            "--cwd", str(env.root),
+        ]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(TEAMCTL.main(args), 0, err.getvalue())
+        return json.loads(out.getvalue())
+
+    def test_opencode_v2_scheduled_cloud_launch_emits_standalone_and_passes_harness_usage(self):
+        env = self._setup_project(opencode_version="opencode v2.6.6")
+        task = domain.create_task(
+            env.conn, env.pid, "cloud oc v2", ownership_json='["src/cloud/**"]'
+        )
+        domain.recompute_ready(env.conn, env.pid)
+        task = domain.get_task(env.conn, task.id)
+        limits = escalation.BudgetLimits(max_input_tokens=150)
+        scheduler.configure_cloud_budget(
+            env.conn, env.pid, env.lease, limits=limits, actor="owner", reason="oc cap"
+        )
+        selection = router.RouteSelection("opencode", "deepseek", "deepseek-flash")
+        scheduler.approve_cloud_escalation(
+            env.conn, env.pid, task.id, selection=selection, limits=limits,
+            actor="ceo:ceo-oc", reason="cloud opencode v2",
+            idempotency_key="oc-v2-cloud", lease=env.lease,
+            ceo_session_id="ceo-oc", expected_version=task.version,
+            projected=escalation.TokenUsage(input_tokens=50), catalog=env.catalog,
+        )
+        usage.record_usage(env.conn, env.pid, usage.UsageRecord(
+            role="worker", source="billing", precision="exact", task_id=task.id,
+            input_tokens=100, recorded_at=env.times[0],
+        ))
+        scheduler.release(env.conn, env.lease)
+
+        payload = self._run_scheduled_cli(env, task.id, "cloudoc")
+        self.assertEqual(env.herdr.argv, ["--auto", "--standalone"])
+        persisted_args = json.loads(env.conn.execute(
+            "SELECT agent_args_json FROM members WHERE name='cloudoc'"
+        ).fetchone()[0])
+        self.assertEqual(persisted_args, ["--auto", "--standalone"])
+        env_arg = next(a for a in env.split_extras[0] if a.startswith("OPENCODE_CONFIG_CONTENT="))
+        config = json.loads(env_arg.split("=", 1)[1])
+        self.assertEqual(config["model"], "deepseek/deepseek-flash")
+
+        from teamcraft import harness_usage
+        attempt_obj = replace(
+            domain.get_attempt(env.conn, payload["attempt_id"]),
+            finished_at=env.times[1],
+        )
+        ident = harness_usage._identity(env.conn, env.pid, attempt_obj)
+        self.assertIsNone(ident.reason)
+        self.assertEqual(ident.harness, "opencode")
+        self.assertEqual(ident.native, env.herdr.native_session_id)
+        self.assertEqual(ident.locality, "cloud")
+        self.assertTrue(ident.applicable)
+        self.assertEqual(
+            ident.selection,
+            {"harness": "opencode", "provider": "deepseek", "model": "deepseek-flash"},
+        )
+
+    def test_opencode_v2_scheduled_local_launch_emits_standalone_and_passes_harness_usage(self):
+        env = self._setup_project(opencode_version="opencode v2.6.6")
+        task = domain.create_task(
+            env.conn, env.pid, "local oc v2", ownership_json='["src/local/**"]'
+        )
+        domain.recompute_ready(env.conn, env.pid)
+        scheduler.release(env.conn, env.lease)
+
+        payload = self._run_scheduled_cli(env, task.id, "localoc")
+        self.assertEqual(env.herdr.argv, ["--auto", "--standalone"])
+        persisted_args = json.loads(env.conn.execute(
+            "SELECT agent_args_json FROM members WHERE name='localoc'"
+        ).fetchone()[0])
+        self.assertEqual(persisted_args, ["--auto", "--standalone"])
+        env_arg = next(a for a in env.split_extras[0] if a.startswith("OPENCODE_CONFIG_CONTENT="))
+        config = json.loads(env_arg.split("=", 1)[1])
+        self.assertEqual(config["model"], "razer/qwen4-35b-a3b")
+
+        from teamcraft import harness_usage
+        attempt_obj = replace(
+            domain.get_attempt(env.conn, payload["attempt_id"]),
+            finished_at=env.times[1],
+        )
+        ident = harness_usage._identity(env.conn, env.pid, attempt_obj)
+        self.assertIsNone(ident.reason)
+        self.assertEqual(ident.harness, "opencode")
+        self.assertEqual(ident.native, env.herdr.native_session_id)
+        self.assertEqual(ident.locality, "local")
+        self.assertTrue(ident.applicable)
+        self.assertEqual(
+            ident.selection,
+            {"harness": "opencode", "provider": "razer", "model": "qwen4-35b-a3b"},
+        )
+
+    def test_opencode_v1_scheduled_cloud_and_local_launch_omit_standalone(self):
+        for version in ("1.18.29", "1.0"):
+            with self.subTest(version=version, mode="local"):
+                env = self._setup_project(opencode_version=version)
+                task = domain.create_task(
+                    env.conn, env.pid, f"local oc {version}", ownership_json='["src/local/**"]'
+                )
+                domain.recompute_ready(env.conn, env.pid)
+                scheduler.release(env.conn, env.lease)
+                self._run_scheduled_cli(env, task.id, "localoc")
+                self.assertEqual(env.herdr.argv, ["--auto"])
+
+            with self.subTest(version=version, mode="cloud"):
+                env = self._setup_project(opencode_version=version)
+                task = domain.create_task(
+                    env.conn, env.pid, f"cloud oc {version}", ownership_json='["src/cloud/**"]'
+                )
+                domain.recompute_ready(env.conn, env.pid)
+                task = domain.get_task(env.conn, task.id)
+                limits = escalation.BudgetLimits(max_input_tokens=150)
+                scheduler.configure_cloud_budget(
+                    env.conn, env.pid, env.lease, limits=limits, actor="owner", reason="oc cap"
+                )
+                selection = router.RouteSelection("opencode", "deepseek", "deepseek-flash")
+                scheduler.approve_cloud_escalation(
+                    env.conn, env.pid, task.id, selection=selection, limits=limits,
+                    actor="ceo:ceo-oc", reason="cloud opencode v1",
+                    idempotency_key=f"oc-v1-{version}", lease=env.lease,
+                    ceo_session_id="ceo-oc", expected_version=task.version,
+                    projected=escalation.TokenUsage(input_tokens=50), catalog=env.catalog,
+                )
+                usage.record_usage(env.conn, env.pid, usage.UsageRecord(
+                    role="worker", source="billing", precision="exact", task_id=task.id,
+                    input_tokens=100, recorded_at=env.times[0],
+                ))
+                scheduler.release(env.conn, env.lease)
+                self._run_scheduled_cli(env, task.id, "cloudoc")
+                self.assertEqual(env.herdr.argv, ["--auto"])

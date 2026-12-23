@@ -230,12 +230,12 @@ class OpenCodeLifecycle(unittest.TestCase):
                 f.run_cli(cli, ["launch", "--role", "developer", "--name", "clouddev",
                                 "--route", "--scheduled-task-id", b.task.id])
         self.assertEqual(fake.effects, ["split", "start", "prompt"])
-        self.assertEqual(fake.argv, ["--auto"])
+        self.assertEqual(fake.argv, ["--auto", "--standalone"])
         self.assertIn(f.aid, fake.prompt)
         self.assertEqual(domain.get_attempt(c, f.aid).status, "active")
         start, = c.execute("SELECT payload_json FROM commands WHERE kind='agent.start' "
                            "AND json_extract(evidence_json,'$.attempt_id')=?", (f.aid,))
-        self.assertEqual(json.loads(start[0])["argv"][-2:], ["--", "--auto"])
+        self.assertEqual(json.loads(start[0])["argv"][-3:], ["--", "--auto", "--standalone"])
         self.assertEqual(fake.agents["clouddev"]["agent"], "opencode")
         config = ('{"default_agent":"herdr-developer","model":"deepseek/deepseek-flash",'
                   '"agents":{"herdr-developer":{"model":"deepseek/deepseek-flash"}}}')

@@ -1122,7 +1122,11 @@ class StateStore:
         _scheduler.validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease)
         expected = build_routed_launch_args(
             self.project_root, role=member["role"], kind=member["kind"],
-            user_args=(), selection=selection, cloud=True)
+            user_args=(), selection=selection, cloud=True,
+            standalone=(
+                selection.harness == "opencode"
+                and _probed_opencode_standalone(conn, project_id)
+            ))
         if (tuple(member.get("agent_args") or ()) != expected.agent_args
                 or member.get("opencode_config_content") != expected.opencode_config_content):
             raise TeamctlError(f"Task {task_id} Attempt {attempt_id} launch arguments changed")
@@ -2405,10 +2409,39 @@ def _is_valid_claude_cloud_model(model: object) -> bool:
         return isinstance(model, str) and _CLAUDE_MODEL_RE.fullmatch(model) is not None
 
 
+_OPENCODE_MAJOR_VERSION_RE = re.compile(r"(?<![A-Za-z0-9.])v?(\d+)(?:\.\d+)*")
+
+
+def _opencode_requires_standalone(version: str | None) -> bool:
+    """Return True when a probed OpenCode version requires ``--standalone``.
+
+    OpenCode v2.x connects to a shared background ``opencode service`` unless
+    ``--standalone`` is passed, ignoring pane-local ``OPENCODE_CONFIG_CONTENT``.
+    OpenCode v1.x (e.g. ``1.18.29``) does not support ``--standalone``.
+    """
+    if not isinstance(version, str):
+        return False
+    match = _OPENCODE_MAJOR_VERSION_RE.search(version.strip())
+    if match is None:
+        return False
+    return int(match.group(1)) >= 2
+
+
+def _probed_opencode_standalone(conn: Any, project_id: str | None) -> bool:
+    """Return True when the latest probed OpenCode harness is v2+."""
+    if _providers is None or conn is None or not project_id:
+        return False
+    for snap in _providers.latest_capability_probes(conn, project_id):
+        if snap.entity_type == "harness" and snap.name == "opencode":
+            return _opencode_requires_standalone(snap.version)
+    return False
+
+
 def build_routed_launch_args(
     root: Path, *, role: str, kind: str,
     user_args: Sequence[str],
     selection: _router.RouteSelection, cloud: bool = False,
+    standalone: bool = False,
 ) -> HarnessLaunchArgs:
     """Resolve the per-harness launch arguments for one frozen route.
 
@@ -2442,7 +2475,8 @@ def build_routed_launch_args(
         if (selection.provider, model) != ("deepseek", "deepseek-flash"):
             raise TeamctlError("cloud_route_unavailable")
         content = opencode_config_content(root, role, "deepseek/deepseek-flash", cloud=True)
-        return HarnessLaunchArgs(kind, ("--auto",), content)
+        agent_args = ("--auto", "--standalone") if standalone else ("--auto",)
+        return HarnessLaunchArgs(kind, agent_args, content)
     if kind == "opencode":
         args = launch_agent_args(role, kind, user_args)
         conflicting = next(
@@ -2455,9 +2489,11 @@ def build_routed_launch_args(
                 "a routed OpenCode launch requires a new private session;"
                 f" conflicting user --agent-arg {conflicting!r} was refused"
             )
-        # No --standalone is injected: current OpenCode (1.18.29) does not
-        # support it.  launch_agent_args already supplied the --auto default
-        # and any user --agent-arg passes through verbatim.
+        # OpenCode v2.x requires --standalone to prevent connecting to a shared
+        # background service and ignoring pane-local OPENCODE_CONFIG_CONTENT;
+        # OpenCode v1.x (standalone=False) does not support --standalone.
+        if standalone and "--standalone" not in args:
+            args.append("--standalone")
         return HarnessLaunchArgs(
             kind=kind,
             agent_args=tuple(args),
@@ -3183,10 +3219,29 @@ def _launch_operation(args: argparse.Namespace) -> int:
     try:
         if args.role != "ceo":
             store.require_ceo_initialized()
-        opencode_content = (
-            opencode_config_content(root, args.role, model)
-            if args.kind == "opencode" else None
-        )
+        selection = getattr(getattr(route_outcome, "decision", None), "selection", None)
+        if route_outcome is not None and args.kind == "opencode" and selection is not None:
+            standalone = False
+            if callable(getattr(store, "_connect", None)):
+                conn = store._connect()
+                try:
+                    project_id = _adapter.project_id_for_root(conn, str(root))
+                    standalone = _probed_opencode_standalone(conn, project_id)
+                finally:
+                    conn.close()
+            routed_args = build_routed_launch_args(
+                root, role=args.role, kind=args.kind,
+                user_args=args.agent_arg,
+                selection=selection,
+                cloud=False, standalone=standalone,
+            )
+            agent_args = list(routed_args.agent_args)
+            opencode_content = routed_args.opencode_config_content
+        else:
+            opencode_content = (
+                opencode_config_content(root, args.role, model)
+                if args.kind == "opencode" else None
+            )
         member = {
             "name": args.name, "role": args.role, "responsibility": responsibility,
             "kind": args.kind, "task": task, "ownership": ownership,
@@ -3298,6 +3353,7 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
                             conn, project_id, attempt_id)
                         if selection is None:
                             raise TeamctlError("cloud_intent_inactive")
+                opencode_standalone = _probed_opencode_standalone(conn, project_id)
         finally:
             conn.close()
         canonical = root / RUNTIME_DIRECTORY_NAME / _dispatch_routing.CATALOG_FILENAME
@@ -3310,7 +3366,8 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
                 raise TeamctlError("--kind does not match the approved cloud selection")
             _worker_core(args.role, selection.harness)
             build_routed_launch_args(root, role=args.role, kind=selection.harness,
-                                     user_args=args.agent_arg, selection=selection, cloud=True)
+                                     user_args=args.agent_arg, selection=selection, cloud=True,
+                                     standalone=opencode_standalone)
             local_tags: tuple[str, ...] = ()
         else:
             if ((args.route_risk and args.route_risk != task.risk)
@@ -3344,7 +3401,8 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
                 raise TeamctlError("--kind does not match the routed local selection")
             _worker_core(args.role, selection.harness)
             build_routed_launch_args(root, role=args.role, kind=selection.harness,
-                                     user_args=(), selection=selection, cloud=False)
+                                     user_args=(), selection=selection, cloud=False,
+                                     standalone=opencode_standalone)
         state = store.read_unlocked() or {}
         existing = state.get("members", {}).get(args.name)
         if existing:
@@ -3487,6 +3545,7 @@ def launch_reserved(
         else:
             local_selection = _scheduler.get_reserved_local_selection(conn, project_id, attempt_id)
         routed_selection = selection or local_selection
+        opencode_standalone = False
         if routed_selection:
             if conn.execute(
                     "SELECT 1 FROM members WHERE attempt_id=? UNION ALL "
@@ -3495,6 +3554,8 @@ def launch_reserved(
                     (attempt_id, _adapter.STAGE_SPLIT, _adapter.STAGE_START,
                      _adapter.STAGE_PROMPT, attempt_id)).fetchone():
                 raise TeamctlError(f"Task {task_id} Attempt {attempt_id} already has a member; resume to inspect")
+            if routed_selection.harness == "opencode":
+                opencode_standalone = _probed_opencode_standalone(conn, project_id)
     except _CoreError as exc:
         raise TeamctlError(f"Task {task_id} Attempt {attempt_id}: {exc}") from exc
     finally:
@@ -3537,7 +3598,8 @@ def launch_reserved(
         routed_args = build_routed_launch_args(
             store.project_root, role=assigned["role"], kind=routed_selection.harness,
             user_args=tuple(assigned.get("agent_args") or ()) if is_cloud_selection else (),
-            selection=routed_selection, cloud=is_cloud_selection)
+            selection=routed_selection, cloud=is_cloud_selection,
+            standalone=opencode_standalone)
         assigned["agent_args"] = list(routed_args.agent_args)
         assigned["opencode_config_content"] = routed_args.opencode_config_content
     assigned["phase"] = "reserved"
