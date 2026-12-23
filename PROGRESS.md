@@ -2,7 +2,7 @@
 
 > 让 AI 各司其职，协作交付。
 
-更新日期：2026-12-22
+更新日期：2026-12-23
 
 本文件是项目当前状态快照（M6 及之后），只转述仓库已登记事实，不产生新的验收结论。逐项证据与历史见 [CHANGELOG.md](CHANGELOG.md)、[doc/TEAMCRAFT_2_0_M0_REVIEW.md](doc/TEAMCRAFT_2_0_M0_REVIEW.md)（§12.x 登记）与 [doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md](doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md)；使用方式见 [README.zh-CN.md](README.zh-CN.md) / [README.md](README.md)。
 
@@ -13,11 +13,12 @@
 - **后 2.0 工作流**：Lane A–E（用量计量、云门禁与云决策、Codex native 对账、worker 停稳 Wake、OpenCode 只读 reader 与隔离实机验证）已实现并分范围登记（验收摘要 §2.7）；Lane A–D 已登记独立只读 tester PASS（§12.68），Lane E 有 CTO 只读评审 approve 与隔离实机 harness 账本验证。
 - **CEO Protocol 1.1.0**：由 `8edaa2b` 准备，2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住并生效（§12.67）；`receipt_source=assumed_default` 是临时假设，不是 host-trusted receipt。
 - **CI**：GitHub Actions run `51048654225` @ `1410941` **4/4 全绿**（§12.86），三个测试腿各运行 2548 项核心测试、145 项 Skill 测试和 145 项隔离安装器 smoke，package 通过。仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。本轮 M1/L1 补强与文档尚未推送至 CI。
+- **§12.87 基线 CI** `ca45280` 已含 M1/L1 补强。run `51093281901` 的 package 和 Ubuntu Python 3.10、3.13 通过，macOS Python 3.13 runner 取消，未报告测试失败。
 
 ## 代码与测试规模（本机可复核）
 
 - 实现代码约 65k 行 Python（Python ≥ 3.10）：`teamcraft/` 核心包约 50k 行（含 `api/`），`teamctl` CLI 约 7.5k 行，`scripts/` 约 8k 行；不含测试与 Git 忽略的运行时 vendored 副本（`.agents/skills/teamcraft/scripts/core/`）。
-- 测试：纳入版本控制的 `tests/test*.py` 共 120 个文件、78,781 行，`.agents/skills/teamcraft/tests/` 下有 4 个 Skill 测试文件。
+- 测试：纳入版本控制的 `tests/test*.py` 共 120 个文件、78,901 行，`.agents/skills/teamcraft/tests/` 下有 4 个 Skill 测试文件。
 - 持久化：SQLite，schema v17（`teamcraft/storage.py` `SCHEMA_VERSION = 17`），默认库 `.teamcraft/teamcraft.db`；高于支持版本的库拒绝写入。
 - 最近登记的全量回归（§12.86）：CI 每个测试腿核心 2548 项 OK（Ubuntu Python 3.10 / 3.13 各跳过 8 项，macOS Python 3.13 跳过 5 项），Skill 145/145、隔离安装器 smoke 145/145 均通过。此前本地 pytest 结果见 §12.66。此前快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
 
@@ -33,7 +34,7 @@
 
 - install/协议层面已登记：`.claude/skills/` 受管副本 + 薄受管 `CLAUDE.md`；范围与验收边界登记于 [doc/M6_07_CLAUDE_ADAPTER.md](doc/M6_07_CLAUDE_ADAPTER.md)。
 - 真实 local-only 腿登记为通过（M0 评审 §12.47/§12.48，2026-11-28）：Claude Code 2.1.332 + 本地 oMLX Claude API（非云端）；边界：`prompt_ack=unknown`、无 host-trusted receipt、DONE 需 human accept。
-- D5-C（`1410941` + 本轮 M1/L1 补强）已将 `CLAUDE_COMPATIBLE_VERSIONS` 精确 pin 为 `"2.1.348 (Claude Code)"` 与 `"2.1.353 (Claude Code)"`，继续强制 Skill/协议校验并 fail-closed 拒绝未列版本。2.1.348 已完成 E1–E8 契约实测。2.1.353 已完成直接 CLI E1/E2、隔离与主项目真实 worker smoke 及 Phase-2 exact 用量采集，尚未在该版本复跑完整正式成员 E3–E8。独立只读 `cto_d5c_astra` 对 `1410941` 给出 CONDITIONAL PASS，M1/L1 已落实。`event_stream` 与 `prompt_ack` 仍为 `unknown`，A4 云侧仍 PENDING。
+- D5-C（`1410941` + 本轮 M1/L1 补强）已将 `CLAUDE_COMPATIBLE_VERSIONS` 精确 pin 为 `"2.1.348 (Claude Code)"` 与 `"2.1.353 (Claude Code)"`，继续强制 Skill/协议校验并 fail-closed 拒绝未列版本。2.1.348 已完成 E1–E8 契约实测。2.1.353 已完成直接 CLI E1/E2、隔离与主项目真实 worker smoke 及 Phase-2 exact 用量采集。正式成员 E3–E8 后续已通过（§12.87）。独立只读 `cto_d5c_astra` 对 `1410941` 给出 CONDITIONAL PASS，M1/L1 已落实。`event_stream` 与 `prompt_ack` 仍为 `unknown`，A4 云侧仍 PENDING。
 - **§12.80 Phase-2** 已离线完成 Claude worker 终结用量采集、Classic/Next 显示与输入输出预算扣减。CEO 复跑 418 tests OK（215+203）。API 样例 `exact_cloud_cost=17434` microunits（USD，estimated，不含缓存写入），账单成本仍为 NULL。
 - **§12.81 隔离真实 worker smoke（2026-12-21）** 用户授权后，Claude Code 2.1.353 在隔离项目完成真实 worker smoke（§12.81），用量采集到 Classic Web 显示全链路通过。该次验证未改主库或主 Web 数据。隔离项目采集到 `exact` 用量 `input=2 output=207 total=209 cache=13244`。Classic Web 显示 `claude`、`cloud` 和估算费用 6797 microunits（estimated，不含缓存写入），账单成本仍为 NULL。
 - **§12.82 主项目真实 Claude worker（2026-12-21）** Claude Code 2.1.353 实现 A7 双控制台表单。修复单根分支 DAG 解析后，经 usage-recollect 补采得到 25 次响应的 `exact` 用量 `input=50 output=15551 total=15601 cache=1312472`。项目与任务 API 一致，Classic Web 读取上限从 50 提至 200 后可见第 58 行（共 62 行）。费用仍为 estimated，账单成本 NULL。超过 200 行仍可能截断。后续更新见 §12.83。
@@ -41,6 +42,7 @@
 - **§12.84 CI 与 Web/Usage（2026-12-21）** 修复只读应用暴露模型费用写路由和时间线测试切片越界后，Classic 与 Next 用量页「成本（按币种）」列在缺少上报成本时展示独立标注的估算，严格账单字段不变，两轮 CI 均 4/4 全绿。
 - **§12.85 A4（2026-12-22）** 15:29 CST 用户签署 Slice 2，接受本机 JSONL 弱信任、§12.82 单根分支 DAG 和 estimated 费用边界。无服务端签名或 host-trusted receipt，严格账单成本仍为 `NULL`。D5-A 完成路径脱敏与 worker 归属加固，D5-B 完成环境守卫和调度离线测试。独立只读复核分别通过 587/587、595/595。
 - **§12.86 D5-C（2026-12-22）** 精确双版本门已开放，未列版本继续 fail-closed。CI run `51048654225` @ `1410941` 4/4 全绿。该 CI 是测试级证据。本轮补强尚未推送，D6 未执行且须独立授权云预算与调用，A4 整体仍 PENDING。
+- **§12.87（2026-12-23 同步）** 12 月 22 日，`2.1.353 (Claude Code)` 在隔离项目完成与 `2.1.348` 等价的 E1–E8 正式成员验证。Claude CEO 完成初始化、派工、真实 Wake 处理和 `local_only` 交付验收。本机三态探针未调用云端。冻结 `2.1.353` 在已安装 Skill 的隔离目录返回 `healthy`，在缺少 `.claude/skills` 的主仓库返回 `unsupported`。默认链接自动升级至白名单外的 `2.1.355 (Claude Code)` 后，即使已安装 Skill 也返回 `unsupported`（`adapter_pending_version_seen`）。
 - **历史验证（§12.74–§12.76）** 2026-12-21 在隔离项目完成 E1/E2 直接 CLI 发现测试和 E3–E6 正式成员验证。Claude Code 2.1.348 担任 CEO，CTO/Dev 使用 agy 1.6.1（`gemini-4-neon-medium`）。CTO 只读检查后取消，Dev 完成 `local_only` 交付。同日 E7/E8 补跑通过（§12.75），real/mock 分栏，协议 7/7 MATCH、0 DRIFT。GAP-7 OPEN，34/34 不变。E3–E8 证据绑定 2.1.348。2.1.353 在隔离临时项目通过直接 CLI E1/E2 最小发现复验（§12.76），并有 §12.81/§12.82 的真实 worker smoke 与用量证据，尚未在该版本复跑完整正式成员 E3–E8。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实云端 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。
 - **历史记录（2026-12-20）：DEFERRED** — 本机 Claude Code 无登录凭据（`no_credential` / `Not logged in · Please run /login`），真实 E2–E6 暂缓；安装/协议准备与 `runtime_adapter` session lineage 修复已保留，待登录后重启。
 
@@ -48,6 +50,7 @@
 
 - 真实云端 transport：Codex `gpt-6.3-astra` 与 OpenCode `deepseek/deepseek-flash` 已有登记的真实通过样本，与原生账本一致（§12.72/§12.73）；Claude 经 TeamCraft 云端 transport 仍 PENDING（D5-C 已精确 pin `2.1.348` / `2.1.353`，D6 真实云 E2E 未执行且须独立授权）。
 - **A4 PENDING（§12.77、§12.79–§12.86）** 2026-12-21 设计评审后采用 D1–D4 方案 A。Slice 1 Phase-1 reader、Phase-2 离线接线、隔离 smoke、主项目真实 worker 用量验证、Slice 2 人类安全签字、D5-A/D5-B 和 D5-C 已完成。`1410941` 与本轮 M1/L1 补强精确 pin 2.1.348 和 2.1.353，两个版本的实测深度按 §12.86 分别登记。D6 真实 Claude cloud transport E2E 未执行，须另行授权云预算与调用。真实 attestation contract E2E 仍 PENDING，`event_stream` / `prompt_ack` 保持 `unknown`，无 host-trusted receipt。
+- §12.87 补记两个白名单版本均已完成隔离 E1–E8 正式成员验证。本机探针拒绝自动升级后的 `2.1.355`（`adapter_pending_version_seen`）。Slice 1–3 已完成，**A4 仍 PENDING**。Slice 4（D6 真实 Claude scheduled cloud transport E2E）与真实云端 attestation contract E2E 均未执行，须独立授权云预算与执行范围。
 - 独立供应商账单对账：**DEFERRED / ACCEPTED LIMITATION**（2026-12-20 确认暂不做；无脱敏账单或 billing API 授权，仅保留 harness 账本 ↔ TeamCraft `usage.recorded` 对账；成本只标注 estimated）。
 - M5-06 真实本地 2-bit vs 云端实验：**DEFERRED（未授权未执行）** — reducer 与离线测试完成；本机缺少 `mlx-community/DeepSeek-V4.1-Flash-1017-oQ2e-mtp`（oMLX 仅有 Qwen 模型），无测量结果，不宣称结论。
 - 经 TeamCraft transport 的正式 cloud-vs-mixed 对照：PENDING。

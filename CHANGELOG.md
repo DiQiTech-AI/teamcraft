@@ -44,6 +44,7 @@
 
 ### Changed
 
+- §12.87 同步 `teamcraft/providers.py` 与 bundled core 的版本证据注释（零运行逻辑改动），本机三态探针确认自动升级至 `2.1.355 (Claude Code)` 后仍按精确版本门 fail-closed 拒绝。
 - §12.86（`1410941` 及本轮补强）A4 D5-C 精确 pin Claude Code `2.1.348 (Claude Code)` 与 `2.1.353 (Claude Code)` 契约版本，持续强制 Skill/协议校验并 fail-closed 拒绝所有未列版本。`event_stream` 与 `prompt_ack` 保持 `unknown`。本轮补强区分双版本验证深度，并补齐前缀、通配符与额外后缀拒绝测试。
 - §12.85（`fa73ff2`）Claude 用量绑定改用逻辑引用，读取旧路径时脱敏，采集与补采均校验工作目录和时间窗。摘要改用有界迭代。
 - §12.83（`a74facf`）双端 Usage 每页 200 条，支持前后翻页，token 数以 K/M/B/T 缩写，API 保留精确值。模型费用沿用 `openrouter-2026-12-18` 默认价与版本，项目调整仅重算估算。
@@ -71,6 +72,7 @@
 
 ### Docs
 
+- §12.87 补记 `2.1.353 (Claude Code)` 隔离 E1–E8 正式成员验证、离线 mock 130/130、协议副本 5/5 MATCH 及 `tester_a4_d5c` 600/600 PASS，完整保留 `ca45280`（§12.86）原文；A4 仍 PENDING，D6 与真实云端 attestation contract E2E 待独立授权。
 - §12.86 登记 D5-C 独立只读 CTO 复核。`cto_d5c_astra` 对 `1410941` 给出 CONDITIONAL PASS，M1/L1 随后已修复。同步 GitHub Actions run `51048654225` 4/4 全绿、2548 项核心测试及双版本实测边界。2.1.348 已覆盖 E1–E8，2.1.353 已覆盖直接 CLI E1/E2、真实 worker smoke 与 Phase-2 exact 用量采集，尚未复跑完整正式成员 E3–E8。
 - §12.85 登记 A4 Slice 2 人类签字、D5-A/D5-B 离线验证和 A7 方式 1 隔离 HTTP/CLI/Wake 接管证据。A4 仍 PENDING，D5-C 与 D6 未执行，A7 真实云端接管仍 PENDING。
 - §12.83 登记 CEO 复跑结果（A7 5 项及回归 79 项、Usage 112 项、费用修复后含双端 Chrome 148 项、M3-06 21 项）。OpenCode Qwen4 独立审查均为有条件通过，Usage 112/112、A7 5/5，费用修复前 144/144 及合成检查 38/38。

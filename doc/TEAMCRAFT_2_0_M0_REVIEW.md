@@ -2964,3 +2964,33 @@ GitHub Actions run `50763904351` @ `6067359`（含 `35d8417`）的 package 通�
 - `event_stream` 与 `prompt_ack` 保持 `unknown`，无 host-trusted receipt。
 - 本地 JSONL 仍属弱信任证据，费用为 `estimated`，严格账单成本为 `NULL`。
 - **A5 BLOCKED**，**M5-06 真实本地 2-bit 对照 DEFERRED**，**独立供应商账单对账 DEFERRED / ACCEPTED LIMITATION**，**GAP-7 OPEN**，**M2–M6 34/34 里程碑统计不变**。
+
+### 12.87 Claude Code 2.1.353 隔离 E1–E8 正式成员等价验证与三态实测探针补记（2026-12-22 / 2026-12-23 同步）
+
+#### 一、远端基线 `ca45280` 衔接说明
+- `ca45280`（`docs(a4): record §12.86 D5-C review and harden Claude version scope/tests`）登记了 `1410941` 的独立只读 CTO 复核（`cto_d5c_astra` CONDITIONAL PASS）及 M1/L1 补强（`tests/test_providers_m501.py` 补齐 `2.1.35`、`2.1.*`、`2.1.353 (Claude Code) extra` 拒绝测试）；其 CI run `51093281901` 中 `package`、`ubuntu-latest / Python 3.10`、`ubuntu-latest / Python 3.13` 均 `success`，`macos-latest / Python 3.13` 为 runner `cancelled`（非测试失败）。
+- `§12.86` 原文作为该时点记录完整保留；本节 `§12.87` 补记同一天（2026-12-22）本机完成但尚未合入的 `2.1.353 (Claude Code)` 隔离 E1–E8 正式成员证据、本机三态实测探针结果。配套变更仅同步 `teamcraft/providers.py` 注释及 bundled core 副本（无运行逻辑变更）。
+
+#### 二、Claude Code `2.1.353 (Claude Code)` 隔离项目 E1–E8 正式成员等价验证（2026-12-22，证据 `.teamcraft/m607_353_e3_e8_evidence.json`，git-ignored）
+- 经用户明确授权消耗少量 Claude OAuth/云调用，在系统临时隔离项目 `/private/var/folders/bs/5n8mn8f15_5bvg28xlsw65b00000gp/T/tc-m607-353-formal.mpesjazl`（`project_id=cb9c7946-03ac-45a8-a5fb-1f3f905ea767`，基线提交 `9228ee1f0645fcd8ce3c932b139e39c0a1eeb7c5`）完成与 `2.1.348`（§12.74/§12.75）等价的正式成员闭环；主库 `.teamcraft/teamcraft.db`、主服务 `127.0.0.1:8765` 与主仓库零改动，全部临时窗格已关闭。
+
+- **E1**：`/Users/baiyu10/.local/bin/claude` → `/Users/baiyu10/.local/share/claude/versions/2.1.353`，`claude --version` = `2.1.353 (Claude Code)`，`sha256=c4b5965ddbc5a048f030e4a4ffc7afe572c85de113ecaf26f1ed1dbe2b125de5`，`claude auth status` 白名单字段 `loggedIn=true` / `authMethod=oauth_token` / `apiProvider=firstParty`。
+- **E2**：`scripts/install.sh --target <tmp>` 117 changes，`.claude/skills/{teamcraft,teamcraft-ceo}` 与 `.agents/skills/...` `diff -rq` 均 rc 0，0 symlink，`discover_protocol(<tmp>, "claude")` 精确匹配 `1.1.0 / 256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451`。
+- **E3（初始化）**：正式 CEO `claude_ceo_353`（pane `wA:pM`，terminal `term_66336dd22b7d9b1`，首次 folder trust 确认后启动，临时隔离项目使用 `--dangerously-skip-permissions`），`teamctl resume --prompt-action send` 完成初始化：`ceo_initializations.state=initialized`、`receipt_source=assumed_default`、`identity_mode=native`、`native_session_id=c3368d41-eed8-44f5-a194-1fb350bdc19f`、`teamcraft_session_id=6de04137-de6e-4108-9276-371c4137e32b`、`runtime_skill_hash=087f6c8b...c08c`、`snapshot_digest=a9bdac77...5efb`；事件 `seq 14 discovered → seq 18 unknown → seq 21 assumed`；Claude `2.1.353` 实测校验协议/Skill 哈希一致并返回完整匹配的 challenge JSON。
+- **E4（派工/Prompt）**：bootstrap prompt 投递并确认；Dev `dev_e6_353`（Antigravity CLI 1.6.2，`gemini-4-neon-medium`，pane `wA:pN`，Task `4b179743-52eb-4196-a6a2-ccd943c9d121`，Attempt `0ff48678-d526-407c-b085-a4b527553132`）完成 worktree `wta-3acfd520c58f6d2fa823358c23e8e775`（分支 `tc/4b179743-.../0ff48678-...`）编辑 `src/feature.py`（`FLAG = "BASE"` → `"M607_353_OK"`）、`python3 -B -m unittest` 通过并输出 final `WorkerReport`（`report_digest=52ea1735...81bb2`）。
+- **E5（真实 Wake）**：`wake-request` + `wake-dispatch` 向 `claude_ceo_353` 投递持久 Wake `1bb073ef-211a-4a31-a7a2-a2b1055ba330`（`command 61c047dc-...`），`claude_ceo_353` 在窗格中真实接收并按协议完成 `wake-ack` 与 `wake-process`（`submitted 11:05:01Z → acknowledged 11:05:05Z → processed 11:05:09Z`，游标 `acknowledged_seq=processed_seq=48`，无多余任务/Attempt，工作树干净）。
+- **E6（验证与本地交付）**：配置 `test` 验证器 profile（`-B`，`config_digest=627b4e5e...971`），`worktree-verify-suite` 返回 **verdict pass**（`verification 7fc48fa6-f0ec-4fda-a440-5d1fc78eb163`，exit 0）；`commit-create` 生成本地提交 `a12a9b4c7984e2d9ae4767fa05372de996d79e1b`（`diff_digest=180caed5...537e`，1 文件）；`ship-evidence`（`evt-dse-b568965de2a3e0d95342e99e0b2e7924f0cbf126`，`delivery_mode=local_only`）；`delivery-accept`（`evt-dap-111484bdc8b4dae01bc87aead327a641674b325e`，`actor=claude_ceo_353`，`decision=accept`，`task_status_after=done`，未 push origin）。
+- **E7（real/mock 分栏）**：real 证据绑定 `2.1.353` 隔离运行；离线 mock 套件（`test_m607_claude_discovery`、`test_ceo_protocol_m108`、`test_ceo_initialization_m208`、`test_install`、`test_wake_m209`、`test_local_e2e_m606`）**130/130 OK**（34.670s）。
+- **E8（协议 0 漂移）**：canonical + 隔离项目 `.agents`/`.claude` + worktree `.agents`/`.claude` 共 **5/5 副本 MATCH、0 DRIFT**（`manifest_sha256=b83b35a4...b5846`），`discover_protocol` 在临时项目与 worktree 均通过，`~/.claude/skills` 无 teamcraft 干扰。
+
+#### 三、D5-C 独立只读 Tester 复核与本机三态实测探针（2026-12-22）
+- 独立只读 `tester_a4_d5c`（OpenCode `atower-glm/GLM-5.3-Flash`，12m2s）对 `1410941` 判定 **PASS**：13 核心模块 **360/360 OK**、Skill 合同（含 `test_vendored_core_staleness.py`）**145/145 OK**、未修改的 `tests/test_m606_runner.py`（`pending:PG-1` 第 1627 行完好）**95/95 OK**，合计 **600/600 OK**。
+- 本机真实探针三态实测（0 云调用）：
+  1. 冻结二进制 `2.1.353 (Claude Code)` + 已安装 `.claude/skills` 隔离目录 → `health=healthy`（`reason_code=ok`，`event_stream/prompt_ack=unknown`）；
+  2. 冻结 `2.1.353` + 主仓库（无 `.claude/skills`）→ `health=unsupported`；
+  3. 默认 symlink（E3–E6 运行期间被 Claude Code 后台自动更新为未验证的 **`2.1.355 (Claude Code)`**）+ 已安装 `.claude/skills` 隔离目录 → **`health=unsupported`（`adapter_pending_version_seen`）**，精确版本门禁在实际自动升级场景下 fail-closed 生效。
+
+#### 四、保持不变的治理与验收边界
+- **A4 整体仍 PENDING**：Slice 1、Slice 2 人类签字、Slice 3（D5-A/D5-B/D5-C 及双版本 E1–E8 证据）均已完成并验证；**Slice 4（D6 真实 Claude scheduled cloud transport E2E）与真实云端 attestation contract E2E 仍未执行，须独立授权云预算与执行范围**。
+- 自动升级后的 `2.1.355 (Claude Code)` 未经验证、不在白名单内，生产探针严格拒绝；无服务端签名、无 host-trusted receipt、`event_stream`/`prompt_ack` 保持 `unknown`；本地 JSONL 仍属弱信任，费用为 `estimated`，严格账单成本为 `NULL`。
+- **A7 部分通过**（真实云端触发至人工接管 E2E 仍 PENDING）、**A5 BLOCKED**、**M5-06 真实本地 2-bit 对照 DEFERRED**、**独立供应商账单对账 DEFERRED / ACCEPTED LIMITATION**、**GAP-7 OPEN**、**M2–M6 34/34 里程碑统计不变**；CI 绿灯仅为测试级证据。
