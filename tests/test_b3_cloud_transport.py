@@ -549,7 +549,11 @@ class FakeHerdr:
 
     def current_pane(self, target=None):
         if target == "p1":
-            return self.agents.get("clouddev", {"pane_id": "p1", "terminal_id": "t1"})
+            return self.agents.get(
+                "clouddev",
+                next((a for a in self.agents.values() if a.get("pane_id") == target),
+                     {"pane_id": "p1", "terminal_id": "t1"}),
+            )
         return {"pane_id": "p0", "terminal_id": "t0"}
 
     def layout(self, pane):
@@ -1094,3 +1098,116 @@ class ClaudeScheduledCloudLaunchTests(unittest.TestCase):
             ).fetchone()[0],
             "unknown",
         )
+
+    def _run_cli(self, argv, *, expected=0):
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = TEAMCTL.main(argv)
+            self.assertEqual(code, expected, err.getvalue())
+        return out.getvalue(), err.getvalue()
+
+    def test_start_ambiguous_resume_inspect_send_complete_activates_attempt(self):
+        attempt, = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=1,
+            catalog=self.catalog,
+            transports=(scheduler.CloudTransport("claude"),),
+        ).attempts
+        scheduler.release(self.conn, self.lease)
+
+        def fail_start_not_ready():
+            raise TEAMCTL.HerdrCommandError(
+                ["herdr", "agent", "start"], 1,
+                json.dumps({"error": {"code": "agent_not_ready", "message": "Trust this folder?"}}),
+            )
+
+        self.herdr.after["start"] = fail_start_not_ready
+        with mock.patch.object(dispatch_routing, "decide", side_effect=AssertionError):
+            err = self.invoke("--kind", "claude", expected=1)
+        self.assertIn("agent start is ambiguous", err)
+        self.assertEqual(self.herdr.effects, ["split", "start"])
+
+        member = runtime_adapter.team_view(self.conn)["members"]["clouddev"]
+        self.assertEqual(member["phase"], "start_ambiguous")
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT state FROM commands WHERE kind=?",
+                (runtime_adapter.STAGE_START,),
+            ).fetchone()[0],
+            "unknown",
+        )
+        attempt_row = domain.get_attempt(self.conn, attempt.id)
+        self.assertEqual(attempt_row.status, "starting")
+        self.assertIsNone(attempt_row.started_at)
+
+        # Resume --prompt-action inspect: confirms STAGE_START, advances to
+        # agent_started, activates Attempt (sets started_at), without sending prompt.
+        self.herdr.after.pop("start", None)
+        self._run_cli(["resume", "clouddev", "--prompt-action", "inspect", "--cwd", str(self.root)])
+        self.assertEqual(self.herdr.effects, ["split", "start"])
+        member = runtime_adapter.team_view(self.conn)["members"]["clouddev"]
+        self.assertEqual(member["phase"], "agent_started")
+        self.assertIsNone(member["error"])
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT state FROM commands WHERE kind=?",
+                (runtime_adapter.STAGE_START,),
+            ).fetchone()[0],
+            "confirmed",
+        )
+        attempt_row = domain.get_attempt(self.conn, attempt.id)
+        self.assertEqual(attempt_row.status, "active")
+        self.assertIsNotNone(attempt_row.started_at)
+        first_started_at = attempt_row.started_at
+
+        # Repeated inspect is idempotent and does not send prompt or alter started_at.
+        self._run_cli(["resume", "clouddev", "--prompt-action", "inspect", "--cwd", str(self.root)])
+        self.assertEqual(self.herdr.effects, ["split", "start"])
+        attempt_row = domain.get_attempt(self.conn, attempt.id)
+        self.assertEqual(attempt_row.status, "active")
+        self.assertEqual(attempt_row.started_at, first_started_at)
+
+        # Resume --prompt-action send submits the prompt.
+        self._run_cli(["resume", "clouddev", "--prompt-action", "send", "--cwd", str(self.root)])
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        member = runtime_adapter.team_view(self.conn)["members"]["clouddev"]
+        self.assertEqual(member["phase"], "prompt_submitted")
+
+        # Complete succeeds without IllegalTransitionError: Attempt=finished, Task=review.
+        self._run_cli(["complete", "clouddev", "--cwd", str(self.root)])
+        self.assertEqual(domain.get_attempt(self.conn, attempt.id).status, "finished")
+        self.assertEqual(domain.get_task(self.conn, self.task.id).status, "verifying")
+
+    def test_start_ambiguous_resume_direct_send_and_complete(self):
+        attempt, = scheduler.dispatch_ready(
+            self.conn, self.pid, self.lease, concurrency_limit=1,
+            catalog=self.catalog,
+            transports=(scheduler.CloudTransport("claude"),),
+        ).attempts
+        scheduler.release(self.conn, self.lease)
+
+        def fail_start_not_ready():
+            raise TEAMCTL.HerdrCommandError(
+                ["herdr", "agent", "start"], 1,
+                json.dumps({"error": {"code": "agent_not_ready", "message": "Trust this folder?"}}),
+            )
+
+        self.herdr.after["start"] = fail_start_not_ready
+        with mock.patch.object(dispatch_routing, "decide", side_effect=AssertionError):
+            self.invoke("--kind", "claude", expected=1)
+        self.assertEqual(domain.get_attempt(self.conn, attempt.id).status, "starting")
+        self.assertIsNone(domain.get_attempt(self.conn, attempt.id).started_at)
+
+        # Direct resume --prompt-action send (without prior inspect) activates
+        # Attempt before submitting prompt.
+        self.herdr.after.pop("start", None)
+        self._run_cli(["resume", "clouddev", "--prompt-action", "send", "--cwd", str(self.root)])
+        self.assertEqual(self.herdr.effects, ["split", "start", "prompt"])
+        member = runtime_adapter.team_view(self.conn)["members"]["clouddev"]
+        self.assertEqual(member["phase"], "prompt_submitted")
+        attempt_row = domain.get_attempt(self.conn, attempt.id)
+        self.assertEqual(attempt_row.status, "active")
+        self.assertIsNotNone(attempt_row.started_at)
+
+        self._run_cli(["complete", "clouddev", "--cwd", str(self.root)])
+        self.assertEqual(domain.get_attempt(self.conn, attempt.id).status, "finished")
+        self.assertEqual(domain.get_task(self.conn, self.task.id).status, "verifying")

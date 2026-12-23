@@ -4283,6 +4283,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
         pane, agent = verify_recorded_occupant(member)
         if _managed_native_worker(member) and pane and pane.get("pane_id") != member.get("pane_id"):
             raise TeamctlError("worker pane changed; refusing to adopt a different target")
+        recovering_start = member["phase"] in {"start_requested", "start_ambiguous"}
         if pane:
             _reconcile_observed_stage(
                 store, args.name, _adapter.STAGE_SPLIT,
@@ -4292,11 +4293,22 @@ def _resume_operation(args: argparse.Namespace) -> int:
                 lease=lease,
             )
         if agent:
+            if _managed_native_worker(member) and recovering_start:
+                try:
+                    target = _worker_coordinates(store, member, starting=True)
+                    if current_session_identity() != session or not _worker_target(target, agent, pane=pane):
+                        raise ValueError("worker start target unverified")
+                    agent = dict(agent, agent_session=_worker_session(store, member, agent))
+                except (TeamctlError, HerdrError, KeyError, ValueError, OSError) as exc:
+                    raise TeamctlError(
+                        "worker start target unverified; inspect before sending"
+                    ) from exc
             _reconcile_observed_stage(
                 store, args.name, _adapter.STAGE_START,
                 {"pane_id": agent.get("pane_id"),
                  "terminal_id": agent.get("terminal_id"),
-                 "agent_session": agent.get("agent_session")},
+                 "agent_session": agent.get("agent_session"),
+                 **_worker_layout(member, agent)},
                 "resume inspection: recorded agent is live and matches identity",
                 lease=lease,
             )
@@ -4330,6 +4342,26 @@ def _resume_operation(args: argparse.Namespace) -> int:
         if agent is None:
             member = start_member(member, store, session, lease=lease)
             agent = _herdr_adapter().get_agent(args.name)
+        elif recovering_start:
+            if _managed_native_worker(member):
+                member = update_member(
+                    store, session, args.name, lease=lease,
+                    phase="agent_started",
+                    pane_id=agent.get("pane_id", member.get("pane_id")),
+                    terminal_id=agent.get("terminal_id", member.get("terminal_id")),
+                    agent_session=agent.get("agent_session"),
+                    live_state=live_state(agent),
+                    error=None,
+                )
+            else:
+                member = update_member(
+                    store, session, args.name, lease=lease,
+                    phase="agent_started",
+                    terminal_id=agent.get("terminal_id", member.get("terminal_id")),
+                    agent_session=agent.get("agent_session", member.get("agent_session")),
+                    live_state=live_state(agent),
+                    error=None,
+                )
         elif not _managed_native_worker(member):
             member = update_member(
                 store, session, args.name, lease=lease,

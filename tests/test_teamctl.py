@@ -951,6 +951,234 @@ class WorkerNativeCliTests(WorkerLaunchMixin, unittest.TestCase):
             TEAMCTL._worker_core("ceo", "claude")
 
 
+class StartAmbiguousResumeTests(WorkerLaunchMixin, unittest.TestCase):
+    """Regression coverage for start_ambiguous -> resume -> agent_started -> complete."""
+
+    def _run_cli(self, argv, *, expected=0):
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = TEAMCTL.main(argv)
+            self.assertEqual(code, expected, err.getvalue())
+        return out.getvalue(), err.getvalue()
+
+    def _launch_start_ambiguous(self, *, kind="codex", start_session=None):
+        def fail_not_ready(fake):
+            raise TEAMCTL.HerdrCommandError(
+                ["herdr", "agent", "start"], 1,
+                json.dumps({"error": {"code": "agent_not_ready", "message": "Trust this folder?"}}),
+            )
+
+        member = self._launch(
+            kind=kind,
+            start=start_session,
+            before=fail_not_ready,
+            expected=1,
+        )
+        self.fake.after.pop("start", None)
+        self.assertEqual(member["phase"], "start_ambiguous")
+        attempt = domain.get_attempt(self.conn, member["attempt_id"])
+        self.assertEqual(attempt.status, "starting")
+        self.assertIsNone(attempt.started_at)
+        return member
+
+    def test_non_scheduled_managed_and_unmanaged_start_ambiguous_resume_send_complete(self):
+        cases = (
+            ("codex", {"agent": "codex", "kind": "id",
+                       "value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                       "source": "herdr:codex"}),
+            ("gemini", {"kind": "native", "value": "gemini-session-1"}),
+        )
+        for kind, start_session in cases:
+            with self.subTest(kind=kind):
+                member = self._launch_start_ambiguous(kind=kind, start_session=start_session)
+                self._run_cli(["resume", "dev", "--prompt-action", "send", "--cwd", self.root])
+                updated = runtime_adapter.team_view(self.conn)["members"]["dev"]
+                self.assertEqual(updated["phase"], "prompt_submitted")
+                self.assertIsNone(updated["error"])
+                self.assertEqual(
+                    self.conn.execute(
+                        "SELECT state FROM commands WHERE kind=?",
+                        (runtime_adapter.STAGE_START,),
+                    ).fetchone()[0],
+                    "confirmed",
+                )
+                attempt = domain.get_attempt(self.conn, member["attempt_id"])
+                self.assertEqual(attempt.status, "active")
+                self.assertIsNotNone(attempt.started_at)
+
+                self._run_cli(["complete", "dev", "--cwd", self.root])
+                self.assertEqual(domain.get_attempt(self.conn, member["attempt_id"]).status, "finished")
+                self.assertEqual(domain.get_task(self.conn, member["task_id"]).status, "verifying")
+
+    def test_crash_idempotent_resume_when_start_stage_already_confirmed(self):
+        native = {
+            "agent": "codex", "kind": "id",
+            "value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "source": "herdr:codex",
+        }
+        member = self._launch_start_ambiguous(kind="codex", start_session=native)
+        # Simulate a crash after STAGE_START was reconciled to confirmed,
+        # while member.phase remained start_ambiguous and Attempt stayed starting.
+        store = TEAMCTL.StateStore(Path(self.root))
+        lease = store.acquire_lease("dev", 60)
+        try:
+            cmd = store.latest_stage_command("dev", runtime_adapter.STAGE_START)
+            self.assertIsNotNone(cmd)
+            store.reconcile_stage(
+                cmd.id, lease=lease,
+                evidence={"pane_id": "p1", "terminal_id": "t1", "agent_session": native},
+                resolved_ok=True, note="simulated pre-crash confirmation",
+            )
+        finally:
+            store.release_lease(lease)
+
+        self.assertEqual(domain.get_attempt(self.conn, member["attempt_id"]).status, "starting")
+        self.assertEqual(runtime_adapter.team_view(self.conn)["members"]["dev"]["phase"], "start_ambiguous")
+
+        # Retrying resume must still advance phase -> agent_started and activate Attempt.
+        self._run_cli(["resume", "dev", "--prompt-action", "inspect", "--cwd", self.root])
+        updated = runtime_adapter.team_view(self.conn)["members"]["dev"]
+        self.assertEqual(updated["phase"], "agent_started")
+        self.assertIsNone(updated["error"])
+        attempt = domain.get_attempt(self.conn, member["attempt_id"])
+        self.assertEqual(attempt.status, "active")
+        self.assertIsNotNone(attempt.started_at)
+        first_started_at = attempt.started_at
+        self.assertEqual(self.fake.effects, ["split", "start"])
+
+        # Second inspect is idempotent.
+        self._run_cli(["resume", "dev", "--prompt-action", "inspect", "--cwd", self.root])
+        attempt_again = domain.get_attempt(self.conn, member["attempt_id"])
+        self.assertEqual(attempt_again.status, "active")
+        self.assertEqual(attempt_again.started_at, first_started_at)
+        self.assertEqual(self.fake.effects, ["split", "start"])
+
+    def test_start_ambiguous_resume_fail_closed_on_drift_and_shared_session(self):
+        native = {
+            "agent": "codex", "kind": "id",
+            "value": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "source": "herdr:codex",
+        }
+        def mutate_pane_drift(fake, conn, member):
+            fake.agents["dev"].update(pane_id="p-drifted")
+            fake.current_pane = lambda target=None: (
+                (_ for _ in ()).throw(TEAMCTL.HerdrCommandError(
+                    ["herdr", "pane", "current"], 1,
+                    json.dumps({"error": {"code": "pane_not_found"}}),
+                ))
+                if target == "p1" else {"pane_id": "p0", "terminal_id": "t0"}
+            )
+
+        def mutate_layout_drift(fake, conn, member):
+            with storage.transaction(conn):
+                conn.execute(
+                    "UPDATE commands SET result_json=? WHERE kind=?",
+                    (json.dumps({"evidence": {"pane_id": "p1", "terminal_id": "t1", "tab_id": "tab-1"}}),
+                     runtime_adapter.STAGE_SPLIT),
+                )
+            fake.agents["dev"].update(tab_id="tab-2")
+
+        drift_cases = (
+            ("terminal_drift", lambda fake, conn, member: fake.agents["dev"].update(terminal_id="t-drifted")),
+            ("pane_drift", mutate_pane_drift),
+            ("layout_drift", mutate_layout_drift),
+        )
+        for label, mutate in drift_cases:
+            with self.subTest(case=label):
+                member = self._launch_start_ambiguous(kind="codex", start_session=native)
+                mutate(self.fake, self.conn, member)
+                self._run_cli(["resume", "dev", "--prompt-action", "inspect", "--cwd", self.root], expected=1)
+                self.assertEqual(domain.get_attempt(self.conn, member["attempt_id"]).status, "starting")
+                self.assertIsNone(domain.get_attempt(self.conn, member["attempt_id"]).started_at)
+                self.assertEqual(
+                    self.conn.execute(
+                        "SELECT state FROM commands WHERE kind=?",
+                        (runtime_adapter.STAGE_START,),
+                    ).fetchone()[0],
+                    "unknown",
+                )
+                self.assertEqual(
+                    runtime_adapter.team_view(self.conn)["members"]["dev"]["phase"],
+                    "start_ambiguous",
+                )
+
+        # Shared agent_session conflicting with another Attempt must also fail closed.
+        with self.subTest(case="shared_native_session"):
+            member = self._launch_start_ambiguous(kind="codex", start_session=native)
+            pid = runtime_adapter.project_id_for_root(self.conn, self.root)
+            other_task = domain.create_task(self.conn, pid, "other", ownership_json="[]")
+            domain.recompute_ready(self.conn, pid)
+            other_task = domain.get_task(self.conn, other_task.id)
+            other_attempt = domain.create_attempt(
+                self.conn, other_task.id, expected_version=other_task.version,
+            )
+            domain.register_session(
+                self.conn, other_attempt.id, "codex",
+                native_session_id=native["value"],
+            )
+            self._run_cli(["resume", "dev", "--prompt-action", "inspect", "--cwd", self.root], expected=1)
+            self.assertEqual(domain.get_attempt(self.conn, member["attempt_id"]).status, "starting")
+            self.assertIsNone(domain.get_attempt(self.conn, member["attempt_id"]).started_at)
+            self.assertEqual(
+                self.conn.execute(
+                    "SELECT state FROM commands WHERE kind=?",
+                    (runtime_adapter.STAGE_START,),
+                ).fetchone()[0],
+                "unknown",
+            )
+            self.assertEqual(
+                runtime_adapter.team_view(self.conn)["members"]["dev"]["phase"],
+                "start_ambiguous",
+            )
+
+    def test_prompt_ambiguous_unknown_attempt_never_reverts_or_activates_on_inspect(self):
+        # 1. Non-managed worker in prompt_ambiguous (Attempt=unknown):
+        #    resume --prompt-action inspect must NOT revert phase to agent_started
+        #    and must NOT activate the unknown Attempt.
+        def fail_prompt(fake, agent):
+            raise TEAMCTL.HerdrCommandError(
+                ["herdr", "agent", "prompt"], 1,
+                json.dumps({"error": {"code": "transport_timeout", "message": "ambiguous prompt"}}),
+            )
+
+        member = self._launch(
+            kind="gemini",
+            start={"kind": "native", "value": "gemini-session-2"},
+            after=fail_prompt,
+            expected=1,
+        )
+        self.assertEqual(member["phase"], "prompt_ambiguous")
+        self.assertEqual(domain.get_attempt(self.conn, member["attempt_id"]).status, "unknown")
+
+        self._run_cli(["resume", "dev", "--prompt-action", "inspect", "--cwd", self.root])
+        after_member = runtime_adapter.team_view(self.conn)["members"]["dev"]
+        self.assertEqual(after_member["phase"], "prompt_ambiguous")
+        self.assertEqual(domain.get_attempt(self.conn, member["attempt_id"]).status, "unknown")
+
+        # 2. Managed native worker in prompt_ambiguous (Attempt=unknown):
+        #    resume --prompt-action inspect fails closed without reverting phase or
+        #    silently activating Attempt.
+        member2 = self._launch(
+            kind="codex",
+            start={"agent": "codex", "kind": "id",
+                   "value": "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+                   "source": "herdr:codex"},
+            after=fail_prompt,
+            expected=1,
+        )
+        self.assertEqual(member2["phase"], "prompt_ambiguous")
+        self.assertEqual(domain.get_attempt(self.conn, member2["attempt_id"]).status, "unknown")
+
+        _, err = self._run_cli(
+            ["resume", "dev", "--prompt-action", "inspect", "--cwd", self.root],
+            expected=1,
+        )
+        self.assertIn("worker delivery unresolved", err)
+        after_member2 = runtime_adapter.team_view(self.conn)["members"]["dev"]
+        self.assertEqual(after_member2["phase"], "prompt_ambiguous")
+        self.assertEqual(domain.get_attempt(self.conn, member2["attempt_id"]).status, "unknown")
+
+
 class TeamctlParserTests(unittest.TestCase):
     """--help must never crash: parser construction is core-version-tolerant.
 
