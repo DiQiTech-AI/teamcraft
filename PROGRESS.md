@@ -25,7 +25,7 @@
 ## 主要能力
 
 - **`teamctl` CLI**：`launch`/`resume`/`status`/`release`/`complete`，任务生命周期与策略（`create-task`/`edit-task`/`task-pause`/`task-resume`/`task-policy`），Wake（`wake-request`/`wake-dispatch`/`wake-ack` 等），验证与 Worktree（`verify`/`worktree-verify`/`integration-*`），以及 `providers-probe`、`cloud-decide`、`task-usage-baseline`。ownership 是协调约束，不是操作系统级文件隔离。
-- **本地 API 与控制台**：`python3 -m teamcraft.api` 默认绑定 `127.0.0.1:8765`（session token + CSRF + 同源校验），提供 Query/SSE/Command 路由；经典控制台 `/static/index.html` 与新版控制台 `/static/next/index.html` 共用同一 v17 数据库。
+- **本地 API 与控制台**：`python3 -m teamcraft.api` 默认绑定 `127.0.0.1:8765`（session token + CSRF + 同源校验），提供 Query/SSE/Command 路由；经典控制台 `/static/index.html` 与新版控制台 `/static/next/index.html` 共用同一 v17 数据库；`teamcraft-console`（`python3 -m teamcraft.supervisor`）支持 `start`/`restart`/`status`/`stop`/`logs`，其中 `restart`（含 `--if-running`）在单锁内完成停前校验与平滑停启并保持既有 `session-token`（§12.90）。
 - **调度与交付**：fenced Leader、Scheduler、确定性 Watcher、Wake Dispatcher（不盲重发）、Verifier/Diff Gate、Worktree 生命周期、local-only 提交与证据、GitHub PR adapter（仅 Fake GitHub 验证）。
 - **用量与成本**：harness 账本严格采集（Codex rollout、OpenCode SQLite、Claude C1 合成格式 reader）；`locality_label` 为 local/cloud/unavailable；内置 OpenRouter `openrouter-2026-12-18` 价格目录（35 个 canonical 模型、81 个名称/别名），项目可用 `.teamcraft/model_prices.json` 覆盖（仓库根提供 `model_prices.example.json`），DB `PriceSnapshot` 优先；节省比例仅在本地 avoided cost、云端估算与币种完整一致时给出，未知不补零。
 - **安装器**（`scripts/install.sh`）：复制 Skill/角色/模板，仅在缺失时创建 `opencode.json`，向 `.gitignore` 补充运行目录规则并保留原有内容；同时在 `.claude/skills/` 安装两棵 Skill 树的字节一致受管副本并生成带标记的精简受管 `CLAUDE.md`（标记 + `--force` 升级）；从不创建/编辑 `AGENTS.md`，从不覆盖用户自有 `CLAUDE.md` 或 `opencode.json`；支持 `--dry-run`/`--force`，预检 fail-before-write，不联网、不安装依赖、不安装或探测 Claude Code 二进制。

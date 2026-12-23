@@ -3071,3 +3071,26 @@ GitHub Actions run `50763904351` @ `6067359`（含 `35d8417`）的 package 通�
 **独立只读审计**。`tester_task2_audit` PASS。两臂隔离库事件链和 `QueryService` 严格汇总核对通过，16/16 自然路由 digest 重建匹配，16/16 原生 `opencode.db` 与 `usage.recorded` 零偏差，独立复跑 verifier（`-I -B`）16/16 PASS。主库 `.teamcraft/teamcraft.db` 与 `127.0.0.1:8765` 均无实验污染。
 
 **范围限定**。N=1，仅覆盖上述 8 题和 OpenCode v2.6.6 + DeepSeek Flash / Razer Qwen4-35B-A3B，无统计显著性或普遍生产质量保证。估算不含本地电费、GPU 折旧与 SSH 运维成本，不能代表总成本节省或真实供应商账单。两臂严格账单均为 `cost_microunits=NULL`，独立供应商账单对账仍 **DEFERRED / ACCEPTED LIMITATION**。**A5 BLOCKED**，**A7 部分通过**（真实云端触发至人工接管 E2E PENDING），**M5-06 真实本地 2-bit 对照 DEFERRED**，**GAP-7 OPEN**，**M2–M6 34/34 里程碑统计不变**。
+
+### 12.90 控制台 `supervisor.restart` 原子重启与本机 `post-merge` 联动（2026-12-23）
+
+#### 一、背景与交付范围
+
+- 本地控制台前端静态资源每次从磁盘直读，而常驻 `127.0.0.1:8765` 的 Python 后端进程不会自动重载；旧进程跨代码更新运行会导致新增后端路由（如 `35d8417` 引入的 `/api/v1/projects/{project_id}/model-prices`）返回 `404`。
+- **`teamcraft/supervisor.py`**（由 `dev_sup_restart_astra`，Codex `gpt-6.3-astra` `medium` 实现）：
+  - 在单次 `_lifecycle_lock` 内抽取并实现原子 `restart()` 及 CLI `teamcraft-console restart` 子命令（支持 `--if-running`、`--host`、`--port`、`--dispatch-wakes`/`--no-dispatch-wakes`、`--observe-interval`、`--teamctl`、`--timeout`）。
+  - `start()` 持久化 `observe_interval` 与 `teamctl`，`restart()` 缺省继承上次有效配置并向后兼容不含新字段的旧版 `console-supervisor.json`。
+  - **停前 fail-closed 预检**：在向健康运行中的旧进程发送 `SIGTERM` 前完成回环主机/端口、`observe_interval`、`timeout`、`dispatch_wakes` 依赖 `teamctl` 及只读 SQLite URI（`PRAGMA user_version <= SCHEMA_VERSION`）校验；不传 `--rotate-token`，重启保留既有 `session-token`；启动失败清理子进程。
+  - `--if-running` 在服务未运行时返回 `None` / CLI 输出 `{"restarted": false, "running": false}`（退出码 `0`），不额外拉起服务。
+- **`tests/test_supervisor_restart.py`**（新建，17 项测试）：覆盖单锁停前预检 fail-closed、配置继承与旧状态兼容、显式参数覆盖、`--if-running` 语义，以及临时目录与随机回环端口上的真实 `start → restart → health/token 保持 → stop` 集成测试。
+- **本机可选联动（不纳入版本控制）**：本机工作区配置 `.git/hooks/post-merge`（`0755`），在 `git pull` 合并完成后自动调用 `teamcraft.supervisor --project-root <repo> restart --if-running`，未运行则静默跳过，异常仅告警且恒以 `0` 退出，不阻断 `git pull`。
+
+#### 二、独立只读验收与本机实机验证
+
+- **独立只读 Tester 验收**：`tester_sup_qwen4`（OpenCode 本地 `omlx/Qwen4-35B-A3B-oQ8e-mtp`，session `ses_d5c917278ffej9hxlZYzXHzorf`）判定 **PASS**（0 Critical、0 High；1 项非阻断 Medium 提示旧状态非回环 `host` 继承会安全收窄至 `127.0.0.1`，7 项 Low 观察）；在非沙箱环境复跑 4 模块（`test_supervisor_restart`、`test_ops_hardening`、`test_console_worker`、`test_console_merge`）两轮均为 **44/44 OK**（0 跳过、0 失败，含真实回环集成测试）。
+- **CEO 合并复核**：`ruff check teamcraft/supervisor.py tests/test_supervisor_restart.py` PASS，`git diff --check` PASS，4 模块离线与回环回归 **44/44 OK**（2.873s）。
+- **本机 `127.0.0.1:8765` 实机验证**：直接执行 `.git/hooks/post-merge`，既有控制台服务由 `PID 84348` 平滑重启至 `PID 15035`（`restarted=true`、`running=true`、`observer_enabled=true`），使用原 `session-token` 请求 `GET /api/v1/projects/43bb78a6-fc24-4d5a-89cc-8c36a467800d/model-prices` 返回 **`HTTP 200`**（`pricing_status=available`，`total=37`）。
+
+#### 三、边界说明
+
+- 本轮仅增强本地控制台守护生命周期运维能力，推送后将触发新一轮 GitHub Actions CI；不改变 **M2–M6 34/34** 里程碑统计及既有未闭环项（**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**）。

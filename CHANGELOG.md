@@ -8,6 +8,7 @@
 
 ### Added
 
+- §12.90（2026-12-23）`teamcraft/supervisor.py`（`teamcraft-console`）新增单锁原子 `restart`（支持 `--if-running`、停前 fail-closed 预检、配置持久化继承/旧态兼容及 `session-token` 保持），并新增 `tests/test_supervisor_restart.py`（17 项测试含真实回环集成）。
 - Task 2 前置（2026-12-23，§12.89）。`c1eefbe` 支持 `providers-probe --provider-name` 和显式启用的本地 scheduled transport，冻结本地选择且不写 `scheduler.cloud_reserved`。
 - §12.85（`0b6dc10`）新增 Claude 受控探测、云端启动与复查环境守卫及 Scheduled Transport 离线测试。版本门和云路由保持关闭。
 - §12.84（`a2ca346`）用量 API 新增独立的按币种估算和覆盖度。Classic 与 Next 优先显示上报成本，缺失时标注「预估」或「部分预估」，不合计两者，不回填账单。
@@ -75,6 +76,7 @@
 
 ### Docs
 
+- §12.90（2026-12-23）登记 `supervisor.restart` 实现（Codex `gpt-6.3-astra` `medium`）、独立只读 `tester_sup_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`）PASS（44/44 OK，0 跳过）、CEO 复跑 44/44 OK 及本机 `.git/hooks/post-merge` 实机重启验证；M2–M6 34/34 与既有 PENDING/BLOCKED/OPEN 边界不变。
 - §12.89（2026-12-23）登记方案 A 正式 TeamCraft transport 级 cloud-vs-mixed 对照，**单轮受控隔离通过（范围限定：§12.89，N=1、8 题、OpenCode v2.6.6 + DeepSeek Flash / Razer Qwen4-35B-A3B）**。全云臂（8 云）与混合臂（2 云、6 本地）各 8/8 PASS，16/16 `exact` 零偏差。答题耗时合计分别为 142.608s 和 157.997s。按 `openrouter-2026-12-18` 费率，云端估算支出从 $0.007108 降至 $0.000912（降低 87.17%）。独立只读 `tester_task2_audit` PASS。
 - §12.88 登记 A4 Slice 4（D6）首次真实 Claude scheduled cloud transport E2E。仅 `2.1.353 (Claude Code)` × `anthropic / claude-opus-5-5` × 隔离只读 scout 单样本受控隔离通过（范围限定）。独立只读 `tester_a4_d6_razer` PASS，离线回归 138/138。
 - §12.87 补记 `2.1.353 (Claude Code)` 隔离 E1–E8 正式成员验证、离线 mock 130/130、协议副本 5/5 MATCH 及 `tester_a4_d5c` 600/600 PASS，完整保留 `ca45280`（§12.86）原文；A4 仍 PENDING，D6 与真实云端 attestation contract E2E 待独立授权。
