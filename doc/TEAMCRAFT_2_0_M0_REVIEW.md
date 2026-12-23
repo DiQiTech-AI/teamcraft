@@ -3033,3 +3033,41 @@ GitHub Actions run `50763904351` @ `6067359`（含 `35d8417`）的 package 通�
 
 - 不外推到其他 Claude Code 版本或 Anthropic 模型。宿主自动更新的 `2.1.355` 与盘上 `2.1.357` 均未验证，生产探针继续 fail-closed 拒绝。JSONL 仍属本地弱信任证据，`assumed_default` 未取得 host-trusted receipt，`event_stream` 与 `prompt_ack` 均为 `unknown`。
 - **A5 BLOCKED**，独立供应商账单对账 **DEFERRED / ACCEPTED LIMITATION**。正式 `cloud-vs-mixed` transport 对照 **PENDING**。**A7 部分通过**，真实云端触发至人工接管 E2E 仍 PENDING。**M5-06 真实本地 2-bit DEFERRED**、**GAP-7 OPEN**、**M2–M6 34/34 里程碑统计不变**。
+
+### 12.89 Task 1 恢复修复与 Task 2 正式 TeamCraft transport 级 cloud-vs-mixed 对照（2026-12-23）
+
+**方案 A 单轮受控隔离通过（范围限定）**。两臂各通过 8/8 题，16 个 Attempt 的用量均为 `exact`，与原生账本偏差为 0。混合臂云端估算支出降低 **87.17%**，答题耗时合计增加 **15.389 秒**。本节将正式 transport 对照从 PENDING 更新为上述限定结论。§12.63 的模型级 pilot 保留原口径，未纳入本轮计算。
+
+#### 一、已验收并推送的三项交付
+
+1. **Task 1（`b7705f6`）**。§12.88 D6 恢复投递后 Attempt 停在 `starting`。`_resume_operation` 从 `start_requested` 或 `start_ambiguous` 恢复时，对 managed native worker 核验 `current_session_identity` 和 `_worker_target`，清洗 `_worker_session` 并记录 `_worker_layout`，身份不符即拒绝。确认 `STAGE_START` 后统一推进至 `phase="agent_started"` 并清空 `error`。`runtime_adapter._maintain_lineage` 将 Attempt 从 `starting` 推进到 `active` 并写入 `attempts.started_at`，避免后续 `teamctl complete` 因此触发 `IllegalTransitionError`。恢复路径不会回退 `prompt_ambiguous` 或静默激活 `unknown` Attempt。
+2. **Task 2 前置（`c1eefbe`）**。`teamcraft/providers.py` 与 `teamctl providers-probe` 支持 `--provider-name`，默认探针名仍为 `omlx` / `omlx-inference`，拒绝云端或 harness 保留名和凭证形态串。`teamcraft/scheduler.py` 新增 `get_reserved_local_selection()`。显式启用 `dispatch_ready(..., route_local=True, local_tags=())` 且无有效云 grant 时，可在创建 Attempt 的同一事务写入 `route.decided`（`locality="local"`），不写 `scheduler.cloud_reserved`。高风险、敏感标签、探针过期及已有 grant 但云预算禁用时均拒绝本地派发。`teamctl.py` 的 `_scheduled_launch_operation` 和 `launch_reserved()` 支持冻结的本地 selection，bundled core 与 `.manifest.json` 已同步。
+3. **OpenCode v2 隔离（`53c7311`）**。首对准入时，OpenCode v2.6.6 连接共享后台 `opencode service`，忽略 pane 内的 `OPENCODE_CONFIG_CONTENT`。原定在 `razer/qwen4-35b-a3b` 执行的任务实际调用了 `deepseek/deepseek-flash`，`opencode_usage.py` 以 `ambiguous_session` 拒绝归账。修复后，路由及调度启动按探针主版本选择参数，v2 及以上使用 `--auto --standalone`，v1.x（1.18.29）保留 `--auto`。`tests/test_opencode_cloud.py` 更新了 2.4.1 探针断言，另增版本回归测试。准入排障调用不计入正式两臂。
+
+| 提交 | 回归与独立只读验收 | GitHub Actions run | package、Ubuntu 3.13 / 3.10 | macos-latest 3.13 |
+| --- | --- | --- | --- | --- |
+| `b7705f6` | `tester_resume_active` PASS，6 个核心模块 224/224、Skill 契约 145/145，合计 369/369 | `51274723794` | 全部 success | 排队 15m2s 后取消 |
+| `c1eefbe` | `tester_local_sched` PASS，核心 337、Skill 契约 145、`STRICT_CORE_OK`、独立 SQLite 边界探针 13/13 | `51281658092` | 全部 success | success（合计 4/4） |
+| `53c7311` | 核心 196/196、Skill 契约 145/145 | `51292405971` | 全部 success | 排队 15m2s 后取消 |
+
+两次取消均为排队取消，测试失败数为 0。本机 Python 3.15 缺少 `fastapi`，Task 1 的 `test_usage_api_claude.py` 由 CI 覆盖。上述两位 Tester 与下文审计员均使用 `razer/qwen4-35b-a3b`。
+
+#### 二、冻结条件与执行路径
+
+- 本地证据 `.teamcraft/task2_cloud_vs_mixed_evidence.json` 记录冻结版本 `53c7311`。`scripts/m506_tasks.json` 共 6 道 `normal`、2 道 `high`，SHA-256 复核一致（`c677b60cbacf055889b0db595c1abaf8cef8253b5402cded5a9053631f0f8454`）。
+- 临时根目录 `/private/var/folders/bs/5n8mn8f15_5bvg28xlsw65b00000gp/T/tc-task2-cvm-ishubzp7` 下的 `arm_cloud` 和 `arm_mixed` 各有独立 Git 根提交、SQLite 库和真实 CEO 初始化。两臂均为 `receipt_source=assumed_default`，无 host-trusted receipt。
+- 用户授权方案 A。两臂统一使用 OpenCode v2.6.6、`--auto --standalone`、`herdr-tester` 和 `temperature=0.1`。全云臂 8 题均用 `deepseek/deepseek-flash`。混合臂 6 道普通题经 SSH 隧道 `127.0.0.1:18000` 使用本地 `razer/qwen4-35b-a3b`，均无 `scheduler.cloud_reserved` 事件，仅 2 道高风险题经云审批和预留使用同一云模型。
+- 16 个正式 Attempt 均经 `teamctl launch --route --scheduled-task-id`、`teamctl complete`、`harness_usage.collect_terminal_usage`，由 `python3 -I -B` 独立执行 verifier。混合臂 `slugify` 因 standalone 退出时 WAL checkpoint 竞态，经 `teamctl usage-recollect` 补采一次后精确归账。
+
+#### 三、结果与计费边界
+
+| 实验臂（云 / 本地） | verifier PASS | exact 零偏差 | 输入 | 输出 | 总 token | 其中缓存 | 答题耗时合计 | 云端估算（USD） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `arm_cloud`（8 / 0） | 8/8（100%） | 8/8 | 54,332 | 10,543 | 64,875 | 45,056 | 142.608s | $0.007108 |
+| `arm_mixed`（2 / 6） | 8/8（100%） | 8/8 | 55,514 | 9,693 | 65,207 | 11,264 | 157.997s | $0.000912 |
+
+按 `openrouter-2026-12-18` 费率，以 USD microunits 计算，`S_cloud = 1 − 912 / 7,108 ≈ 0.871694`。本轮 8 题的云端估算支出降低 **87.17%**。6 次本地调用参考估算为 5,735 microunits，未计入云端支出。正式轮另有 2 次 attestation，合计估算 $0.000440。含前期排障的累计云端估算为 $0.01916，低于授权上限 $0.10。
+
+**独立只读审计**。`tester_task2_audit` PASS。两臂隔离库事件链和 `QueryService` 严格汇总核对通过，16/16 自然路由 digest 重建匹配，16/16 原生 `opencode.db` 与 `usage.recorded` 零偏差，独立复跑 verifier（`-I -B`）16/16 PASS。主库 `.teamcraft/teamcraft.db` 与 `127.0.0.1:8765` 均无实验污染。
+
+**范围限定**。N=1，仅覆盖上述 8 题和 OpenCode v2.6.6 + DeepSeek Flash / Razer Qwen4-35B-A3B，无统计显著性或普遍生产质量保证。估算不含本地电费、GPU 折旧与 SSH 运维成本，不能代表总成本节省或真实供应商账单。两臂严格账单均为 `cost_microunits=NULL`，独立供应商账单对账仍 **DEFERRED / ACCEPTED LIMITATION**。**A5 BLOCKED**，**A7 部分通过**（真实云端触发至人工接管 E2E PENDING），**M5-06 真实本地 2-bit 对照 DEFERRED**，**GAP-7 OPEN**，**M2–M6 34/34 里程碑统计不变**。

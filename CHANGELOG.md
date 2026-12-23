@@ -8,6 +8,7 @@
 
 ### Added
 
+- Task 2 前置（2026-12-23，§12.89）。`c1eefbe` 支持 `providers-probe --provider-name` 和显式启用的本地 scheduled transport，冻结本地选择且不写 `scheduler.cloud_reserved`。
 - §12.85（`0b6dc10`）新增 Claude 受控探测、云端启动与复查环境守卫及 Scheduled Transport 离线测试。版本门和云路由保持关闭。
 - §12.84（`a2ca346`）用量 API 新增独立的按币种估算和覆盖度。Classic 与 Next 优先显示上报成本，缺失时标注「预估」或「部分预估」，不合计两者，不回填账单。
 - §12.83 新增 Classic/Next 人工接管表单隔离 Chrome 提交测试（`1978e3a`）及独立「模型费用」页与项目覆盖 API（`35d8417`），支持按模型组保存和重置 USD/百万 tokens 费率。
@@ -60,6 +61,8 @@
 
 ### Fixed
 
+- Task 1（`b7705f6`，2026-12-23）修复 §12.88 的启动恢复缺陷。`start_requested` / `start_ambiguous` 经核验确认启动后推进到 `agent_started`，使 Attempt 从 `starting` 进入 `active` 并写入 `started_at`，避免 complete 触发 `IllegalTransitionError`。
+- `53c7311` 为探针确认的 OpenCode v2+ 路由及调度启动加入 `--standalone`，避免共享后台忽略 pane 内配置导致本地任务误走云端，v1.x 保持原参数。
 - §12.85（`fa73ff2`、`9ddcc57`）补齐 DAG 连续父链校验，移除云参数错误回显，补导入 `Mapping` 修复 ruff F821。
 - §12.84（`1ece374`）仅同时提供 Query 和 Command 服务时注册模型费用 POST 路由，修正 M6-02 时间线测试误包含模型费用视图的切片边界。
 - §12.83（`35d8417`）已注册别名的价格或版本不一致时，模型组只读并显示有效价不可用，避免误用首个别名的价格。
@@ -72,6 +75,7 @@
 
 ### Docs
 
+- §12.89（2026-12-23）登记方案 A 正式 TeamCraft transport 级 cloud-vs-mixed 对照，**单轮受控隔离通过（范围限定：§12.89，N=1、8 题、OpenCode v2.6.6 + DeepSeek Flash / Razer Qwen4-35B-A3B）**。全云臂（8 云）与混合臂（2 云、6 本地）各 8/8 PASS，16/16 `exact` 零偏差。答题耗时合计分别为 142.608s 和 157.997s。按 `openrouter-2026-12-18` 费率，云端估算支出从 $0.007108 降至 $0.000912（降低 87.17%）。独立只读 `tester_task2_audit` PASS。
 - §12.88 登记 A4 Slice 4（D6）首次真实 Claude scheduled cloud transport E2E。仅 `2.1.353 (Claude Code)` × `anthropic / claude-opus-5-5` × 隔离只读 scout 单样本受控隔离通过（范围限定）。独立只读 `tester_a4_d6_razer` PASS，离线回归 138/138。
 - §12.87 补记 `2.1.353 (Claude Code)` 隔离 E1–E8 正式成员验证、离线 mock 130/130、协议副本 5/5 MATCH 及 `tester_a4_d5c` 600/600 PASS，完整保留 `ca45280`（§12.86）原文；A4 仍 PENDING，D6 与真实云端 attestation contract E2E 待独立授权。
 - §12.86 登记 D5-C 独立只读 CTO 复核。`cto_d5c_astra` 对 `1410941` 给出 CONDITIONAL PASS，M1/L1 随后已修复。同步 GitHub Actions run `51048654225` 4/4 全绿、2548 项核心测试及双版本实测边界。2.1.348 已覆盖 E1–E8，2.1.353 已覆盖直接 CLI E1/E2、真实 worker smoke 与 Phase-2 exact 用量采集，尚未复跑完整正式成员 E3–E8。
@@ -99,7 +103,8 @@
 
 ### Notes
 
-- **2026-12-23（§12.88）** folder trust 后恢复投递仍停在 `starting`，本次按状态机推进至 `active` 后完成，自动推进待修。122 tokens 为 exact，费用 $0.005057 为 estimated，严格账单成本 NULL。无 host-trusted receipt，正式 cloud-vs-mixed 对照仍 PENDING。
+- **§12.89** 云端估算支出降幅 87.17% 的计算不含本地电费、GPU 折旧与 SSH 运维成本，严格账单 `cost_microunits=NULL`。单轮结果无统计显著性，不保证普遍生产质量。独立供应商账单对账仍 DEFERRED / ACCEPTED LIMITATION。CI run `51281658092` 4/4 success，`51274723794` 与 `51292405971` 均为 package 和两项 Ubuntu 测试成功，macOS 排队取消。
+- **2026-12-23（§12.88）** folder trust 后恢复投递仍停在 `starting`，本次按状态机推进至 `active` 后完成，当时自动推进待修（后续修复见 §12.89）。122 tokens 为 exact，费用 $0.005057 为 estimated，严格账单成本 NULL。无 host-trusted receipt，正式 cloud-vs-mixed 对照当时仍 PENDING（后续见 §12.89）。
 - **2026-12-22（§12.86）** D5-C 已独立开门，但 A4 整体仍 PENDING，D6 真实 Claude cloud transport E2E 与真实云端 attestation contract E2E 仍 PENDING，且须独立授权云预算与调用。§12.85 的人类安全签字不包含 D5-C 开门或 D6 授权。A5 BLOCKED、GAP-7 OPEN、M5-06 真实本地 2-bit 对照与独立供应商账单对账仍 DEFERRED，34/34 不变。本地 JSONL 仍属弱信任，严格账单成本为 NULL，无 host-trusted receipt。
 - **2026-12-21（§12.83）** A7 部分通过，真实样本仍为 `needs_human` v2、0 Attempt，完整人工接管与云 E2E 待验。A4 PENDING，双门禁关闭。主项目未写费用文件，估算未经供应商对账，正式 cloud-vs-mixed 对照 PENDING。A5 BLOCKED、M5-06 真实本地 2-bit 对照 DEFERRED、GAP-7 OPEN、34/34 不变。本轮 CI 尚未全部验证。
 - **2026-12-21（§12.82）** A7 部分通过，真实样本仍为 needs_human v2、0 Attempt，完整人工接管与云 E2E 待验。A4 PENDING，双门禁关闭，账单成本 NULL，Web 费用为估算，独立对账及正式 cloud-vs-mixed 对照待验。GAP-7 OPEN，34/34 不变。三个提交登记时未推送，无新 CI 结论。
