@@ -2994,3 +2994,42 @@ GitHub Actions run `50763904351` @ `6067359`（含 `35d8417`）的 package 通�
 - **A4 整体仍 PENDING**：Slice 1、Slice 2 人类签字、Slice 3（D5-A/D5-B/D5-C 及双版本 E1–E8 证据）均已完成并验证；**Slice 4（D6 真实 Claude scheduled cloud transport E2E）与真实云端 attestation contract E2E 仍未执行，须独立授权云预算与执行范围**。
 - 自动升级后的 `2.1.355 (Claude Code)` 未经验证、不在白名单内，生产探针严格拒绝；无服务端签名、无 host-trusted receipt、`event_stream`/`prompt_ack` 保持 `unknown`；本地 JSONL 仍属弱信任，费用为 `estimated`，严格账单成本为 `NULL`。
 - **A7 部分通过**（真实云端触发至人工接管 E2E 仍 PENDING）、**A5 BLOCKED**、**M5-06 真实本地 2-bit 对照 DEFERRED**、**独立供应商账单对账 DEFERRED / ACCEPTED LIMITATION**、**GAP-7 OPEN**、**M2–M6 34/34 里程碑统计不变**；CI 绿灯仅为测试级证据。
+
+### 12.88 A4 Slice 4（D6）单次隔离真实 Claude Scheduled Cloud Transport E2E 与独立验收（2026-12-23）
+
+**A4 单样本受控隔离通过（范围限定）**。基线 `f211d6e` 首次取得真实 scheduled cloud transport E2E 成功样本，独立只读 `tester_a4_d6_razer` 判定 **PASS**。结论仅覆盖冻结版 `2.1.353 (Claude Code)`、`claude / anthropic / claude-opus-5-5` 与本次隔离只读 scout。运行证据保存在 Git 忽略的 `.teamcraft/a4_d6_cloud_e2e_evidence.json`。独立验收、实测瑕疵及 CI 结果据 D6 任务书另行登记。
+
+#### 一、授权与隔离
+
+- 用户于 2026-12-23 单独授权临时将 `~/.local/bin/claude` 回指盘上已验证的 `2.1.353`（SHA-256 `c4b5965ddbc5a048f030e4a4ffc7afe572c85de113ecaf26f1ed1dbe2b125de5`），确保探针与 Herdr worker 使用同一二进制。结束后立即恢复至 `2.1.355 (Claude Code)`，临时窗格 `wA:pY` 已关闭。
+- 系统临时项目 `tc-a4-d6-final._6r5vsw8`（`project_id=67c650c3-8c41-4916-b85d-cefb60ea6ea8`）仅执行一次只读 scout，`risk=normal`、`ownership=[]`、`max_attempts=1`、0 自动重试。授权总估算上限 $0.50（`max_input_tokens=50000`、`max_output_tokens=4000`），用户接受 estimated 口径及无服务端硬费用封顶。实跑未改动主仓库、主库 `.teamcraft/teamcraft.db` 或主服务 `127.0.0.1:8765`。
+
+#### 二、双探针与真实派发
+
+1. `teamctl providers-probe --harness claude` 返回 `health=healthy`、`version="2.1.353 (Claude Code)"`、`reason=ok`，`snapshot_digest=f717de143e3721a7e4e84a44543955e92d20c47cc4fc05eb5efbb15a2de69cd0`。前置最小单轮 `claude -p --model claude-opus-5-5` 返回 `ATTEST_OK` 并生成真实会话 JSONL。随后 `teamctl providers-probe --attest-claude-rollout` 返回 `health=healthy`、`provider=anthropic`、`models=["claude-opus-5-5"]`、`reason=ledger_attested`，`snapshot_digest=7aba62efb952eccda6d8d71fb4f2d0a3a252a624e584038f9864ee5e456acf12`。Phase-1 token 全为 NULL。
+2. Task `2414e33a-30e8-440d-a318-e1fd0314d536` 配置云预算与零基线（`usage-c084f652…`），依次记录 `escalation.cloud_approved → route.decided → scheduler.cloud_reserved`，绑定 Attempt `010f9b75-2230-4806-be8f-f6685a0ee1dc`。
+3. `teamctl launch --role developer --name claude_d6_scout --kind claude --route --scheduled-task-id 2414e33a-30e8-440d-a318-e1fd0314d536` 启动精确命令 `claude --model claude-opus-5-5`，无 `--auto`、无 `--dangerously-skip-permissions`，违禁环境变量为 0。folder trust 弹窗触发 `start_ambiguous`（seq 32/34）。人工确认后，`teamctl resume claude_d6_scout --prompt-action send` 复用原 Attempt（seq 35 `command.reconciled`），绑定原生 UUID `cb1f721b-f5e5-4a04-b04c-1ba4ebf48ebb`（`source=herdr:claude`，seq 44 `member.native_verified`），投递冻结 brief（`brief_digest=f5824da2…4746a`、`prompt_sha256=946523a1…4e3e`）。
+4. worker 在 3 秒内返回精确标记 `CLAUDE_CLOUD_SCOUT_OK`，隔离仓库工作树干净。重复执行同一 scheduled launch 返回 `prompt_action=inspect`，未重投，该任务仅 1 条 Attempt。
+
+#### 三、收口瑕疵、Phase-2 与隐私
+
+**恢复后的状态推进待修**。投递成功后 Attempt 仍停在 `starting`，直接调用 `teamctl complete` 触发 `IllegalTransitionError`。本次按标准状态机 `starting → active → finished` 完成收口并触发终结采集。smoke scout 未持久化 `worker_reports` 行，隔离库中合成 CEO Attempt `9c1de23e` 仍为 `starting`。
+
+- `collect_terminal_usage` 通过 D5-A M2 的 `cwd` 与时间窗校验，写入 `usage-00469b745cabc63478d9acdb39e4616a96512f78` 和 `usage.collection_finalized`（`status=exact`、`reason_code=collected`）。`claude / anthropic / claude-opus-5-5` 的 `locality=cloud`、`precision=exact`、`response_count=1`，`input_tokens=2`、`output_tokens=120`、`total_tokens=122`、`cache_tokens=13244`，`cache_write_input_tokens=9312` 仅留 RolloutUsage。账本摘要 `ledger_digest=dccadc00e9e1f9a4a2db44b6676dc65d97fa50fa4649206bce6ce9da6222b575`，重复采集新增 0 条 `usage.recorded`。
+- D5-A M1 将 `usage.session_binding.ledger_ref.path` 记录为 `claude-session://cb1f721b-f5e5-4a04-b04c-1ba4ebf48ebb`。独立回环 HTTP 检查 `/api/v1/projects/{pid}/usage`、`/api/v1/tasks/{tid}/usage` 与 `/api/v1/projects/{pid}/events`，均为 `home_path_leak_in_api=false`。
+- Usage API 按 `openrouter-2026-12-18` 返回 `estimated_cost=5057` microunits（USD $0.005057，`status=estimated`），严格账单字段 `cost_microunits=NULL`。
+
+#### 四、独立只读验收与 CI
+
+`tester_a4_d6_razer`（OpenCode `razer/qwen4-35b-a3b`，经 SSH 隧道连接 razer vLLM，耗时 4m9s）给出 **PASS**。
+
+- 主仓库前后 `git status -s` 均为空，HEAD 同为 `f211d6e`，宿主链接已恢复至 `2.1.355`。主运行库对 9 项 D6 标识符均为 0 命中。
+- 以 `mode=ro` 核验隔离库 seq 1..52 连续事件链，重算 SHA-256 `record_digest` 与 `usage_id` 均一致。仅 1 条 scout 任务及其 1 条 Attempt。证据 JSON 与库内对应 payload 逐字节一致，全量扫描未发现用户主目录绝对路径泄露。
+- 离线复跑 `test_b3_cloud_transport`、`test_claude_attestation`、`test_claude_usage`、`test_usage_api_claude`、`test_providers_m501`、`test_providers_attested`，**138/138 OK**（9.688s）。
+
+基线 `f211d6e` 的 CI run `51209229030` 中，`package`、`ubuntu-latest / Python 3.10`、`ubuntu-latest / Python 3.13` 均为 `success`，`macos-latest / Python 3.13` runner 为 `cancelled`，未报告测试失败。
+
+#### 五、验收边界
+
+- 不外推到其他 Claude Code 版本或 Anthropic 模型。宿主自动更新的 `2.1.355` 与盘上 `2.1.357` 均未验证，生产探针继续 fail-closed 拒绝。JSONL 仍属本地弱信任证据，`assumed_default` 未取得 host-trusted receipt，`event_stream` 与 `prompt_ack` 均为 `unknown`。
+- **A5 BLOCKED**，独立供应商账单对账 **DEFERRED / ACCEPTED LIMITATION**。正式 `cloud-vs-mixed` transport 对照 **PENDING**。**A7 部分通过**，真实云端触发至人工接管 E2E 仍 PENDING。**M5-06 真实本地 2-bit DEFERRED**、**GAP-7 OPEN**、**M2–M6 34/34 里程碑统计不变**。

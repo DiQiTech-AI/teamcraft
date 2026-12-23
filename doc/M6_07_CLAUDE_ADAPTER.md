@@ -4,9 +4,10 @@
 |---|---|
 | 状态 | 2026-11-28 已关闭（§12.47/§12.48）。2026-12-22 的 D5-C（`1410941` + M1/L1 补强，§12.86）已将 `CLAUDE_COMPATIBLE_VERSIONS` 精确 pin 为 `2.1.348 (Claude Code)` 与 `2.1.353 (Claude Code)`，强制 Skill/协议校验并 fail-closed 拒绝未列版本。2.1.348 已完成 E1–E8 契约验证（§12.74/§12.75）。2.1.353 已完成直接 CLI E1/E2（§12.76），以及隔离/主项目真实 worker smoke 与 Phase-2 exact 用量采集（§12.81/§12.82）。截至 §12.86，完整正式成员 E3–E8 尚未登记。独立只读 CTO 对 `1410941` 给出 CONDITIONAL PASS，M1/L1 已落实。 |
 | §12.87 更新 | `ca45280` 后续补记（2026-12-23）。§12.87 补记两个白名单版本均已完成隔离 E1–E8 正式成员验证。本机探针拒绝自动升级后的 `2.1.355`（`adapter_pending_version_seen`）。 |
-| A4 云路径 | **PENDING**。D5-C 精确版本门已开放，D6 真实 Claude cloud transport E2E 仍未执行且须独立授权云预算与调用，真实云端 attestation contract E2E 仍 PENDING。`event_stream` 与 `prompt_ack` 保持 `unknown`，无 host-trusted receipt。本地 JSONL 为弱信任证据，费用仅为 estimated，严格账单成本为 NULL。 |
+| §12.88 更新（2026-12-23，`f211d6e`） | A4 Slice 4（D6）**单样本受控隔离通过（范围限定）**。仅 `2.1.353 (Claude Code)` × `anthropic / claude-opus-5-5` × 隔离只读 scout。独立只读 `tester_a4_d6_razer` **PASS**。 |
+| A4 云路径（截至 §12.87） | **PENDING**。D5-C 精确版本门已开放，D6 真实 Claude cloud transport E2E 仍未执行且须独立授权云预算与调用，真实云端 attestation contract E2E 仍 PENDING。`event_stream` 与 `prompt_ack` 保持 `unknown`，无 host-trusted receipt。本地 JSONL 为弱信任证据，费用仅为 estimated，严格账单成本为 NULL。 |
 | 路线图条目 | M0 review §9.6 M6-06（Claude 行已转 M6-07，§12.46）；依赖 M1-08、M2-09、M3-06、M4-04、M5-03 |
-| 真实 Claude leg | M0 评审 §12.74。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实云端 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。 |
+| 真实 Claude leg（§12.74 时点） | M0 评审 §12.74。Claude CLI 通过 OAuth 调用 Opus 5.5。TeamCraft 的 Claude cloud transport、真实云端 attestation contract E2E、独立账单对账及正式 cloud-vs-mixed 对照仍 PENDING。 |
 | 历史暂停记录 | **`DEFERRED`（2026-12-20 用户确认暂不做；本机 Claude Code `no_credential` / `"Not logged in · run /login"`，E2–E6 真实云端 leg 当时待操作者登录后重启；见第 4、5 节）** |
 | 协议 | `protocol_version=1.1.0`，`sha256=256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451` |
 | 记录基线 | D5-C `1410941` 与 M0 review §12.86（前次基线 `c97f4ad`，历史初始登记：`1b52ea2` / 2026-11-27）；更新时间 2026-12-22 |
@@ -114,6 +115,12 @@ M0 评审 §12.74 记录了两次独立测试。直接 CLI 的 `skill_listing` �
 **§12.87（2026-12-23 同步）** 12 月 22 日，`2.1.353 (Claude Code)` 在隔离项目完成与 `2.1.348` 等价的 E1–E8 正式成员验证。Claude CEO 完成初始化、派工、真实 Wake 处理和 `local_only` 交付验收。离线 mock 130/130 通过，协议副本 5/5 MATCH、0 DRIFT。
 
 本机三态探针未调用云端。冻结 `2.1.353` 在已安装 Skill 的隔离目录返回 `healthy`，在缺少 `.claude/skills` 的主仓库返回 `unsupported`。默认链接自动升级至白名单外的 `2.1.355 (Claude Code)` 后，即使已安装 Skill 也返回 `unsupported`（`adapter_pending_version_seen`）。Slice 1–3 已完成，**A4 仍 PENDING**。Slice 4（D6 真实 Claude scheduled cloud transport E2E）与真实云端 attestation contract E2E 均未执行，须独立授权云预算与执行范围。
+
+**§12.88 A4 Slice 4（D6，2026-12-23）** 用户单独授权一次隔离只读 scout，估算上限 $0.50，无服务端硬封顶。冻结版 `2.1.353` 的真实版本探针为 `healthy`，前置单轮会话使 rollout 探针取得 `ledger_attested`（Phase-1 token 均为 NULL）。审批与预留后，scheduled transport 启动 `claude --model claude-opus-5-5`。人工确认 folder trust 后以 `resume --prompt-action send` 复用原 Attempt，3 秒内收到 `CLAUDE_CLOUD_SCOUT_OK`，重复启动仅 inspect。
+
+恢复后 Attempt 仍为 `starting`，直接 complete 报 `IllegalTransitionError`。本次按 `starting → active → finished` 收口，自动推进待修。scout 未持久化 `worker_reports` 行，隔离库合成 CEO Attempt 仍为 `starting`。Phase-2 exact 输入 2、输出 120、合计 122、缓存 13244，重复采集无新增事件，回环 API 未泄露主目录路径。独立只读 Tester 核验事件与账本，离线回归 138/138 OK。
+
+宿主链接已恢复至 `2.1.355`，该版与 `2.1.357` 仍未验证，生产探针继续拒绝。结论不外推至其他版本或模型。本地 JSONL 仍属弱信任，`assumed_default` 无 host-trusted receipt，`event_stream` / `prompt_ack` 均为 `unknown`。费用 $0.005057 仅为 estimated，`cost_microunits=NULL`。A5 BLOCKED，独立账单对账 DEFERRED / ACCEPTED LIMITATION，正式 cloud-vs-mixed 对照 PENDING。
 
 ### 4.1 初始状态（2026-11-27，历史快照）
 

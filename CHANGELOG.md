@@ -72,6 +72,7 @@
 
 ### Docs
 
+- §12.88 登记 A4 Slice 4（D6）首次真实 Claude scheduled cloud transport E2E。仅 `2.1.353 (Claude Code)` × `anthropic / claude-opus-5-5` × 隔离只读 scout 单样本受控隔离通过（范围限定）。独立只读 `tester_a4_d6_razer` PASS，离线回归 138/138。
 - §12.87 补记 `2.1.353 (Claude Code)` 隔离 E1–E8 正式成员验证、离线 mock 130/130、协议副本 5/5 MATCH 及 `tester_a4_d5c` 600/600 PASS，完整保留 `ca45280`（§12.86）原文；A4 仍 PENDING，D6 与真实云端 attestation contract E2E 待独立授权。
 - §12.86 登记 D5-C 独立只读 CTO 复核。`cto_d5c_astra` 对 `1410941` 给出 CONDITIONAL PASS，M1/L1 随后已修复。同步 GitHub Actions run `51048654225` 4/4 全绿、2548 项核心测试及双版本实测边界。2.1.348 已覆盖 E1–E8，2.1.353 已覆盖直接 CLI E1/E2、真实 worker smoke 与 Phase-2 exact 用量采集，尚未复跑完整正式成员 E3–E8。
 - §12.85 登记 A4 Slice 2 人类签字、D5-A/D5-B 离线验证和 A7 方式 1 隔离 HTTP/CLI/Wake 接管证据。A4 仍 PENDING，D5-C 与 D6 未执行，A7 真实云端接管仍 PENDING。
@@ -98,6 +99,7 @@
 
 ### Notes
 
+- **2026-12-23（§12.88）** folder trust 后恢复投递仍停在 `starting`，本次按状态机推进至 `active` 后完成，自动推进待修。122 tokens 为 exact，费用 $0.005057 为 estimated，严格账单成本 NULL。无 host-trusted receipt，正式 cloud-vs-mixed 对照仍 PENDING。
 - **2026-12-22（§12.86）** D5-C 已独立开门，但 A4 整体仍 PENDING，D6 真实 Claude cloud transport E2E 与真实云端 attestation contract E2E 仍 PENDING，且须独立授权云预算与调用。§12.85 的人类安全签字不包含 D5-C 开门或 D6 授权。A5 BLOCKED、GAP-7 OPEN、M5-06 真实本地 2-bit 对照与独立供应商账单对账仍 DEFERRED，34/34 不变。本地 JSONL 仍属弱信任，严格账单成本为 NULL，无 host-trusted receipt。
 - **2026-12-21（§12.83）** A7 部分通过，真实样本仍为 `needs_human` v2、0 Attempt，完整人工接管与云 E2E 待验。A4 PENDING，双门禁关闭。主项目未写费用文件，估算未经供应商对账，正式 cloud-vs-mixed 对照 PENDING。A5 BLOCKED、M5-06 真实本地 2-bit 对照 DEFERRED、GAP-7 OPEN、34/34 不变。本轮 CI 尚未全部验证。
 - **2026-12-21（§12.82）** A7 部分通过，真实样本仍为 needs_human v2、0 Attempt，完整人工接管与云 E2E 待验。A4 PENDING，双门禁关闭，账单成本 NULL，Web 费用为估算，独立对账及正式 cloud-vs-mixed 对照待验。GAP-7 OPEN，34/34 不变。三个提交登记时未推送，无新 CI 结论。
