@@ -78,6 +78,10 @@ class Phase3StaticContractTests(unittest.TestCase):
 
         ci_text = CI_YML.read_text(encoding="utf-8")
         self.assertIn("teamcraft/api/web/next/config.js", ci_text)
+        self.assertIn("teamcraft/api/web/next/logo.png", ci_text)
+        self.assertTrue((NEXT_DIR / "logo.png").is_file())
+        self.assertIn('src="logo.png"', html)
+        self.assertIn('href="logo.png"', html)
 
     def test_security_sinks_urls_and_forbidden_strings_across_all_next_assets(self) -> None:
         for asset in ALL_NEXT_ASSETS:

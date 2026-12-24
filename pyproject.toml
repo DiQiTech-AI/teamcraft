@@ -48,7 +48,7 @@ include = ["teamcraft*"]
 # package-data entry so teamcraft/api/serve.py's default WEB_ROOT resolves
 # inside site-packages after a packaged install.
 [tool.setuptools.package-data]
-teamcraft = ["api/web/index.html", "api/web/app.js", "api/web/style.css", "api/web/next/*.html", "api/web/next/*.js", "api/web/next/*.css"]
+teamcraft = ["api/web/index.html", "api/web/app.js", "api/web/style.css", "api/web/next/*.html", "api/web/next/*.js", "api/web/next/*.css", "api/web/next/*.png"]
 
 # --- P1.7 CI quality gates (ruff) ------------------------------------------
 # Syntax/undefined-name baseline verified passing with ruff 0.16.4 against the

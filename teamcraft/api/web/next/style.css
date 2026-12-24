@@ -293,15 +293,20 @@ code {
 }
 
 .brand-mark {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  color: var(--accent-ink);
-  background: var(--accent);
-  border-radius: 8px;
-  box-shadow: 0 2px 8px var(--accent-soft);
+  background: transparent;
+  border-radius: 6px;
+}
+
+.brand-logo {
+  width: 30px;
+  height: 30px;
+  display: block;
+  object-fit: contain;
 }
 
 .brand-text {
