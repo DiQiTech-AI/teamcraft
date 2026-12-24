@@ -1,0 +1,1089 @@
+/* Pure inline SVG live member status & relationship topology engine.
+ * Zero external assets, zero unsafe DOM sinks, strict createElementNS + textContent.
+ */
+(function (root) {
+  "use strict";
+
+  const SVG_NS = ["http", "://www.w3.org/2000/svg"].join("");
+
+  const NODE_W = 232;
+  const NODE_H = 104;
+  const H_GAP = 44;
+  const V_GAP = 72;
+  const PAD_X = 36;
+  const PAD_Y = 32;
+
+  const ROLE_MAP = {
+    ceo: { key: "ceo", label: "CEO", order: 0 },
+    cto: { key: "cto", label: "CTO", order: 1 },
+    designer: { key: "design", label: "Design", order: 2 },
+    design: { key: "design", label: "Design", order: 2 },
+    developer: { key: "dev", label: "Dev", order: 3 },
+    dev: { key: "dev", label: "Dev", order: 3 },
+    tester: { key: "test", label: "Test", order: 4 },
+    test: { key: "test", label: "Test", order: 4 },
+    doc: { key: "doc", label: "Doc", order: 5 },
+    custom: { key: "custom", label: "Custom", order: 6 }
+  };
+
+  const ACTIVE_STATES = new Set([
+    "working", "active", "running", "idle", "starting", "sending", "blocked", "verifying"
+  ]);
+  const ACTIVE_TASK_STATES = new Set([
+    "running", "verifying", "ready", "blocked", "needs_human"
+  ]);
+
+  const FALLBACK_LABELS = {
+    "topo.title": "Live Team Topology",
+    "topo.stats": "Active {active} / All {total}",
+    "topo.fallbackAll": "No active members; showing all",
+    "topo.filter.activeOnly": "Active only",
+    "topo.filter.allMembers": "Include history",
+    "topo.zoom.in": "Zoom in",
+    "topo.zoom.out": "Zoom out",
+    "topo.zoom.fit": "Fit",
+    "topo.view.graph": "Graph view",
+    "topo.view.list": "List view",
+    "topo.empty": "No registered members yet",
+    "topo.unlinkedTask": "No linked task",
+    "topo.unconfigured": "Unconfigured",
+    "topo.svgAria": "Team member status and relationship topology",
+    "topo.legend.spawn": "Spawn lineage",
+    "topo.legend.depSatisfied": "Dependency met",
+    "topo.legend.depWaiting": "Waiting upstream",
+    "topo.legend.working": "Working",
+    "topo.list.spawnedBy": "Spawned by",
+    "topo.list.spawns": "Spawns",
+    "topo.list.dependsOn": "Depends on",
+    "topo.list.blocks": "Unblocks",
+    "topo.list.noLinks": "No direct links"
+  };
+
+  const defaultState = {
+    activeOnly: true,
+    viewMode: "graph",
+    scale: 1,
+    panX: 0,
+    panY: 0,
+    selectedName: null,
+    userTransformed: false
+  };
+
+  function makeTranslator(translate) {
+    return function lookup(key, vars) {
+      let text;
+      if (typeof translate === "function") {
+        text = translate(key, vars);
+        if (text && text !== key) return text;
+      }
+      text = Object.prototype.hasOwnProperty.call(FALLBACK_LABELS, key)
+        ? FALLBACK_LABELS[key]
+        : key;
+      if (vars) {
+        for (const [varName, varVal] of Object.entries(vars)) {
+          text = text.replaceAll("{" + varName + "}", String(varVal));
+        }
+      }
+      return text;
+    };
+  }
+
+  function normalizeRoleInfo(member) {
+    const rawKey = member && typeof member.role_key === "string"
+      ? member.role_key.trim().toLowerCase()
+      : "";
+    if (rawKey && Object.prototype.hasOwnProperty.call(ROLE_MAP, rawKey)) {
+      return ROLE_MAP[rawKey];
+    }
+    const rawRole = member && typeof member.role === "string"
+      ? member.role.trim().toLowerCase()
+      : "";
+    if (rawRole && Object.prototype.hasOwnProperty.call(ROLE_MAP, rawRole)) {
+      return ROLE_MAP[rawRole];
+    }
+    return ROLE_MAP.custom;
+  }
+
+  function isMemberActive(member, nowMs) {
+    if (!member) return false;
+    const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+    if (member.observation_time) {
+      const obsMs = Date.parse(member.observation_time);
+      if (Number.isFinite(obsMs) && now - obsMs < 60000 && ACTIVE_STATES.has(member.observation_state)) {
+        return true;
+      }
+    }
+    if (ACTIVE_STATES.has(member.session_state)) return true;
+    if (ACTIVE_TASK_STATES.has(member.task_status)) return true;
+    return false;
+  }
+
+  function resolveMemberStatus(member, nowMs) {
+    const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+    let liveState = null;
+    if (member && member.observation_time) {
+      const obsMs = Date.parse(member.observation_time);
+      if (Number.isFinite(obsMs) && now - obsMs < 60000 && member.observation_state) {
+        liveState = member.observation_state;
+      }
+    }
+    const raw = liveState || member?.session_state || member?.task_status || member?.phase || "idle";
+    if (member?.task_status === "needs_human" || raw === "needs_human" || raw === "blocked") {
+      return { state: member?.task_status === "needs_human" ? "needs_human" : raw, tone: "warn", pulse: false };
+    }
+    if (raw === "failed" || raw === "error" || member?.task_status === "failed") {
+      return { state: "failed", tone: "bad", pulse: false };
+    }
+    if (raw === "working" || raw === "active" || raw === "running" || raw === "starting") {
+      return { state: raw, tone: "working", pulse: true };
+    }
+    if (raw === "done" || raw === "completed" || raw === "ready_to_merge") {
+      return { state: raw, tone: "ok", pulse: false };
+    }
+    if (raw === "exited" || raw === "missing" || raw === "unknown" || raw === "cancelled") {
+      return { state: raw, tone: "idle", pulse: false };
+    }
+    return { state: raw, tone: "idle", pulse: false };
+  }
+
+  function clipText(value, maxChars) {
+    const str = value == null ? "" : String(value).trim();
+    if (str.length <= maxChars) return str;
+    return str.slice(0, Math.max(1, maxChars - 1)) + "…";
+  }
+
+  function canReach(startName, targetName, adjMap) {
+    if (startName === targetName) return true;
+    const seen = new Set([startName]);
+    const queue = [startName];
+    while (queue.length) {
+      const curr = queue.shift();
+      const nextList = adjMap.get(curr) || [];
+      for (const nxt of nextList) {
+        if (nxt === targetName) return true;
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    return false;
+  }
+
+  function computeLayout(members, graph, opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
+    const activeOnly = options.activeOnly !== undefined ? Boolean(options.activeOnly) : true;
+    const fallbackAllIfEmpty = options.fallbackAllIfEmpty !== false;
+    const nowMs = typeof options.nowMs === "number" && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+
+    const allMembers = Array.isArray(members) ? members.filter(m => m && typeof m.name === "string") : [];
+    const totalCount = allMembers.length;
+    const activeList = allMembers.filter(m => isMemberActive(m, nowMs));
+    const activeCount = activeList.length;
+
+    let visible = allMembers.slice();
+    let showingFallbackAll = false;
+    if (activeOnly) {
+      if (activeList.length > 0) {
+        visible = activeList;
+      } else if (fallbackAllIfEmpty && allMembers.length > 0) {
+        visible = allMembers.slice();
+        showingFallbackAll = true;
+      } else {
+        visible = [];
+      }
+    }
+
+    if (!visible.length) {
+      return {
+        nodes: [],
+        edges: [],
+        layers: [],
+        width: 360,
+        height: 180,
+        viewBox: "0 0 360 180",
+        totalCount,
+        activeCount,
+        visibleCount: 0,
+        activeOnly,
+        showingFallbackAll
+      };
+    }
+
+    const byName = new Map();
+    const byPane = new Map();
+    const byTaskId = new Map();
+    const roleInfoByName = new Map();
+
+    for (const member of visible) {
+      byName.set(member.name, member);
+      roleInfoByName.set(member.name, normalizeRoleInfo(member));
+      if (member.pane_id) byPane.set(member.pane_id, member);
+      if (member.task_id) {
+        if (!byTaskId.has(member.task_id)) byTaskId.set(member.task_id, []);
+        byTaskId.get(member.task_id).push(member);
+      }
+    }
+
+    const sortByRoleAndName = (aName, bName) => {
+      const ra = roleInfoByName.get(aName)?.order ?? 6;
+      const rb = roleInfoByName.get(bName)?.order ?? 6;
+      if (ra !== rb) return ra - rb;
+      return aName.localeCompare(bName);
+    };
+
+    // 1. Collect spawn edges and dependency edges among visible members
+    const rawEdges = [];
+    const spawnOut = new Map();
+    const spawnIn = new Map();
+    const depOut = new Map();
+    const depIn = new Map();
+    const incident = new Set();
+
+    const addMapEdge = (map, from, to) => {
+      if (!map.has(from)) map.set(from, []);
+      const list = map.get(from);
+      if (!list.includes(to)) list.push(to);
+    };
+
+    const spawnSeen = new Set();
+    for (const child of visible) {
+      if (!child.from_pane_id) continue;
+      const parent = byPane.get(child.from_pane_id);
+      if (!parent || parent.name === child.name) continue;
+      const edgeKey = parent.name + "->" + child.name;
+      if (spawnSeen.has(edgeKey)) continue;
+      spawnSeen.add(edgeKey);
+      rawEdges.push({
+        id: "spawn:" + edgeKey,
+        kind: "spawn",
+        source: parent.name,
+        target: child.name,
+        satisfied: true
+      });
+      addMapEdge(spawnOut, parent.name, child.name);
+      addMapEdge(spawnIn, child.name, parent.name);
+      incident.add(parent.name);
+      incident.add(child.name);
+    }
+
+    const graphNodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+    const taskMap = new Map(graphNodes.map(item => [item.id, item]));
+    const depEdgeMap = new Map();
+
+    for (const taskItem of graphNodes) {
+      const downstream = byTaskId.get(taskItem.id) || [];
+      if (!downstream.length) continue;
+      const deps = Array.isArray(taskItem.depends_on) ? taskItem.depends_on : [];
+      for (const upstreamId of deps) {
+        const upstreamTask = taskMap.get(upstreamId);
+        const upstream = byTaskId.get(upstreamId) || [];
+        if (!upstream.length) continue;
+        const satisfied = Boolean(upstreamTask && upstreamTask.status === "done");
+        for (const upMember of upstream) {
+          for (const downMember of downstream) {
+            if (upMember.name === downMember.name) continue;
+            const depKey = upMember.name + "->" + downMember.name;
+            const existing = depEdgeMap.get(depKey);
+            if (!existing) {
+              const edge = {
+                id: "dep:" + depKey,
+                kind: "dependency",
+                source: upMember.name,
+                target: downMember.name,
+                satisfied,
+                upstreamTaskId: upstreamId,
+                targetTaskId: taskItem.id
+              };
+              depEdgeMap.set(depKey, edge);
+              rawEdges.push(edge);
+              addMapEdge(depOut, upMember.name, downMember.name);
+              addMapEdge(depIn, downMember.name, upMember.name);
+              incident.add(upMember.name);
+              incident.add(downMember.name);
+            } else if (!satisfied) {
+              existing.satisfied = false;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Assign hierarchical layers with strict cycle safety
+    const layerOf = new Map();
+    const ceoNames = visible
+      .filter(m => roleInfoByName.get(m.name)?.key === "ceo")
+      .map(m => m.name)
+      .sort(sortByRoleAndName);
+
+    const hasCeo = ceoNames.length > 0;
+    const isolatedNames = [];
+    const connectedNames = [];
+
+    for (const member of visible) {
+      const isCeo = roleInfoByName.get(member.name)?.key === "ceo";
+      if (!isCeo && !incident.has(member.name)) {
+        isolatedNames.push(member.name);
+      } else {
+        connectedNames.push(member.name);
+      }
+    }
+
+    const visited = new Set();
+    const queue = [];
+
+    // Layer 0: CEO nodes
+    for (const name of ceoNames) {
+      layerOf.set(name, 0);
+      visited.add(name);
+      queue.push(name);
+    }
+
+    // BFS along spawn hierarchy from CEO
+    while (queue.length) {
+      const current = queue.shift();
+      const currLayer = layerOf.get(current) ?? 0;
+      const children = (spawnOut.get(current) || []).slice().sort(sortByRoleAndName);
+      for (const childName of children) {
+        if (!visited.has(childName)) {
+          visited.add(childName);
+          layerOf.set(childName, currLayer + 1);
+          queue.push(childName);
+        }
+      }
+    }
+
+    // Assign remaining connected nodes (non-CEO roots or dependency-only components)
+    const unassignedConnected = connectedNames
+      .filter(name => !visited.has(name))
+      .sort(sortByRoleAndName);
+
+    const baseLayerForNonCeo = hasCeo ? 1 : 0;
+
+    // Start from nodes with no incoming edges among remaining nodes first
+    const remainingSet = new Set(unassignedConnected);
+    const roots = unassignedConnected.filter(name => {
+      const parents = (spawnIn.get(name) || []).concat(depIn.get(name) || []);
+      return !parents.some(p => remainingSet.has(p));
+    });
+    const seedOrder = roots.concat(unassignedConnected.filter(name => !roots.includes(name)));
+
+    for (const seed of seedOrder) {
+      if (visited.has(seed)) continue;
+      visited.add(seed);
+      layerOf.set(seed, baseLayerForNonCeo);
+      const bfs = [seed];
+      while (bfs.length) {
+        const curr = bfs.shift();
+        const currLayer = layerOf.get(curr) ?? baseLayerForNonCeo;
+        const nexts = (spawnOut.get(curr) || [])
+          .concat(depOut.get(curr) || [])
+          .sort(sortByRoleAndName);
+        for (const nxt of nexts) {
+          if (!visited.has(nxt)) {
+            visited.add(nxt);
+            layerOf.set(nxt, currLayer + 1);
+            bfs.push(nxt);
+          }
+        }
+      }
+    }
+
+    // Relax dependency edges downward only when acyclic (bounded iterations)
+    const depEdges = rawEdges.filter(e => e.kind === "dependency");
+    const combinedAdj = new Map();
+    for (const edge of rawEdges) {
+      addMapEdge(combinedAdj, edge.source, edge.target);
+    }
+    const maxIters = Math.min(visible.length, 32);
+    for (let iter = 0; iter < maxIters; iter++) {
+      let changed = false;
+      for (const edge of depEdges) {
+        if (roleInfoByName.get(edge.target)?.key === "ceo") continue;
+        // Skip back-edges in cycles so relaxation always converges
+        if (canReach(edge.target, edge.source, combinedAdj)) continue;
+        const srcLayer = layerOf.get(edge.source) ?? baseLayerForNonCeo;
+        const dstLayer = layerOf.get(edge.target) ?? baseLayerForNonCeo;
+        if (dstLayer <= srcLayer) {
+          layerOf.set(edge.target, srcLayer + 1);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    // Place isolated non-CEO members in a clean dedicated bottom row
+    let maxConnectedLayer = -1;
+    for (const name of connectedNames) {
+      const l = layerOf.get(name);
+      if (typeof l === "number" && l > maxConnectedLayer) maxConnectedLayer = l;
+    }
+    const isolatedLayer = maxConnectedLayer >= 0 ? maxConnectedLayer + 1 : 0;
+    isolatedNames.sort(sortByRoleAndName);
+    for (const name of isolatedNames) {
+      layerOf.set(name, isolatedLayer);
+    }
+
+    // 3. Group into sorted layers and compute exact non-overlapping coordinates
+    const layerBuckets = new Map();
+    for (const member of visible) {
+      const l = layerOf.get(member.name) ?? 0;
+      if (!layerBuckets.has(l)) layerBuckets.set(l, []);
+      layerBuckets.get(l).push(member.name);
+    }
+
+    const sortedLayerKeys = Array.from(layerBuckets.keys()).sort((a, b) => a - b);
+    const layers = sortedLayerKeys.map(k => layerBuckets.get(k).sort(sortByRoleAndName));
+
+    let maxRowWidth = NODE_W;
+    for (const rowNames of layers) {
+      const rowWidth = rowNames.length * NODE_W + Math.max(0, rowNames.length - 1) * H_GAP;
+      if (rowWidth > maxRowWidth) maxRowWidth = rowWidth;
+    }
+
+    const nodeByName = new Map();
+    const nodes = [];
+    const isolatedSet = new Set(isolatedNames);
+
+    layers.forEach((rowNames, rowIdx) => {
+      const rowWidth = rowNames.length * NODE_W + Math.max(0, rowNames.length - 1) * H_GAP;
+      const startX = PAD_X + (maxRowWidth - rowWidth) / 2;
+      const y = PAD_Y + rowIdx * (NODE_H + V_GAP);
+      rowNames.forEach((name, colIdx) => {
+        const member = byName.get(name);
+        const roleInfo = roleInfoByName.get(name) || ROLE_MAP.custom;
+        const st = resolveMemberStatus(member, nowMs);
+        const x = startX + colIdx * (NODE_W + H_GAP);
+        const nodeObj = {
+          id: name,
+          name,
+          member,
+          roleKey: roleInfo.key,
+          roleLabel: roleInfo.label,
+          statusKey: st.state,
+          statusTone: st.tone,
+          pulse: st.pulse,
+          layer: rowIdx,
+          isolated: isolatedSet.has(name),
+          x,
+          y,
+          w: NODE_W,
+          h: NODE_H
+        };
+        nodes.push(nodeObj);
+        nodeByName.set(name, nodeObj);
+      });
+    });
+
+    const width = Math.max(360, Math.round(maxRowWidth + PAD_X * 2));
+    const height = Math.max(
+      180,
+      Math.round(layers.length * NODE_H + Math.max(0, layers.length - 1) * V_GAP + PAD_Y * 2)
+    );
+
+    // 4. Compute smooth SVG paths for all edges
+    const edges = [];
+    for (const edge of rawEdges) {
+      const src = nodeByName.get(edge.source);
+      const dst = nodeByName.get(edge.target);
+      if (!src || !dst) continue;
+      let x1;
+      let y1;
+      let x2;
+      let y2;
+      let path;
+      if (src.layer < dst.layer) {
+        x1 = src.x + src.w / 2;
+        y1 = src.y + src.h;
+        x2 = dst.x + dst.w / 2;
+        y2 = dst.y;
+        const dy = Math.max(28, (y2 - y1) * 0.52);
+        path = "M " + x1 + " " + y1 + " C " + x1 + " " + (y1 + dy) + ", " + x2 + " " + (y2 - dy) + ", " + x2 + " " + y2;
+      } else if (src.layer > dst.layer) {
+        // Upward back-edge (e.g. cycle): curve around outer edge
+        x1 = src.x + src.w;
+        y1 = src.y + src.h / 2;
+        x2 = dst.x + dst.w;
+        y2 = dst.y + dst.h / 2;
+        const arcX = Math.max(x1, x2) + 34;
+        path = "M " + x1 + " " + y1 + " C " + arcX + " " + y1 + ", " + arcX + " " + y2 + ", " + x2 + " " + y2;
+      } else {
+        // Same-layer edge: curve gently above or side-to-side
+        const goingRight = src.x <= dst.x;
+        x1 = goingRight ? src.x + src.w : src.x;
+        y1 = src.y + src.h / 2;
+        x2 = goingRight ? dst.x : dst.x + dst.w;
+        y2 = dst.y + dst.h / 2;
+        const midX = (x1 + x2) / 2;
+        const liftY = Math.min(y1, y2) - 24;
+        path = "M " + x1 + " " + y1 + " Q " + midX + " " + liftY + " " + x2 + " " + y2;
+      }
+      edges.push({
+        ...edge,
+        x1,
+        y1,
+        x2,
+        y2,
+        path
+      });
+    }
+
+    return {
+      nodes,
+      edges,
+      layers,
+      width,
+      height,
+      viewBox: "0 0 " + width + " " + height,
+      totalCount,
+      activeCount,
+      visibleCount: nodes.length,
+      activeOnly,
+      showingFallbackAll
+    };
+  }
+
+  function svgEl(tag, attrs, text) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== null && v !== undefined) node.setAttribute(k, String(v));
+      }
+    }
+    if (text !== null && text !== undefined) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
+
+  function domEl(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== null && text !== undefined) node.textContent = String(text);
+    return node;
+  }
+
+  function buildMarker(id, cls) {
+    const marker = svgEl("marker", {
+      id,
+      viewBox: "0 0 10 10",
+      refX: "8.5",
+      refY: "5",
+      markerWidth: "6",
+      markerHeight: "6",
+      orient: "auto-start-reverse"
+    });
+    marker.appendChild(svgEl("path", {
+      d: "M 0 1.5 L 8.5 5 L 0 8.5 z",
+      class: cls
+    }));
+    return marker;
+  }
+
+  function buildConfigPillText(member, tr) {
+    const parts = [];
+    if (member.kind) parts.push(member.kind);
+    const model = member.configured_model || member.model;
+    if (model) parts.push(model);
+    if (member.reasoning_effort) {
+      parts.push(member.reasoning_effort);
+    } else if (parts.length) {
+      parts.push(tr("topo.unconfigured"));
+    }
+    return parts.length ? parts.join(" · ") : tr("topo.unconfigured");
+  }
+
+  function renderListView(layout, tr, labelOfStatus, onSelectMember) {
+    const wrap = domEl("div", "topo-list-wrap");
+    if (!layout.nodes.length) {
+      wrap.append(domEl("p", "empty", tr("topo.empty")));
+      return wrap;
+    }
+    const ul = domEl("ul", "topo-list");
+    for (const nodeItem of layout.nodes) {
+      const m = nodeItem.member;
+      const li = domEl("li", "topo-list-item topo-tone-" + nodeItem.statusTone);
+
+      const header = domEl("div", "topo-list-head");
+      const left = domEl("div", "topo-list-id");
+      left.append(domEl("span", "role-badge role-" + nodeItem.roleKey, nodeItem.roleLabel));
+      const nameBtn = domEl("button", "link topo-list-name", m.name);
+      nameBtn.type = "button";
+      nameBtn.addEventListener("click", () => {
+        if (typeof onSelectMember === "function") onSelectMember(m);
+      });
+      left.append(nameBtn);
+      const statusText = typeof labelOfStatus === "function"
+        ? labelOfStatus(nodeItem.statusKey)
+        : nodeItem.statusKey;
+      const tag = domEl("span", "tag " + nodeItem.statusTone, statusText);
+      header.append(left, tag);
+
+      const meta = domEl("div", "topo-list-meta");
+      meta.append(
+        domEl("code", "topo-list-config", buildConfigPillText(m, tr)),
+        domEl("span", "topo-list-task", m.task_title || m.task || tr("topo.unlinkedTask"))
+      );
+
+      const spawnedBy = layout.edges.filter(e => e.kind === "spawn" && e.target === m.name).map(e => e.source);
+      const spawns = layout.edges.filter(e => e.kind === "spawn" && e.source === m.name).map(e => e.target);
+      const depsIn = layout.edges.filter(e => e.kind === "dependency" && e.target === m.name).map(e => e.source);
+      const depsOut = layout.edges.filter(e => e.kind === "dependency" && e.source === m.name).map(e => e.target);
+
+      const rels = domEl("div", "topo-list-rels");
+      const addRel = (labelText, names) => {
+        if (!names.length) return;
+        rels.append(domEl("span", "topo-rel-chip", labelText + ": " + names.join(", ")));
+      };
+      addRel(tr("topo.list.spawnedBy"), spawnedBy);
+      addRel(tr("topo.list.spawns"), spawns);
+      addRel(tr("topo.list.dependsOn"), depsIn);
+      addRel(tr("topo.list.blocks"), depsOut);
+      if (!rels.childElementCount) {
+        rels.append(domEl("span", "muted", tr("topo.list.noLinks")));
+      }
+
+      li.append(header, meta, rels);
+      ul.append(li);
+    }
+    wrap.append(ul);
+    return wrap;
+  }
+
+  function render(opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
+    const members = Array.isArray(options.members) ? options.members : [];
+    const graph = options.graph || { nodes: [] };
+    const tr = makeTranslator(options.translate);
+    const labelOfStatus = typeof options.labelOf === "function" ? options.labelOf : (s => s || "");
+    const onSelectMember = typeof options.onSelectMember === "function" ? options.onSelectMember : null;
+    const state = options.state && typeof options.state === "object" ? options.state : defaultState;
+
+    if (typeof state.activeOnly !== "boolean") state.activeOnly = true;
+    if (state.viewMode !== "graph" && state.viewMode !== "list") state.viewMode = "graph";
+    if (typeof state.scale !== "number" || !Number.isFinite(state.scale)) state.scale = 1;
+    if (typeof state.panX !== "number" || !Number.isFinite(state.panX)) state.panX = 0;
+    if (typeof state.panY !== "number" || !Number.isFinite(state.panY)) state.panY = 0;
+
+    const cardEl = domEl("section", "card topo-card");
+    const head = domEl("div", "card-head topo-head");
+    const titleGroup = domEl("div", "topo-title-group");
+    const titleNode = domEl("h2", "", tr("topo.title"));
+    const statsPill = domEl("span", "topo-stats-pill", "");
+    const fallbackNote = domEl("span", "topo-fallback-pill", tr("topo.fallbackAll"));
+    fallbackNote.hidden = true;
+    titleGroup.append(titleNode, statsPill, fallbackNote);
+
+    const controls = domEl("div", "topo-controls");
+
+    const filterBtn = domEl("button", "ghost topo-btn", "");
+    filterBtn.type = "button";
+
+    const zoomGroup = domEl("div", "topo-zoom-group");
+    const zoomOutBtn = domEl("button", "ghost topo-icon-btn", "−");
+    zoomOutBtn.type = "button";
+    zoomOutBtn.setAttribute("aria-label", tr("topo.zoom.out"));
+    zoomOutBtn.title = tr("topo.zoom.out");
+
+    const zoomReadout = domEl("span", "topo-zoom-pct", Math.round(state.scale * 100) + "%");
+
+    const zoomInBtn = domEl("button", "ghost topo-icon-btn", "+");
+    zoomInBtn.type = "button";
+    zoomInBtn.setAttribute("aria-label", tr("topo.zoom.in"));
+    zoomInBtn.title = tr("topo.zoom.in");
+
+    const fitBtn = domEl("button", "ghost topo-btn", tr("topo.zoom.fit"));
+    fitBtn.type = "button";
+
+    zoomGroup.append(zoomOutBtn, zoomReadout, zoomInBtn, fitBtn);
+
+    const viewBtn = domEl("button", "ghost topo-btn", "");
+    viewBtn.type = "button";
+
+    controls.append(filterBtn, zoomGroup, viewBtn);
+    head.append(titleGroup, controls);
+
+    const bodySlot = domEl("div", "topo-body");
+
+    const legend = domEl("div", "topo-legend");
+    const addLegendItem = (cls, text) => {
+      const item = domEl("span", "topo-legend-item");
+      item.append(domEl("span", "topo-legend-swatch " + cls), domEl("span", "", text));
+      legend.append(item);
+    };
+    addLegendItem("swatch-spawn", tr("topo.legend.spawn"));
+    addLegendItem("swatch-dep-ok", tr("topo.legend.depSatisfied"));
+    addLegendItem("swatch-dep-wait", tr("topo.legend.depWaiting"));
+    addLegendItem("swatch-working", tr("topo.legend.working"));
+
+    cardEl.append(head, bodySlot, legend);
+
+    let stageEl = null;
+
+    function applyTransform() {
+      state.scale = Math.min(2.0, Math.max(0.45, Math.round(state.scale * 100) / 100));
+      zoomReadout.textContent = Math.round(state.scale * 100) + "%";
+      if (stageEl) {
+        stageEl.setAttribute(
+          "transform",
+          "translate(" + state.panX.toFixed(1) + " " + state.panY.toFixed(1) + ") scale(" + state.scale.toFixed(2) + ")"
+        );
+      }
+    }
+
+    function resetFit() {
+      state.scale = 1;
+      state.panX = 0;
+      state.panY = 0;
+      state.userTransformed = false;
+      applyTransform();
+    }
+
+    function draw() {
+      const layout = computeLayout(members, graph, {
+        activeOnly: state.activeOnly,
+        fallbackAllIfEmpty: true
+      });
+      statsPill.textContent = tr("topo.stats", {
+        active: layout.activeCount,
+        total: layout.totalCount
+      });
+      fallbackNote.hidden = !layout.showingFallbackAll;
+
+      filterBtn.textContent = state.activeOnly
+        ? tr("topo.filter.activeOnly")
+        : tr("topo.filter.allMembers");
+      filterBtn.setAttribute("aria-pressed", state.activeOnly ? "true" : "false");
+
+      viewBtn.textContent = state.viewMode === "graph"
+        ? tr("topo.view.list")
+        : tr("topo.view.graph");
+      zoomGroup.hidden = state.viewMode !== "graph";
+
+      bodySlot.replaceChildren();
+      stageEl = null;
+
+      if (!layout.nodes.length) {
+        const emptyBox = domEl("div", "empty-state");
+        emptyBox.append(domEl("span", "empty-state-mark", "—"), domEl("p", "", tr("topo.empty")));
+        bodySlot.append(emptyBox);
+        return;
+      }
+
+      if (state.viewMode === "list") {
+        bodySlot.append(renderListView(layout, tr, labelOfStatus, onSelectMember));
+        return;
+      }
+
+      const viewport = domEl("div", "topo-viewport");
+      const svg = svgEl("svg", {
+        class: "topo-svg",
+        viewBox: layout.viewBox,
+        role: "img",
+        "aria-label": tr("topo.svgAria")
+      });
+
+      const defs = svgEl("defs");
+      defs.appendChild(buildMarker("topo-arrow-spawn", "topo-marker-spawn"));
+      defs.appendChild(buildMarker("topo-arrow-dep-ok", "topo-marker-dep-ok"));
+      defs.appendChild(buildMarker("topo-arrow-dep-wait", "topo-marker-dep-wait"));
+      svg.appendChild(defs);
+
+      const stage = svgEl("g", { class: "topo-stage" });
+      stageEl = stage;
+      const edgesGroup = svgEl("g", { class: "topo-edges" });
+      const nodesGroup = svgEl("g", { class: "topo-nodes" });
+
+      // Neighbor index for hover/focus highlighting
+      const neighbors = new Map();
+      const incidentEdges = new Map();
+      for (const n of layout.nodes) {
+        neighbors.set(n.name, new Set([n.name]));
+        incidentEdges.set(n.name, new Set());
+      }
+      const edgeElements = new Map();
+      for (const edge of layout.edges) {
+        neighbors.get(edge.source)?.add(edge.target);
+        neighbors.get(edge.target)?.add(edge.source);
+        incidentEdges.get(edge.source)?.add(edge.id);
+        incidentEdges.get(edge.target)?.add(edge.id);
+
+        const edgeCls = edge.kind === "spawn"
+          ? "topo-edge topo-edge-spawn"
+          : edge.satisfied
+            ? "topo-edge topo-edge-dep topo-edge-dep-ok"
+            : "topo-edge topo-edge-dep topo-edge-dep-wait";
+        const markerUrl = edge.kind === "spawn"
+          ? "url(#topo-arrow-spawn)"
+          : edge.satisfied
+            ? "url(#topo-arrow-dep-ok)"
+            : "url(#topo-arrow-dep-wait)";
+        const pathNode = svgEl("path", {
+          d: edge.path,
+          class: edgeCls,
+          "marker-end": markerUrl,
+          "data-edge": edge.id
+        });
+        edgesGroup.appendChild(pathNode);
+        edgeElements.set(edge.id, pathNode);
+      }
+
+      const nodeElements = new Map();
+
+      function setFocusHighlight(memberName) {
+        if (!memberName) {
+          svg.classList.remove("topo-focus-active");
+          nodeElements.forEach(elNode => elNode.classList.remove("topo-focused"));
+          edgeElements.forEach(elEdge => elEdge.classList.remove("topo-focused"));
+          return;
+        }
+        svg.classList.add("topo-focus-active");
+        const activeNodes = neighbors.get(memberName) || new Set([memberName]);
+        const activeEdges = incidentEdges.get(memberName) || new Set();
+        nodeElements.forEach((elNode, name) => {
+          elNode.classList.toggle("topo-focused", activeNodes.has(name));
+        });
+        edgeElements.forEach((elEdge, id) => {
+          elEdge.classList.toggle("topo-focused", activeEdges.has(id));
+        });
+      }
+
+      let dragMoved = false;
+
+      for (const nodeItem of layout.nodes) {
+        const m = nodeItem.member;
+        const statusText = labelOfStatus(nodeItem.statusKey) || nodeItem.statusKey;
+        const g = svgEl("g", {
+          class: "topo-node topo-tone-" + nodeItem.statusTone +
+            (state.selectedName === m.name ? " topo-selected" : ""),
+          transform: "translate(" + nodeItem.x + " " + nodeItem.y + ")",
+          tabindex: "0",
+          role: "button",
+          "aria-label": nodeItem.roleLabel + " " + m.name + " · " + statusText,
+          "data-member": m.name
+        });
+
+        // Card background
+        g.appendChild(svgEl("rect", {
+          class: "topo-node-bg",
+          x: 0,
+          y: 0,
+          width: nodeItem.w,
+          height: nodeItem.h,
+          rx: 10,
+          ry: 10
+        }));
+
+        // Left status accent stripe
+        g.appendChild(svgEl("rect", {
+          class: "topo-node-stripe",
+          x: 1,
+          y: 10,
+          width: 4,
+          height: nodeItem.h - 20,
+          rx: 2
+        }));
+
+        // Top row: status dot (+ pulse ring), role badge, member name, status text
+        if (nodeItem.pulse) {
+          g.appendChild(svgEl("circle", {
+            class: "topo-pulse-ring",
+            cx: 18,
+            cy: 21,
+            r: 5
+          }));
+        }
+        g.appendChild(svgEl("circle", {
+          class: "topo-status-dot",
+          cx: 18,
+          cy: 21,
+          r: 4
+        }));
+
+        const badgeW = Math.max(36, nodeItem.roleLabel.length * 7.2 + 12);
+        g.appendChild(svgEl("rect", {
+          class: "topo-role-pill topo-role-" + nodeItem.roleKey,
+          x: 28,
+          y: 12,
+          width: badgeW,
+          height: 18,
+          rx: 4
+        }));
+        g.appendChild(svgEl("text", {
+          class: "topo-role-text topo-role-" + nodeItem.roleKey,
+          x: 28 + badgeW / 2,
+          y: 24.5,
+          "text-anchor": "middle"
+        }, nodeItem.roleLabel));
+
+        g.appendChild(svgEl("text", {
+          class: "topo-member-name",
+          x: 28 + badgeW + 7,
+          y: 25
+        }, clipText(m.name, 14)));
+
+        g.appendChild(svgEl("text", {
+          class: "topo-status-text",
+          x: nodeItem.w - 11,
+          y: 25,
+          "text-anchor": "end"
+        }, clipText(statusText, 10)));
+
+        // Middle row: compact config pill (kind · configured_model · reasoning_effort)
+        g.appendChild(svgEl("rect", {
+          class: "topo-config-bg",
+          x: 14,
+          y: 38,
+          width: nodeItem.w - 28,
+          height: 24,
+          rx: 6
+        }));
+        g.appendChild(svgEl("text", {
+          class: "topo-config-text",
+          x: 21,
+          y: 53.5
+        }, clipText(buildConfigPillText(m, tr), 30)));
+
+        // Bottom row: current task title + task status label
+        const taskTitle = m.task_title || m.task || tr("topo.unlinkedTask");
+        const taskStatusText = m.task_status ? (labelOfStatus(m.task_status) || m.task_status) : "";
+        g.appendChild(svgEl("text", {
+          class: "topo-task-text",
+          x: 15,
+          y: 84
+        }, clipText(taskTitle, taskStatusText ? 18 : 28)));
+
+        if (taskStatusText) {
+          g.appendChild(svgEl("text", {
+            class: "topo-task-status",
+            x: nodeItem.w - 12,
+            y: 84,
+            "text-anchor": "end"
+          }, clipText(taskStatusText, 10)));
+        }
+
+        const activate = () => {
+          state.selectedName = m.name;
+          nodeElements.forEach((elNode, name) => {
+            elNode.classList.toggle("topo-selected", name === m.name);
+          });
+          if (onSelectMember) onSelectMember(m);
+        };
+
+        g.addEventListener("mouseenter", () => setFocusHighlight(m.name));
+        g.addEventListener("mouseleave", () => setFocusHighlight(null));
+        g.addEventListener("focus", () => setFocusHighlight(m.name));
+        g.addEventListener("blur", () => setFocusHighlight(null));
+        g.addEventListener("click", ev => {
+          if (dragMoved) return;
+          ev.stopPropagation();
+          activate();
+        });
+        g.addEventListener("keydown", ev => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            activate();
+          }
+        });
+
+        nodesGroup.appendChild(g);
+        nodeElements.set(m.name, g);
+      }
+
+      stage.appendChild(edgesGroup);
+      stage.appendChild(nodesGroup);
+      svg.appendChild(stage);
+      viewport.appendChild(svg);
+
+      // Drag-to-pan on viewport
+      let dragging = false;
+      let startClientX = 0;
+      let startClientY = 0;
+      let originPanX = 0;
+      let originPanY = 0;
+
+      viewport.addEventListener("pointerdown", ev => {
+        if (ev.button !== 0) return;
+        dragging = true;
+        dragMoved = false;
+        startClientX = ev.clientX;
+        startClientY = ev.clientY;
+        originPanX = state.panX;
+        originPanY = state.panY;
+        viewport.classList.add("topo-dragging");
+      });
+
+      viewport.addEventListener("pointermove", ev => {
+        if (!dragging) return;
+        const dx = ev.clientX - startClientX;
+        const dy = ev.clientY - startClientY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragMoved = true;
+        if (!dragMoved) return;
+        const rect = svg.getBoundingClientRect();
+        const unitX = rect.width > 0 ? layout.width / rect.width : 1;
+        const unitY = rect.height > 0 ? layout.height / rect.height : 1;
+        state.panX = originPanX + dx * unitX;
+        state.panY = originPanY + dy * unitY;
+        state.userTransformed = true;
+        applyTransform();
+      });
+
+      const stopDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        viewport.classList.remove("topo-dragging");
+        setTimeout(() => { dragMoved = false; }, 0);
+      };
+      viewport.addEventListener("pointerup", stopDrag);
+      viewport.addEventListener("pointerleave", stopDrag);
+      viewport.addEventListener("pointercancel", stopDrag);
+
+      // Wheel zoom
+      viewport.addEventListener("wheel", ev => {
+        ev.preventDefault();
+        const factor = ev.deltaY < 0 ? 1.1 : 0.9;
+        state.scale = state.scale * factor;
+        state.userTransformed = true;
+        applyTransform();
+      }, { passive: false });
+
+      bodySlot.append(viewport);
+      applyTransform();
+    }
+
+    filterBtn.addEventListener("click", () => {
+      state.activeOnly = !state.activeOnly;
+      draw();
+    });
+    zoomInBtn.addEventListener("click", () => {
+      state.scale = state.scale + 0.15;
+      state.userTransformed = true;
+      applyTransform();
+    });
+    zoomOutBtn.addEventListener("click", () => {
+      state.scale = state.scale - 0.15;
+      state.userTransformed = true;
+      applyTransform();
+    });
+    fitBtn.addEventListener("click", () => {
+      resetFit();
+    });
+    viewBtn.addEventListener("click", () => {
+      state.viewMode = state.viewMode === "graph" ? "list" : "graph";
+      draw();
+    });
+
+    draw();
+    return cardEl;
+  }
+
+  const api = { computeLayout, render };
+  if (typeof root !== "undefined" && root) {
+    root.teamTopology = api;
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+})(typeof window !== "undefined" ? window : globalThis);

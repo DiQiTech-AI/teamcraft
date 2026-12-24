@@ -742,8 +742,42 @@ def _console_observations(database: Path, root: str, team_id: str) -> tuple[str 
         return None, {}
 
 
-def _launch_models(row: sqlite3.Row) -> tuple[str | None, str | None]:
-    """Project only model and effort from private launch configuration."""
+_ROLE_KEY_MAP: dict[str, str] = {
+    "ceo": "ceo",
+    "cto": "cto",
+    "developer": "dev",
+    "dev": "dev",
+    "designer": "design",
+    "design": "design",
+    "tester": "test",
+    "test": "test",
+    "doc": "doc",
+    "custom": "custom",
+}
+
+_MODEL_EFFORT_SUFFIXES = ("xhigh", "high", "medium", "low")
+
+
+def _normalize_role_key(role: str | None) -> str:
+    """Normalize role labels into the canonical 7-value UI/API role key."""
+    if not isinstance(role, str):
+        return "custom"
+    return _ROLE_KEY_MAP.get(role.strip().lower(), "custom")
+
+
+def _effort_from_model_suffix(model: str | None) -> str | None:
+    """Extract effort suffix (-low/-medium/-high/-xhigh) without altering model."""
+    if not isinstance(model, str) or not model:
+        return None
+    lowered = model.lower()
+    for suffix in _MODEL_EFFORT_SUFFIXES:
+        if lowered.endswith("-" + suffix) and len(lowered) > len(suffix) + 1:
+            return suffix
+    return None
+
+
+def _launch_models_with_source(row: sqlite3.Row) -> tuple[str | None, str | None, str]:
+    """Project model, reasoning effort, and effort source from private launch config."""
     config = _parse_json_container(row["opencode_config_content"])
     model = config.get("model") if isinstance(config, dict) else None
     effort = None
@@ -755,6 +789,10 @@ def _launch_models(row: sqlite3.Row) -> tuple[str | None, str | None]:
         key, equal, val = token.partition("=")
         if key in {"--model", "-m"}:
             model = val if equal else next(tokens, None)
+        elif key in {"--reasoning-effort", "--effort"}:
+            raw_effort = val if equal else next(tokens, None)
+            if isinstance(raw_effort, str):
+                effort = raw_effort.strip('"')
         elif key in {"--config", "-c"}:
             value = val if equal else next(tokens, None)
             if isinstance(value, str):
@@ -770,7 +808,20 @@ def _launch_models(row: sqlite3.Row) -> tuple[str | None, str | None]:
             return value
         return None
 
-    return identifier(model), identifier(effort)
+    clean_model = identifier(model)
+    clean_effort = identifier(effort)
+    if clean_effort is not None:
+        return clean_model, clean_effort, "explicit_arg"
+    suffix_effort = _effort_from_model_suffix(clean_model)
+    if suffix_effort is not None:
+        return clean_model, suffix_effort, "model_suffix"
+    return clean_model, None, "unconfigured"
+
+
+def _launch_models(row: sqlite3.Row) -> tuple[str | None, str | None]:
+    """Project only model and effort from private launch configuration."""
+    model, effort, _ = _launch_models_with_source(row)
+    return model, effort
 
 
 _CEO_INIT_COLUMNS = (
@@ -1718,7 +1769,7 @@ class QueryService:
             members = []
             for row in rows:
                 member = _member_dto(row)
-                configured, effort = _launch_models(row)
+                configured, effort, effort_source = _launch_models_with_source(row)
                 runtime = conn.execute(
                     """
                     SELECT a.status AS attempt_status, a.started_at, a.finished_at, a.branch,
@@ -1756,6 +1807,11 @@ class QueryService:
                 observed = next((record for record in reversed(records) if record.model), None)
                 reported = observed.model if observed else None
                 configured = configured or selected.get("model") or (runtime and runtime["agent_model"])
+                if effort is None and configured:
+                    suffix_effort = _effort_from_model_suffix(configured)
+                    if suffix_effort is not None:
+                        effort = suffix_effort
+                        effort_source = "model_suffix"
                 provider = ((observed and observed.provider) or selected.get("provider")
                             or (runtime and runtime["agent_provider"]))
                 if not provider and row["kind"] == "opencode" and configured and "/" in configured:
@@ -1769,10 +1825,12 @@ class QueryService:
                         or configured.split("/", 1)[0] == "anthropic"):
                     provider = "anthropic"
                 member.update(
+                    role_key=_normalize_role_key(row["role"]),
                     configured_model=configured, reported_model=reported,
                     model=None if degraded else (reported or configured),
                     provider=None if degraded else provider,
                     reasoning_effort=effort,
+                    effort_source=effort_source,
                     task_status=row["task_status"],
                     usage=(None if degraded
                            else self._usage_totals_dto(usage.UsageTotals.compute(records))),

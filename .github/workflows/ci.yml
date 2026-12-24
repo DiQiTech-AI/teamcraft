@@ -155,6 +155,8 @@ jobs:
               "teamcraft/api/web/next/style.css",
               "teamcraft/api/web/next/relationships.js",
               "teamcraft/api/web/next/relationships.css",
+              "teamcraft/api/web/next/topology.js",
+              "teamcraft/api/web/next/topology.css",
           }
           missing = required - names
           assert not missing, f"wheel missing web assets: {sorted(missing)}"

@@ -1,0 +1,484 @@
+/* ==========================================================================
+ * Live Member Status & Relationship Topology (Pure Inline SVG, Dual Theme)
+ * ========================================================================== */
+
+.topo-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.topo-head {
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.topo-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.topo-stats-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.56rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+}
+
+.topo-fallback-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.52rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  background: var(--status-warn-bg);
+  border: 1px solid var(--status-warn-border);
+  color: var(--status-warn-fg);
+}
+
+.topo-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.topo-btn {
+  padding: 0.3rem 0.62rem;
+  font-size: 0.78rem;
+}
+
+.topo-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+  font-weight: 600;
+}
+
+.topo-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.topo-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9rem;
+  font-weight: 600;
+  border-color: transparent;
+}
+
+.topo-zoom-pct {
+  min-width: 42px;
+  text-align: center;
+  font-size: 0.74rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.topo-body {
+  position: relative;
+  min-height: 280px;
+}
+
+.topo-viewport {
+  position: relative;
+  width: 100%;
+  min-height: 320px;
+  max-height: 540px;
+  overflow: hidden;
+  cursor: grab;
+  background:
+    radial-gradient(circle at 1px 1px, var(--border-subtle) 1px, transparent 0) 0 0 / 22px 22px,
+    var(--surface-canvas);
+  user-select: none;
+  touch-action: none;
+}
+
+.topo-viewport.topo-dragging {
+  cursor: grabbing;
+}
+
+.topo-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 320px;
+  max-height: 540px;
+}
+
+/* Edges & Markers */
+.topo-edge {
+  fill: none;
+  stroke-width: 1.8;
+  transition: opacity 0.16s ease, stroke-width 0.16s ease;
+}
+
+.topo-edge-spawn {
+  stroke: var(--border-strong);
+}
+
+.topo-edge-dep {
+  stroke-dasharray: 6 4;
+}
+
+.topo-edge-dep-ok {
+  stroke: var(--status-ok-fg);
+}
+
+.topo-edge-dep-wait {
+  stroke: var(--status-warn-fg);
+}
+
+.topo-marker-spawn {
+  fill: var(--border-strong);
+}
+
+.topo-marker-dep-ok {
+  fill: var(--status-ok-fg);
+}
+
+.topo-marker-dep-wait {
+  fill: var(--status-warn-fg);
+}
+
+/* Node Cards */
+.topo-node {
+  cursor: pointer;
+  outline: none;
+  transition: opacity 0.16s ease;
+}
+
+.topo-node-bg {
+  fill: var(--surface-card);
+  stroke: var(--border-strong);
+  stroke-width: 1.25;
+  transition: stroke 0.15s ease, fill 0.15s ease, stroke-width 0.15s ease;
+}
+
+.topo-node:hover .topo-node-bg,
+.topo-node:focus-visible .topo-node-bg,
+.topo-node.topo-selected .topo-node-bg {
+  fill: var(--surface-elevated);
+  stroke: var(--accent);
+  stroke-width: 1.8;
+}
+
+/* Status tone visual encoding */
+.topo-tone-working .topo-node-stripe,
+.topo-tone-working .topo-status-dot {
+  fill: var(--status-working-fg);
+}
+
+.topo-tone-working .topo-node-bg {
+  stroke: var(--status-working-border);
+}
+
+.topo-tone-ok .topo-node-stripe,
+.topo-tone-ok .topo-status-dot {
+  fill: var(--status-ok-fg);
+}
+
+.topo-tone-ok .topo-node-bg {
+  stroke: var(--status-ok-border);
+}
+
+.topo-tone-warn .topo-node-stripe,
+.topo-tone-warn .topo-status-dot {
+  fill: var(--status-warn-fg);
+}
+
+.topo-tone-warn .topo-node-bg {
+  stroke: var(--status-warn-fg);
+  stroke-width: 1.65;
+}
+
+.topo-tone-bad .topo-node-stripe,
+.topo-tone-bad .topo-status-dot {
+  fill: var(--status-bad-fg);
+}
+
+.topo-tone-bad .topo-node-bg {
+  stroke: var(--status-bad-fg);
+  stroke-width: 1.65;
+}
+
+.topo-tone-idle .topo-node-stripe,
+.topo-tone-idle .topo-status-dot {
+  fill: var(--status-idle-fg);
+}
+
+/* Working pulse ring */
+.topo-pulse-ring {
+  fill: none;
+  stroke: var(--status-working-fg);
+  stroke-width: 1.6;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: topo-pulse 1.9s ease-out infinite;
+}
+
+@keyframes topo-pulse {
+  0% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+
+/* Role badges inside SVG */
+.topo-role-pill {
+  fill: var(--surface-elevated);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.topo-role-text {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  fill: var(--ink-secondary);
+}
+
+.topo-role-pill.topo-role-ceo { fill: var(--accent-soft); stroke: var(--accent-border); }
+.topo-role-text.topo-role-ceo { fill: var(--accent); }
+
+.topo-role-pill.topo-role-cto { fill: var(--status-cloud-bg); stroke: var(--status-cloud-border); }
+.topo-role-text.topo-role-cto { fill: var(--status-cloud-fg); }
+
+.topo-role-pill.topo-role-dev { fill: var(--status-working-bg); stroke: var(--status-working-border); }
+.topo-role-text.topo-role-dev { fill: var(--status-working-fg); }
+
+.topo-role-pill.topo-role-design { fill: rgba(192, 132, 252, 0.14); stroke: rgba(192, 132, 252, 0.40); }
+.topo-role-text.topo-role-design { fill: #c084fc; }
+
+:root[data-theme="light"] .topo-role-pill.topo-role-design {
+  fill: rgba(147, 51, 234, 0.10);
+  stroke: rgba(147, 51, 234, 0.34);
+}
+:root[data-theme="light"] .topo-role-text.topo-role-design {
+  fill: #7e22ce;
+}
+
+.topo-role-pill.topo-role-test { fill: var(--status-ok-bg); stroke: var(--status-ok-border); }
+.topo-role-text.topo-role-test { fill: var(--status-ok-fg); }
+
+.topo-role-pill.topo-role-doc { fill: var(--status-warn-bg); stroke: var(--status-warn-border); }
+.topo-role-text.topo-role-doc { fill: var(--status-warn-fg); }
+
+.topo-role-pill.topo-role-custom { fill: var(--status-idle-bg); stroke: var(--status-idle-border); }
+.topo-role-text.topo-role-custom { fill: var(--status-idle-fg); }
+
+/* Node typography */
+.topo-member-name {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 650;
+  fill: var(--ink);
+}
+
+.topo-status-text {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 550;
+  fill: var(--muted);
+}
+
+.topo-config-bg {
+  fill: var(--surface-elevated);
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+
+.topo-config-text {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  fill: var(--ink-secondary);
+}
+
+.topo-task-text {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  fill: var(--ink-secondary);
+}
+
+.topo-task-status {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  fill: var(--muted);
+}
+
+/* Hover / Focus dim-and-highlight */
+.topo-svg.topo-focus-active .topo-node {
+  opacity: 0.32;
+}
+
+.topo-svg.topo-focus-active .topo-edge {
+  opacity: 0.18;
+}
+
+.topo-svg.topo-focus-active .topo-node.topo-focused,
+.topo-svg.topo-focus-active .topo-edge.topo-focused {
+  opacity: 1;
+}
+
+.topo-svg.topo-focus-active .topo-edge.topo-focused {
+  stroke-width: 2.5;
+}
+
+/* Legend Footer */
+.topo-legend {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 1.15rem;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.topo-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.topo-legend-swatch {
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.swatch-spawn {
+  width: 18px;
+  height: 2px;
+  background: var(--border-strong);
+}
+
+.swatch-dep-ok {
+  width: 18px;
+  height: 0;
+  border-top: 2px dashed var(--status-ok-fg);
+}
+
+.swatch-dep-wait {
+  width: 18px;
+  height: 0;
+  border-top: 2px dashed var(--status-warn-fg);
+}
+
+.swatch-working {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--status-working-fg);
+  box-shadow: 0 0 0 3px var(--status-working-bg);
+}
+
+/* Accessible List View */
+.topo-list-wrap {
+  max-height: 480px;
+  overflow-y: auto;
+}
+
+.topo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  display: grid;
+  gap: 0.65rem;
+}
+
+.topo-list-item {
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--border-strong);
+  background: var(--surface-elevated);
+  display: grid;
+  gap: 0.45rem;
+}
+
+.topo-list-item.topo-tone-working { border-left-color: var(--status-working-fg); }
+.topo-list-item.topo-tone-ok { border-left-color: var(--status-ok-fg); }
+.topo-list-item.topo-tone-warn { border-left-color: var(--status-warn-fg); }
+.topo-list-item.topo-tone-bad { border-left-color: var(--status-bad-fg); }
+.topo-list-item.topo-tone-idle { border-left-color: var(--status-idle-fg); }
+
+.topo-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.topo-list-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.topo-list-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+
+.topo-list-config {
+  padding: 0.12rem 0.45rem;
+  border-radius: 4px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.topo-list-task {
+  color: var(--ink-secondary);
+}
+
+.topo-list-rels {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+}
+
+.topo-rel-chip {
+  padding: 0.12rem 0.48rem;
+  border-radius: 999px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+}

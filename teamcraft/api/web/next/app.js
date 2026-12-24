@@ -200,6 +200,50 @@ const I18N = {
     "overview.metric.blockedInfo": "含未满足的依赖",
     "overview.metric.pendingCeo": "待 CEO 确认",
     "overview.metric.pendingCeoInfo": "含排队与投递中",
+    "overview.kpi.activeMembers": "活跃成员",
+    "overview.kpi.activeMembersSub": "工作中 {working} · 空闲 {idle} · 阻塞 {blocked}",
+    "overview.kpi.taskProgress": "任务进度",
+    "overview.kpi.taskProgressSub": "进行中 {running} · 就绪 {ready} · 待验收 {verifying}",
+    "overview.kpi.alerts": "待处理告警",
+    "overview.kpi.alertsSub": "需人工 {needsHuman} · 阻塞 {blocked} · 失败 {failed}",
+    "overview.kpi.alertsClear": "运行平稳，无异常告警",
+    "overview.kpi.usage": "用量与本地化",
+    "overview.kpi.usageExact": "{count} 条 exact",
+    "overview.kpi.usageSub": "本地 {local} · 云端 {cloud}",
+    "overview.kpi.usageUnreported": "未上报（非 0）",
+    "overview.card.liveFeed": "实时活动与告警流",
+    "overview.action.viewEvents": "查看全部事件",
+    "overview.feed.empty": "暂无近期活动或告警",
+    "overview.feed.alertTag": "告警",
+    "overview.feed.wakeTag": "通知",
+    "overview.feed.eventTag": "事件",
+    "overview.feed.justNow": "刚刚",
+    "overview.feed.minsAgo": "{n} 分钟前",
+    "overview.feed.hoursAgo": "{n} 小时前",
+    "overview.feed.daysAgo": "{n} 天前",
+    "topo.title": "实时成员状态与关系拓扑",
+    "topo.stats": "活跃 {active} / 全部 {total}",
+    "topo.fallbackAll": "暂无活跃成员，已展示全部",
+    "topo.filter.activeOnly": "仅活跃",
+    "topo.filter.allMembers": "含历史",
+    "topo.zoom.in": "放大",
+    "topo.zoom.out": "缩小",
+    "topo.zoom.fit": "适应画布",
+    "topo.view.graph": "图形视图",
+    "topo.view.list": "列表视图",
+    "topo.empty": "暂无已登记的成员",
+    "topo.unlinkedTask": "未关联任务",
+    "topo.unconfigured": "未配置",
+    "topo.svgAria": "团队成员实时状态与关系拓扑图",
+    "topo.legend.spawn": "派工关系",
+    "topo.legend.depSatisfied": "已满足依赖",
+    "topo.legend.depWaiting": "等待前置依赖",
+    "topo.legend.working": "工作中",
+    "topo.list.spawnedBy": "派工来源",
+    "topo.list.spawns": "派工目标",
+    "topo.list.dependsOn": "前置依赖",
+    "topo.list.blocks": "解锁下游",
+    "topo.list.noLinks": "暂无直接关联",
     "overview.stage.progress": "{done} / {total} 项任务已验收",
     "overview.stage.noActive": "暂无进行中的里程碑",
     "overview.stage.none": "尚未建立项目里程碑",
@@ -488,6 +532,50 @@ const I18N = {
     "overview.metric.blockedInfo": "including unmet dependencies",
     "overview.metric.pendingCeo": "Pending CEO",
     "overview.metric.pendingCeoInfo": "queued and delivering",
+    "overview.kpi.activeMembers": "Active Members",
+    "overview.kpi.activeMembersSub": "Working {working} · Idle {idle} · Blocked {blocked}",
+    "overview.kpi.taskProgress": "Task Progress",
+    "overview.kpi.taskProgressSub": "Running {running} · Ready {ready} · Verifying {verifying}",
+    "overview.kpi.alerts": "Pending Alerts",
+    "overview.kpi.alertsSub": "Needs Human {needsHuman} · Blocked {blocked} · Failed {failed}",
+    "overview.kpi.alertsClear": "Healthy — no active alerts",
+    "overview.kpi.usage": "Usage & Locality",
+    "overview.kpi.usageExact": "{count} exact",
+    "overview.kpi.usageSub": "Local {local} · Cloud {cloud}",
+    "overview.kpi.usageUnreported": "Unreported (not 0)",
+    "overview.card.liveFeed": "Live Activity & Alerts",
+    "overview.action.viewEvents": "View All Events",
+    "overview.feed.empty": "No recent activity or alerts",
+    "overview.feed.alertTag": "Alert",
+    "overview.feed.wakeTag": "Wake",
+    "overview.feed.eventTag": "Event",
+    "overview.feed.justNow": "Just now",
+    "overview.feed.minsAgo": "{n}m ago",
+    "overview.feed.hoursAgo": "{n}h ago",
+    "overview.feed.daysAgo": "{n}d ago",
+    "topo.title": "Live Team Topology",
+    "topo.stats": "Active {active} / All {total}",
+    "topo.fallbackAll": "No active members; showing all",
+    "topo.filter.activeOnly": "Active only",
+    "topo.filter.allMembers": "Include history",
+    "topo.zoom.in": "Zoom in",
+    "topo.zoom.out": "Zoom out",
+    "topo.zoom.fit": "Fit",
+    "topo.view.graph": "Graph view",
+    "topo.view.list": "List view",
+    "topo.empty": "No registered members yet",
+    "topo.unlinkedTask": "No linked task",
+    "topo.unconfigured": "Unconfigured",
+    "topo.svgAria": "Team member status and relationship topology",
+    "topo.legend.spawn": "Spawn lineage",
+    "topo.legend.depSatisfied": "Dependency met",
+    "topo.legend.depWaiting": "Waiting upstream",
+    "topo.legend.working": "Working",
+    "topo.list.spawnedBy": "Spawned by",
+    "topo.list.spawns": "Spawns",
+    "topo.list.dependsOn": "Depends on",
+    "topo.list.blocks": "Unblocks",
+    "topo.list.noLinks": "No direct links",
     "overview.stage.progress": "{done} / {total} tasks accepted",
     "overview.stage.noActive": "No active milestone",
     "overview.stage.none": "No project milestones yet",
@@ -722,6 +810,15 @@ let busy = false;
 let filter = "";
 let memberScope = "all";
 let memberQuery = "";
+const topologyState = {
+  activeOnly: true,
+  viewMode: "graph",
+  scale: 1,
+  panX: 0,
+  panY: 0,
+  selectedName: null,
+  userTransformed: false
+};
 let usageOffset = 0;
 let modelPrices = null;
 let modelPricesError = "";
@@ -1015,36 +1112,226 @@ function reconcileForm(task) {
   };
   return form;
 }
+function relativeTime(iso) {
+  if (!iso) return t("common.unrecorded");
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return t("common.unrecorded");
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return t("overview.feed.justNow");
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return t("overview.feed.minsAgo", {n: mins});
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return t("overview.feed.hoursAgo", {n: hours});
+  return t("overview.feed.daysAgo", {n: Math.floor(hours / 24)});
+}
+function memberLiveBucket(m) {
+  const obsFresh = m.observation_time && Date.now() - Date.parse(m.observation_time) < 60000;
+  const st = (obsFresh && m.observation_state) || m.session_state || m.task_status || "";
+  if (m.task_status === "needs_human" || st === "blocked" || st === "needs_human") return "blocked";
+  if (["working", "active", "running", "starting", "sending"].includes(st)) return "working";
+  if (st === "idle") return "idle";
+  return "other";
+}
+function findMemberForActivity(item) {
+  if (!data || !Array.isArray(data.members)) return null;
+  if (item.memberName) {
+    const direct = data.members.find(m => m.name === item.memberName);
+    if (direct) return direct;
+  }
+  if (item.attemptId) {
+    const byAttempt = data.members.find(m => m.attempt_id === item.attemptId);
+    if (byAttempt) return byAttempt;
+  }
+  if (item.taskId) {
+    const byTask = data.members.find(m => m.task_id === item.taskId);
+    if (byTask) return byTask;
+  }
+  return null;
+}
+function liveActivityFeed() {
+  const entries = [];
+  for (const taskItem of data.nodes) {
+    if (["needs_human", "blocked", "failed"].includes(taskItem.status)) {
+      entries.push({
+        priority: 3,
+        time: taskItem.updated_at || "",
+        tag: t("overview.feed.alertTag"),
+        tone: taskItem.status === "failed" ? "bad" : "warn",
+        summary: taskItem.title + " · " + (labelOf(taskItem.status) || taskItem.status),
+        taskId: taskItem.id,
+        onClick: () => {
+          const member = findMemberForActivity({taskId: taskItem.id});
+          if (member) memberDetails(member);
+          else taskDetails(taskItem);
+        }
+      });
+    }
+  }
+  for (const w of data.wakes) {
+    if (["unknown", "blocked", "pending", "sending", "submitted"].includes(w.state)) {
+      entries.push({
+        priority: ["unknown", "blocked"].includes(w.state) ? 2 : 1,
+        time: w.updated_at || w.created_at || "",
+        tag: t("overview.feed.wakeTag"),
+        tone: ["unknown", "blocked"].includes(w.state) ? "warn" : "working",
+        summary: w.target_ceo_name + " · " + (labelOf(w.state) || w.state) + " · " + w.dedupe_key,
+        memberName: w.target_ceo_name,
+        onClick: () => {
+          const member = findMemberForActivity({memberName: w.target_ceo_name});
+          if (member) memberDetails(member);
+          else modal(t("activity.wake.title"), fields([
+            [t("activity.wake.id"), w.id], [t("activity.wake.eventCount"), w.event_count],
+            [t("activity.wake.submitted"), date(w.submitted_at)], [t("activity.wake.detail"), w.detail?.detail]
+          ]));
+        }
+      });
+    }
+  }
+  for (const ev of data.events.slice(0, 12)) {
+    const payloadMember = ev.payload && typeof ev.payload === "object"
+      ? (ev.payload.member || ev.payload.member_name || ev.payload.agent_name || null)
+      : null;
+    const taskTitle = data.tasks.get(ev.task_id)?.title;
+    entries.push({
+      priority: 0,
+      time: ev.occurred_at || "",
+      tag: t("overview.feed.eventTag"),
+      tone: ev.kind.includes("fail") || ev.kind.includes("error") ? "bad"
+        : ev.kind.includes("block") || ev.kind.includes("needs_human") ? "warn" : "idle",
+      summary: ev.kind + (taskTitle ? " · " + taskTitle : ""),
+      taskId: ev.task_id,
+      attemptId: ev.attempt_id,
+      memberName: payloadMember,
+      onClick: () => {
+        const member = findMemberForActivity({
+          memberName: payloadMember, attemptId: ev.attempt_id, taskId: ev.task_id
+        });
+        if (member) memberDetails(member);
+        else modal(ev.kind, el("pre", JSON.stringify(ev, null, 2)));
+      }
+    });
+  }
+  entries.sort((a, b) => {
+    const ta = Date.parse(a.time) || 0;
+    const tb = Date.parse(b.time) || 0;
+    if (tb !== ta) return tb - ta;
+    return b.priority - a.priority;
+  });
+  const top = entries.slice(0, 10);
+  if (!top.length) return emptyState(t("overview.feed.empty"));
+  const ul = el("ul", null, "activity-feed");
+  for (const entry of top) {
+    const li = el("li", null, "activity-feed-item");
+    const head = el("div", null, "activity-feed-head");
+    head.append(el("span", entry.tag, "tag " + entry.tone), el("time", relativeTime(entry.time), "activity-feed-time"));
+    const bodyBtn = button(entry.summary, entry.onClick, "link activity-feed-summary");
+    const linked = findMemberForActivity(entry);
+    li.append(head, bodyBtn);
+    if (linked) {
+      const meta = el("div", null, "activity-feed-meta");
+      meta.append(roleBadge(linked.role_key || linked.role), el("span", linked.name));
+      li.append(meta);
+    }
+    ul.append(li);
+  }
+  return ul;
+}
 function overview() {
-  const metrics = el("div",null,"metrics");
+  const metrics = el("div", null, "metrics");
   const counts = data.snapshot.counts;
-  const blocked = data.nodes.filter(task=>task.blocked_by_dependencies || task.status==="blocked");
-  const wc = counts.wakes_by_state;
-  const current = data.stages.find(m=>m.status==="active") || data.stages.find(m=>m.status==="planned");
-  for (const [name,value,info,key] of [
-    [t("overview.metric.members"),data.members.length,t("overview.metric.membersInfo"),"members"],
-    [t("overview.metric.running"),counts.tasks_by_status.running,t("overview.metric.runningInfo"),"running"],
-    [t("overview.metric.blocked"),blocked.length,t("overview.metric.blockedInfo"),"blocked"],
-    [t("overview.metric.pendingCeo"),wc.pending+wc.sending+wc.submitted,t("overview.metric.pendingCeoInfo"),"pendingCeo"]
+  const tasksByStatus = counts.tasks_by_status || {};
+  const activeMembers = data.members.filter(isMemberActive);
+  let workingCount = 0;
+  let idleCount = 0;
+  let blockedMemberCount = 0;
+  for (const m of activeMembers) {
+    const bucket = memberLiveBucket(m);
+    if (bucket === "working") workingCount++;
+    else if (bucket === "idle") idleCount++;
+    else if (bucket === "blocked") blockedMemberCount++;
+  }
+
+  const totalTasks = data.nodes.length;
+  const doneTasks = tasksByStatus.done || 0;
+  const runningTasks = tasksByStatus.running || 0;
+  const readyTasks = tasksByStatus.ready || 0;
+  const verifyingTasks = tasksByStatus.verifying || 0;
+
+  const needsHumanCount = tasksByStatus.needs_human || 0;
+  const blockedTasksCount = data.nodes.filter(taskItem => taskItem.blocked_by_dependencies || taskItem.status === "blocked").length;
+  const failedTasksCount = tasksByStatus.failed || 0;
+  const alertTotal = needsHumanCount + blockedTasksCount + failedTasksCount;
+
+  const u = data.usage;
+  const exactCount = u?.totals?.exact_count;
+  const localTok = u?.savings?.local_tokens;
+  const cloudTok = u?.savings?.cloud_tokens;
+  const usageMain = typeof exactCount === "number"
+    ? t("overview.kpi.usageExact", {count: exactCount})
+    : t("overview.kpi.usageUnreported");
+  const usageSub = u && (localTok?.known_count > 0 || cloudTok?.known_count > 0)
+    ? t("overview.kpi.usageSub", {
+        local: localTok && localTok.known_count > 0 ? formatTokenCount(localTok.known_sum) : t("common.unreported"),
+        cloud: cloudTok && cloudTok.known_count > 0 ? formatTokenCount(cloudTok.known_sum) : t("common.unreported")
+      })
+    : t("overview.kpi.usageUnreported");
+
+  for (const [name, value, info, tone] of [
+    [
+      t("overview.kpi.activeMembers"),
+      String(activeMembers.length),
+      t("overview.kpi.activeMembersSub", {working: workingCount, idle: idleCount, blocked: blockedMemberCount}),
+      activeMembers.length > 0 ? " accent" : ""
+    ],
+    [
+      t("overview.kpi.taskProgress"),
+      doneTasks + " / " + totalTasks,
+      t("overview.kpi.taskProgressSub", {running: runningTasks, ready: readyTasks, verifying: verifyingTasks}),
+      doneTasks > 0 && doneTasks === totalTasks ? " metric-ok" : " accent"
+    ],
+    [
+      t("overview.kpi.alerts"),
+      String(alertTotal),
+      alertTotal > 0
+        ? t("overview.kpi.alertsSub", {needsHuman: needsHumanCount, blocked: blockedTasksCount, failed: failedTasksCount})
+        : t("overview.kpi.alertsClear"),
+      failedTasksCount > 0 ? " metric-bad" : alertTotal > 0 ? " metric-warn" : " metric-ok"
+    ],
+    [
+      t("overview.kpi.usage"),
+      usageMain,
+      usageSub,
+      typeof exactCount === "number" && exactCount > 0 ? " metric-ok" : ""
+    ]
   ]) {
-    const tone = key==="running" ? " accent" : (key==="blocked" && value > 0) || (key==="pendingCeo" && value > 0) ? " metric-warn" : key==="members" ? " metric-ok" : "";
-    const m = el("div",null,"metric"+tone);
-    m.append(el("span",name),el("strong",value),el("small",info));
+    const m = el("div", null, "metric" + tone);
+    m.append(el("span", name), el("strong", value), el("small", info));
     metrics.append(m);
   }
-  const stage = el("div",null,"block");
-  if (current) stage.append(el("h3",current.title),el("p",t("overview.stage.progress",{done: current.task_counts.done,total: current.task_counts.total})));
-  else stage.textContent = data.stages.length ? t("overview.stage.noActive") : t("overview.stage.none");
-  const attention = el("div",null,"block");
-  attention.replaceChildren(...blocked.slice(0,3).map(task=>{
-    const p=el("p");p.append(button(task.title,()=>taskDetails(task),"link"));return p;
-  }));
-  if (wc.unknown+wc.blocked) attention.append(button(t("overview.attention.reconcile",{count: wc.unknown+wc.blocked}),()=>navigate("events"),"link"));
-  if (!attention.childElementCount) attention.textContent=t("overview.attention.clear");
-  const split=el("div",null,"split");
-  split.append(card(t("overview.card.milestone"),stage,button(t("overview.action.viewPlan"),()=>navigate("milestones"))),card(t("overview.card.attention"),attention));
-  return [metrics,card(t("overview.card.members"),membersTable(data.members),button(t("overview.action.viewMembers"),()=>navigate("agents"))),split,
-    card(t("overview.card.events"),eventsTable(data.events.slice(0,4)))];
+
+  const overviewGrid = el("div", null, "overview-grid");
+  const topoCard = window.teamTopology
+    ? window.teamTopology.render({
+        members: data.members,
+        graph: {nodes: data.nodes},
+        translate: t,
+        labelOf,
+        onSelectMember: memberDetails,
+        state: topologyState
+      })
+    : card(t("topo.title"), emptyState(t("topo.empty")));
+  const feedCard = card(
+    t("overview.card.liveFeed"),
+    liveActivityFeed(),
+    button(t("overview.action.viewEvents"), () => navigate("events"))
+  );
+  overviewGrid.append(topoCard, feedCard);
+
+  return [
+    metrics,
+    overviewGrid,
+    card(t("overview.card.members"), membersPanel(data.members), button(t("overview.action.viewMembers"), () => navigate("agents")))
+  ];
 }
 function eventsTable(events) {
   return table([t("events.col.time"),t("events.col.event"),t("events.col.task")],events.map(x=>[
@@ -1755,8 +2042,22 @@ function paint() {
     if (emptyProjectsShown) $("main").replaceChildren(el("p",t("shell.noProjects"),"empty"));
     return;
   }
-  const renderers={overview,agents:()=>[card(t("members.cardTitle"),membersPanel(data.members)),localizeRelationshipsPanel(window.teamRelationships(data.members,{nodes:data.nodes}))],
-    milestones:plans,events:activity,usage:usageView,prices:modelPricesView};
+  const renderers={
+    overview,
+    agents:()=>[
+      card(t("members.cardTitle"),membersPanel(data.members)),
+      ...(window.teamTopology ? [window.teamTopology.render({
+        members: data.members,
+        graph: {nodes: data.nodes},
+        translate: t,
+        labelOf,
+        onSelectMember: memberDetails,
+        state: topologyState
+      })] : []),
+      localizeRelationshipsPanel(window.teamRelationships(data.members,{nodes:data.nodes}))
+    ],
+    milestones:plans,events:activity,usage:usageView,prices:modelPricesView
+  };
   $("main").replaceChildren(...renderers[view]());
 }
 function navigate(next) {
@@ -1858,7 +2159,7 @@ async function subscribe(after) {
 function reset() {
   version++; clearTimeout(refreshTimer);refreshTimer=null;
   const previous=stream;stream=null;previous?.abort();
-  data=null;filter="";memberQuery="";usageOffset=0;modelPrices=null;modelPricesError="";modelPricesLoading=false;modelPricesTicket++;editingPriceModel=null;priceDraft=null;priceActionError="";priceConflict=false;lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
+  data=null;filter="";memberQuery="";topologyState.selectedName=null;usageOffset=0;modelPrices=null;modelPricesError="";modelPricesLoading=false;modelPricesTicket++;editingPriceModel=null;priceDraft=null;priceActionError="";priceConflict=false;lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
   signal("signal.waitingSync",false);if ($("detail").open) $("detail").close();
 }
 async function connect() {
