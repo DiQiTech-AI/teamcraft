@@ -3179,7 +3179,8 @@ def _apply_launch_delivery_policy(
 
 
 def _launch_operation(args: argparse.Namespace) -> int:
-    args.role = normalize_role(args.role)
+    if isinstance(getattr(args, "role", None), str):
+        args.role = normalize_role(args.role)
     if getattr(args, "scheduled_task_id", None):
         return _scheduled_launch_operation(args)
     launch_delivery = _validate_launch_delivery(getattr(args, "delivery", None))
@@ -3321,7 +3322,8 @@ def _cloud_runtime_transports(harness: str) -> tuple[Any, ...]:
 
 def _scheduled_launch_operation(args: argparse.Namespace) -> int:
     """Resolve the approved target before preflight, then consume it under one lease."""
-    args.role = normalize_role(args.role)
+    if isinstance(getattr(args, "role", None), str):
+        args.role = normalize_role(args.role)
     if not getattr(args, "route", False):
         raise TeamctlError("--scheduled-task-id requires --route")
     if args.role == "ceo" or not NAME_RE.fullmatch(args.name):
