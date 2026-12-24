@@ -1,41 +1,179 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>TeamCraft · 项目运行台</title>
-  <link rel="stylesheet" href="style.css?v=20261218b">
-  <link rel="stylesheet" href="relationships.css?v=20261218b">
-  <script src="relationships.js?v=20261218b" defer></script>
-  <script src="app.js?v=20261218b" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261224a">
+  <link rel="stylesheet" href="relationships.css?v=20261224a">
+  <script src="relationships.js?v=20261224a" defer></script>
+  <script src="app.js?v=20261224a" defer></script>
 </head>
 <body>
-  <aside class="sidebar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">T</span>TeamCraft</div>
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-top">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 21 7 21 17 12 22 3 17 3 7"></polygon>
+            <line x1="12" y1="22" x2="12" y2="12"></line>
+            <polyline points="21 7 12 12 3 7"></polyline>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <span class="brand-name">TeamCraft</span>
+          <small class="brand-sub" id="brand-subtitle">运行台</small>
+        </div>
+      </div>
+      <button type="button" id="sidebar-toggle" class="icon-btn sidebar-toggle" aria-label="折叠侧边栏" aria-expanded="true" title="折叠侧边栏">
+        <svg class="collapse-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="11" rx="2"></rect>
+          <line x1="6" y1="2.5" x2="6" y2="13.5"></line>
+          <polyline points="10.5 6 8.5 8 10.5 10"></polyline>
+        </svg>
+      </button>
+    </div>
+
     <nav id="nav" aria-label="运行台导航">
-      <button data-view="overview">总览</button><button data-view="agents">成员</button>
-      <button data-view="milestones">里程碑与依赖</button><button data-view="events">事件与通知</button>
-      <button data-view="usage">用量与成本</button><button data-view="prices">模型费用</button>
+      <div class="nav-group">
+        <div class="nav-group-label" id="nav-group-monitor">监控运行</div>
+        <button type="button" data-view="overview" title="总览">
+          <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2" width="5" height="5" rx="1"></rect>
+            <rect x="9" y="2" width="5" height="5" rx="1"></rect>
+            <rect x="2" y="9" width="5" height="5" rx="1"></rect>
+            <rect x="9" y="9" width="5" height="5" rx="1"></rect>
+          </svg>
+          <span class="nav-label">总览</span>
+        </button>
+        <button type="button" data-view="agents" title="成员">
+          <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="6" cy="5.2" r="2.3"></circle>
+            <path d="M2 13c0-2.1 1.8-3.5 4-3.5s4 1.4 4 3.5"></path>
+            <circle cx="11.5" cy="5.8" r="1.7"></circle>
+            <path d="M11.2 9.6c1.5.2 2.8 1.2 2.8 2.9"></path>
+          </svg>
+          <span class="nav-label">成员</span>
+        </button>
+        <button type="button" data-view="milestones" title="里程碑与依赖">
+          <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="3.5" cy="4" r="1.5"></circle>
+            <circle cx="3.5" cy="12" r="1.5"></circle>
+            <circle cx="12.5" cy="8" r="1.5"></circle>
+            <path d="M5 4h2.5a2 2 0 0 1 2 2v2a2 2 0 0 0 1.5 0"></path>
+            <path d="M5 12h2.5a2 2 0 0 0 2-2V8"></path>
+          </svg>
+          <span class="nav-label">里程碑与依赖</span>
+        </button>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-label" id="nav-group-govern">治理审计</div>
+        <button type="button" data-view="events" title="事件与通知">
+          <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="1.5 8.5 4.2 8.5 6 3.5 9.2 12.5 11.3 8.5 14.5 8.5"></polyline>
+          </svg>
+          <span class="nav-label">事件与通知</span>
+        </button>
+        <button type="button" data-view="usage" title="用量与成本">
+          <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="3" y1="13" x2="3" y2="8.5"></line>
+            <line x1="8" y1="13" x2="8" y2="3"></line>
+            <line x1="13" y1="13" x2="13" y2="6"></line>
+          </svg>
+          <span class="nav-label">用量与成本</span>
+        </button>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-label" id="nav-group-config">系统配置</div>
+        <button type="button" data-view="prices" title="模型费用">
+          <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="6"></circle>
+            <path d="M9.8 5.6c-.4-.5-1.1-.8-1.9-.8-1.1 0-1.9.6-1.9 1.5 0 2 4 1.3 4 3.4 0 .9-.8 1.5-2 1.5-.9 0-1.6-.3-2.1-.9"></path>
+            <line x1="8" y1="3.8" x2="8" y2="12.2"></line>
+          </svg>
+          <span class="nav-label">模型费用</span>
+        </button>
+      </div>
     </nav>
-    <a class="classic" id="classic-link" href="../index.html">经典控制台 ↗</a>
+
+    <div class="sidebar-footer">
+      <div class="sidebar-mode" id="sidebar-mode" aria-live="polite">
+        <span class="mode-dot" aria-hidden="true"></span>
+        <span class="sidebar-mode-text" id="sidebar-mode-text">等待实时流</span>
+      </div>
+      <a class="classic" id="classic-link" href="../index.html" title="经典控制台 ↗">经典控制台 ↗</a>
+    </div>
   </aside>
+
   <div class="shell">
-    <header><h1 id="page-title">项目总览</h1>
-      <div class="toolbar"><label><span id="label-project">项目</span> <select id="project-select"></select></label>
-        <button id="refresh">刷新</button><button id="access">连接设置</button>
-        <div class="lang-switch" id="lang-switch" role="group" aria-label="Language"><button type="button" data-lang="zh">中文</button><button type="button" data-lang="en">EN</button></div>
+    <header class="topbar">
+      <div class="breadcrumb">
+        <span id="crumb-project" class="crumb-project">项目运行台</span>
+        <span class="crumb-sep" aria-hidden="true">/</span>
+        <h1 id="page-title">项目总览</h1>
+      </div>
+      <div class="toolbar">
+        <label class="project-picker">
+          <span id="label-project">项目</span>
+          <select id="project-select"></select>
+        </label>
+        <div class="sync-pill" aria-live="polite">
+          <span id="signal">等待连接</span>
+          <time id="synced"></time>
+        </div>
+        <button type="button" id="refresh">刷新</button>
+        <button type="button" id="theme-toggle" class="icon-btn theme-toggle" aria-label="切换为浅色主题" aria-pressed="false" title="切换为浅色主题">
+          <svg class="theme-icon theme-icon-sun" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="3"></circle>
+            <line x1="8" y1="1.5" x2="8" y2="3"></line>
+            <line x1="8" y1="13" x2="8" y2="14.5"></line>
+            <line x1="1.5" y1="8" x2="3" y2="8"></line>
+            <line x1="13" y1="8" x2="14.5" y2="8"></line>
+            <line x1="3.4" y1="3.4" x2="4.5" y2="4.5"></line>
+            <line x1="11.5" y1="11.5" x2="12.6" y2="12.6"></line>
+            <line x1="12.6" y1="3.4" x2="11.5" y2="4.5"></line>
+            <line x1="4.5" y1="11.5" x2="3.4" y2="12.6"></line>
+          </svg>
+          <svg class="theme-icon theme-icon-moon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"></path>
+          </svg>
+        </button>
+        <div class="lang-switch" id="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-lang="zh">中文</button>
+          <button type="button" data-lang="en">EN</button>
+        </div>
+        <button type="button" id="access">连接设置</button>
       </div>
     </header>
-    <section id="connection" hidden>
-      <form id="login"><label><span id="label-token">本地会话令牌</span> <input id="token" type="password" autocomplete="off" required></label>
-        <button id="connect-btn">连接</button><button type="button" id="forget">清除令牌</button></form>
-      <small id="token-hint">令牌保存在项目目录的 .teamcraft/api/session-token 文件中。</small>
-    </section>
-    <div class="sync"><span id="signal">等待连接</span><time id="synced"></time></div>
-    <p id="error" role="alert" hidden></p>
-    <main id="main"></main>
+
+    <div class="workspace">
+      <section id="connection" class="connection-panel" hidden>
+        <form id="login">
+          <label>
+            <span id="label-token">本地会话令牌</span>
+            <input id="token" type="password" autocomplete="off" required>
+          </label>
+          <button id="connect-btn">连接</button>
+          <button type="button" id="forget">清除令牌</button>
+        </form>
+        <small id="token-hint">令牌保存在项目目录的 .teamcraft/api/session-token 文件中。</small>
+      </section>
+      <p id="error" role="alert" hidden></p>
+      <main id="main"></main>
+    </div>
   </div>
-  <dialog id="detail"><div class="dialog-head"><h2 id="detail-title"></h2><button id="close">关闭</button></div><div id="detail-body"></div></dialog>
+
+  <dialog id="detail" class="drawer">
+    <div class="dialog-head">
+      <h2 id="detail-title"></h2>
+      <button type="button" id="close">关闭</button>
+    </div>
+    <div id="detail-body"></div>
+  </dialog>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 </body>
 </html>

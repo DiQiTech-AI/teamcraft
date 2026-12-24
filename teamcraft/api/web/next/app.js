@@ -18,6 +18,24 @@ const I18N = {
     "shell.classicLink": "经典控制台 ↗",
     "shell.close": "关闭",
     "shell.noProjects": "当前数据库尚无项目。",
+    "shell.subtitle": "运行台",
+    "shell.navGroup.monitor": "监控运行",
+    "shell.navGroup.govern": "治理审计",
+    "shell.navGroup.config": "系统配置",
+    "shell.sidebarCollapse": "折叠侧边栏",
+    "shell.sidebarExpand": "展开侧边栏",
+    "shell.themeToLight": "切换为浅色主题",
+    "shell.themeToDark": "切换为暗色主题",
+    "shell.modeOnline": "实时流在线",
+    "shell.modeOffline": "等待实时流",
+    "shell.allProjects": "项目运行台",
+    "toast.connected": "已连接到项目运行台",
+    "toast.refreshed": "数据已刷新",
+    "toast.priceSaved": "模型费用已保存并重算",
+    "toast.priceReset": "已恢复默认模型费用",
+    "toast.reconciled": "人工接管已提交",
+    "toast.milestoneSaved": "里程碑已保存",
+    "toast.tokenCleared": "已清除本地会话令牌",
     "signal.waitingConnect": "等待连接",
     "signal.waitingSync": "等待同步",
     "signal.streamOnline": "事件流在线",
@@ -121,12 +139,21 @@ const I18N = {
     "state.unobserved": "未观测",
     "members.cardTitle": "成员",
     "members.col.member": "成员",
+    "members.col.role": "角色",
     "members.col.session": "会话",
     "members.col.task": "当前任务",
     "members.col.taskStatus": "任务状态",
     "members.col.model": "模型",
+    "members.col.effort": "推理强度",
     "members.col.lastUpdate": "最近进展",
     "members.unlinkedTask": "未关联任务",
+    "members.effort.unconfigured": "未配置",
+    "members.filter.all": "全部成员",
+    "members.filter.active": "仅看活跃",
+    "members.filter.placeholder": "筛选成员、角色、模型或任务…",
+    "members.filter.aria": "筛选成员列表",
+    "members.filter.count": "显示 {shown} / {total} 名成员",
+    "members.filter.empty": "没有匹配当前筛选条件的成员",
     "member.field.role": "角色",
     "member.field.responsibility": "职责",
     "member.field.sessionState": "会话状态",
@@ -279,6 +306,24 @@ const I18N = {
     "shell.classicLink": "Classic Console ↗",
     "shell.close": "Close",
     "shell.noProjects": "No projects in the current database.",
+    "shell.subtitle": "Operations Console",
+    "shell.navGroup.monitor": "Monitoring",
+    "shell.navGroup.govern": "Governance",
+    "shell.navGroup.config": "Configuration",
+    "shell.sidebarCollapse": "Collapse sidebar",
+    "shell.sidebarExpand": "Expand sidebar",
+    "shell.themeToLight": "Switch to light theme",
+    "shell.themeToDark": "Switch to dark theme",
+    "shell.modeOnline": "Live stream",
+    "shell.modeOffline": "Stream standby",
+    "shell.allProjects": "Project Console",
+    "toast.connected": "Connected to project console",
+    "toast.refreshed": "Data refreshed",
+    "toast.priceSaved": "Model price saved and recalculated",
+    "toast.priceReset": "Model price reset to default",
+    "toast.reconciled": "Human reconcile submitted",
+    "toast.milestoneSaved": "Milestone saved",
+    "toast.tokenCleared": "Local session token cleared",
     "signal.waitingConnect": "Waiting to connect",
     "signal.waitingSync": "Waiting to sync",
     "signal.streamOnline": "Event stream online",
@@ -382,12 +427,21 @@ const I18N = {
     "state.unobserved": "Unobserved",
     "members.cardTitle": "Members",
     "members.col.member": "Member",
+    "members.col.role": "Role",
     "members.col.session": "Session",
     "members.col.task": "Current Task",
     "members.col.taskStatus": "Task Status",
     "members.col.model": "Model",
+    "members.col.effort": "Effort",
     "members.col.lastUpdate": "Last Update",
     "members.unlinkedTask": "No task",
+    "members.effort.unconfigured": "Unconfigured",
+    "members.filter.all": "All members",
+    "members.filter.active": "Active only",
+    "members.filter.placeholder": "Filter member, role, model, or task...",
+    "members.filter.aria": "Filter members",
+    "members.filter.count": "Showing {shown} of {total} members",
+    "members.filter.empty": "No members match the current filter",
     "member.field.role": "Role",
     "member.field.responsibility": "Responsibility",
     "member.field.sessionState": "Session State",
@@ -560,19 +614,100 @@ function labelOf(s) {
   const map = I18N[lang]?.labels || I18N.zh.labels;
   return (s && (map[s] || I18N.zh.labels[s])) || s;
 }
+const THEME_KEY = "tc.theme";
+const SIDEBAR_KEY = "tc.sidebar";
+function readStoredTheme() {
+  try {
+    const saved = window.sessionStorage && sessionStorage.getItem(THEME_KEY);
+    return saved === "light" || saved === "dark" ? saved : "dark";
+  } catch {
+    return "dark";
+  }
+}
+function saveTheme(next) {
+  try {
+    if (window.sessionStorage) sessionStorage.setItem(THEME_KEY, next);
+  } catch { /* ignore storage restrictions */ }
+}
+function readStoredSidebar() {
+  try {
+    return Boolean(window.sessionStorage && sessionStorage.getItem(SIDEBAR_KEY) === "collapsed");
+  } catch {
+    return false;
+  }
+}
+function saveSidebar(collapsed) {
+  try {
+    if (window.sessionStorage) sessionStorage.setItem(SIDEBAR_KEY, collapsed ? "collapsed" : "expanded");
+  } catch { /* ignore storage restrictions */ }
+}
+let theme = readStoredTheme();
+let sidebarCollapsed = readStoredSidebar();
+function applyTheme(next) {
+  theme = next === "light" ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  saveTheme(theme);
+  const btn = $("theme-toggle");
+  if (btn) {
+    const label = theme === "light" ? t("shell.themeToDark") : t("shell.themeToLight");
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("title", label);
+    btn.setAttribute("aria-pressed", theme === "light" ? "true" : "false");
+  }
+}
+function applySidebar(collapsed) {
+  sidebarCollapsed = Boolean(collapsed);
+  document.body.classList.toggle("sidebar-collapsed", sidebarCollapsed);
+  saveSidebar(sidebarCollapsed);
+  const btn = $("sidebar-toggle");
+  if (btn) {
+    const label = sidebarCollapsed ? t("shell.sidebarExpand") : t("shell.sidebarCollapse");
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("title", label);
+    btn.setAttribute("aria-expanded", sidebarCollapsed ? "false" : "true");
+  }
+}
+function updateBreadcrumb() {
+  const crumb = $("crumb-project");
+  if (!crumb) return;
+  const sel = $("project-select");
+  const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+  crumb.textContent = (opt && opt.textContent) || t("shell.allProjects");
+}
+function showToast(message, tone="ok") {
+  const stack = $("toast-stack");
+  if (!stack || !message) return;
+  const node = el("div", message, "toast " + tone);
+  stack.append(node);
+  while (stack.childElementCount > 4) stack.firstElementChild.remove();
+  setTimeout(() => { node.remove(); }, 3200);
+}
+function setNavButtonLabel(btn, text) {
+  const span = btn.querySelector(".nav-label");
+  if (span) span.textContent = text;
+  else btn.textContent = text;
+  btn.setAttribute("title", text);
+}
 function applyStatic() {
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
   document.title = t("docTitle");
   $("nav")?.setAttribute("aria-label", t("navAria"));
-  document.querySelectorAll("#nav [data-view]").forEach(b => { b.textContent = navLabel(b.dataset.view); });
+  document.querySelectorAll("#nav [data-view]").forEach(b => { setNavButtonLabel(b, navLabel(b.dataset.view)); });
   const ids = { "label-project":"shell.project", "refresh":"shell.refresh", "access":"shell.access",
     "label-token":"shell.token", "connect-btn":"shell.connect", "forget":"shell.forget",
-    "token-hint":"shell.tokenHint", "classic-link":"shell.classicLink", "close":"shell.close" };
+    "token-hint":"shell.tokenHint", "classic-link":"shell.classicLink", "close":"shell.close",
+    "brand-subtitle":"shell.subtitle", "nav-group-monitor":"shell.navGroup.monitor",
+    "nav-group-govern":"shell.navGroup.govern", "nav-group-config":"shell.navGroup.config" };
   for (const [id, key] of Object.entries(ids)) { const n = $(id); if (n) n.textContent = t(key); }
+  const classic = $("classic-link");
+  if (classic) classic.setAttribute("title", t("shell.classicLink"));
   document.querySelectorAll("#lang-switch [data-lang]").forEach(b => {
     b.setAttribute("aria-pressed", b.dataset.lang === lang ? "true" : "false");
   });
   $("page-title").textContent = pageTitle(view);
+  applyTheme(theme);
+  applySidebar(sidebarCollapsed);
+  updateBreadcrumb();
   renderSignal();
   renderSynced();
   renderError();
@@ -585,6 +720,8 @@ let stream;
 let refreshTimer;
 let busy = false;
 let filter = "";
+let memberScope = "all";
+let memberQuery = "";
 let usageOffset = 0;
 let modelPrices = null;
 let modelPricesError = "";
@@ -613,8 +750,13 @@ function button(label, action, cls) {
   b.onclick = action;
   return b;
 }
-function table(headings, rows) {
-  if (!rows.length) return el("p", t("table.empty"), "empty");
+function emptyState(message) {
+  const box = el("div", null, "empty-state");
+  box.append(el("span", "—", "empty-state-mark"), el("p", message || t("table.empty")));
+  return box;
+}
+function table(headings, rows, emptyMessage) {
+  if (!rows.length) return emptyState(emptyMessage || t("table.empty"));
   const shell = el("div", null, "scroll");
   const tbl = el("table");
   const header = tbl.createTHead().insertRow();
@@ -636,9 +778,41 @@ function card(title, body, action) {
   return c;
 }
 function status(s) {
-  const color = ["failed","unknown","exited","missing"].includes(s) ? "bad" :
-    ["blocked","pending","needs_human","verifying","submitted"].includes(s) ? "warn" : "ok";
-  return el("span", labelOf(s) || t("common.unreported"), s ? "tag "+color : "muted");
+  if (!s) return el("span", t("common.unreported"), "muted");
+  const color = ["working","active","running","starting","sending"].includes(s) ? "working" :
+    ["failed","unknown","exited","missing","cancelled"].includes(s) ? "bad" :
+    ["blocked","pending","needs_human","verifying","submitted"].includes(s) ? "warn" :
+    ["idle","planned"].includes(s) ? "idle" : "ok";
+  return el("span", labelOf(s) || t("common.unreported"), "tag "+color);
+}
+const ROLE_BADGE_MAP = {
+  ceo: {key: "ceo", label: "CEO"},
+  cto: {key: "cto", label: "CTO"},
+  developer: {key: "dev", label: "Dev"},
+  dev: {key: "dev", label: "Dev"},
+  designer: {key: "design", label: "Design"},
+  design: {key: "design", label: "Design"},
+  tester: {key: "test", label: "Test"},
+  test: {key: "test", label: "Test"},
+  doc: {key: "doc", label: "Doc"},
+  custom: {key: "custom", label: "Custom"}
+};
+function normalizeRole(role) {
+  const raw = String(role || "").trim();
+  const hit = ROLE_BADGE_MAP[raw.toLowerCase()];
+  if (hit) return hit;
+  return {key: "custom", label: raw || "Custom"};
+}
+function roleBadge(role) {
+  const info = normalizeRole(role);
+  return el("span", info.label, "role-badge role-" + info.key);
+}
+function effortBadge(effort) {
+  const raw = effort == null ? "" : String(effort).trim();
+  if (!raw) return el("span", t("members.effort.unconfigured"), "effort-badge effort-none");
+  const norm = raw.toLowerCase();
+  const tone = ["low","medium","high","xhigh"].includes(norm) ? "effort-" + norm : "effort-none";
+  return el("span", raw, "effort-badge " + tone);
 }
 function date(x) {
   if (!x) return t("common.unrecorded");
@@ -647,7 +821,12 @@ function date(x) {
 }
 function fields(values) {
   const dl = el("dl");
-  for (const [name,value] of values) dl.append(el("dt",name),el("dd",value ?? t("common.unreported")));
+  for (const [name,value] of values) {
+    const dd = el("dd");
+    if (value instanceof Node) dd.append(value);
+    else dd.textContent = value ?? t("common.unreported");
+    dl.append(el("dt",name), dd);
+  }
   return dl;
 }
 function modal(title, content) {
@@ -713,23 +892,82 @@ function memberDetails(m) {
   const tokens = m.usage?.dimensions.total_tokens;
   const elapsed = m.started_at ? Math.floor(((m.finished_at ? Date.parse(m.finished_at) : Date.now())-Date.parse(m.started_at))/1000) : null;
   modal(m.name,fields([
-    [t("member.field.role"),m.role],[t("member.field.responsibility"),m.responsibility],[t("member.field.sessionState"),latestState(m)],
+    [t("member.field.role"),roleBadge(m.role)],[t("member.field.responsibility"),m.responsibility],[t("member.field.sessionState"),latestState(m)],
     [t("member.field.observedAt"),date(m.observation_time || m.last_observed_at)],[t("member.field.task"),m.task_title || m.task],
     [t("member.field.taskStatus"),labelOf(m.task_status) || m.task_status],[t("member.field.attemptStatus"),labelOf(m.attempt_status) || m.attempt_status],
     [t("member.field.lastReport"),date(m.last_report_at)],[t("member.field.kind"),m.kind],[t("member.field.provider"),m.provider],
-    [t("member.field.configuredModel"),m.configured_model],[t("member.field.reportedModel"),m.reported_model],[t("member.field.reasoningEffort"),m.reasoning_effort],
+    [t("member.field.configuredModel"),m.configured_model],[t("member.field.reportedModel"),m.reported_model],[t("member.field.reasoningEffort"),effortBadge(m.reasoning_effort)],
     [t("member.field.totalTokens"),tokens?.available ? tokens.known_sum+(tokens.complete?"":t("member.field.partialRecords")) : null],
     [t("member.field.elapsed"),Number.isFinite(elapsed) ? t("member.field.elapsedUnit",{seconds: Math.max(0,elapsed)}) : null],
     [t("member.field.startTimeout"),m.start_timeout_ms+" ms"],[t("member.field.readOnly"),m.read_only?t("common.yes"):t("common.no")],[t("member.field.branch"),m.branch],
     [t("member.field.taskId"),m.task_id],[t("member.field.attemptId"),m.attempt_id],[t("member.field.sessionId"),m.session_id]
   ]));
 }
-function membersTable(members) {
-  return table([t("members.col.member"),t("members.col.session"),t("members.col.task"),t("members.col.taskStatus"),t("members.col.model"),t("members.col.lastUpdate")], members.map(m => [
-    button(m.name,()=>memberDetails(m),"link"),el("span",latestState(m),"session-label"),
+function isMemberActive(m) {
+  const activeStates = ["working","active","running","idle","starting","sending","blocked","verifying"];
+  if (m.observation_time && Date.now() - Date.parse(m.observation_time) < 60000) {
+    if (activeStates.includes(m.observation_state)) return true;
+  }
+  if (activeStates.includes(m.session_state)) return true;
+  if (["running","verifying","ready","blocked","needs_human"].includes(m.task_status)) return true;
+  return false;
+}
+function membersTable(members, emptyMessage) {
+  return table([
+    t("members.col.member"),t("members.col.role"),t("members.col.session"),t("members.col.task"),
+    t("members.col.taskStatus"),t("members.col.model"),t("members.col.effort"),t("members.col.lastUpdate")
+  ], members.map(m => [
+    button(m.name,()=>memberDetails(m),"link"),
+    roleBadge(m.role),
+    el("span",latestState(m),"session-label"),
     el("span",m.task_title || t("members.unlinkedTask"),"task-preview"),
-    status(m.task_status),el("code",m.model || t("common.unreported")),date(m.last_report_at)
-  ]));
+    status(m.task_status),
+    el("code",m.model || t("common.unreported")),
+    effortBadge(m.reasoning_effort),
+    date(m.last_report_at)
+  ]), emptyMessage);
+}
+function membersPanel(members) {
+  const wrap = el("div");
+  const bar = el("div", null, "filter-bar");
+  const controls = el("div", null, "filter-controls");
+  const toggle = el("div", null, "segmented-toggle");
+  const allBtn = button(t("members.filter.all"), () => { memberScope = "all"; applyMembersFilter(); });
+  const activeBtn = button(t("members.filter.active"), () => { memberScope = "active"; applyMembersFilter(); });
+  toggle.append(allBtn, activeBtn);
+
+  const search = el("input", null, "filter-input");
+  search.type = "search";
+  search.value = memberQuery;
+  search.placeholder = t("members.filter.placeholder");
+  search.setAttribute("aria-label", t("members.filter.aria"));
+
+  const count = el("span", "", "filter-count");
+  controls.append(toggle, search);
+  bar.append(controls, count);
+  const tableSlot = el("div");
+
+  function applyMembersFilter() {
+    allBtn.setAttribute("aria-pressed", memberScope === "all" ? "true" : "false");
+    activeBtn.setAttribute("aria-pressed", memberScope === "active" ? "true" : "false");
+    const q = memberQuery.trim().toLowerCase();
+    const filtered = members.filter(m => {
+      if (memberScope === "active" && !isMemberActive(m)) return false;
+      if (!q) return true;
+      const hay = [
+        m.name, m.role, normalizeRole(m.role).label, m.model, m.configured_model,
+        m.reasoning_effort, m.task_title, m.task, m.task_status, labelOf(m.task_status)
+      ].filter(Boolean).join(" ").toLowerCase();
+      return hay.includes(q);
+    });
+    count.textContent = t("members.filter.count", {shown: filtered.length, total: members.length});
+    tableSlot.replaceChildren(membersTable(filtered, members.length ? t("members.filter.empty") : t("table.empty")));
+  }
+
+  search.oninput = () => { memberQuery = search.value; applyMembersFilter(); };
+  applyMembersFilter();
+  wrap.append(bar, tableSlot);
+  return wrap;
 }
 function taskDetails(task) {
   const owners = data.members.filter(m=>m.task_id===task.id).map(m=>m.name);
@@ -772,6 +1010,7 @@ function reconcileForm(task) {
         "Content-Type":"application/json","X-CSRF-Token":sessionStorage.getItem("tc.token"),"Idempotency-Key":key
       }});
       $("detail").close(); await refresh();
+      showToast(t("toast.reconciled"), "ok");
     } catch (err) {message.textContent=err.message; submit.disabled=false;}
   };
   return form;
@@ -788,7 +1027,8 @@ function overview() {
     [t("overview.metric.blocked"),blocked.length,t("overview.metric.blockedInfo"),"blocked"],
     [t("overview.metric.pendingCeo"),wc.pending+wc.sending+wc.submitted,t("overview.metric.pendingCeoInfo"),"pendingCeo"]
   ]) {
-    const m = el("div",null,"metric"+(key==="running"?" accent":""));
+    const tone = key==="running" ? " accent" : (key==="blocked" && value > 0) || (key==="pendingCeo" && value > 0) ? " metric-warn" : key==="members" ? " metric-ok" : "";
+    const m = el("div",null,"metric"+tone);
     m.append(el("span",name),el("strong",value),el("small",info));
     metrics.append(m);
   }
@@ -838,6 +1078,7 @@ function editor(stage, assignment=false) {
         "Content-Type":"application/json","X-CSRF-Token":sessionStorage.getItem("tc.token"),"Idempotency-Key":key
       }});
       $("detail").close(); await refresh();
+      showToast(t("toast.milestoneSaved"), "ok");
     } catch (err) {message.textContent=err.message;} finally {submit.disabled=false;}
   };
   modal(assignment?t("editor.modal.assign"):stage?t("editor.modal.edit"):t("editor.modal.new"),form);
@@ -869,11 +1110,15 @@ function plans() {
   return [card(t("plans.card.milestones"),list,button(t("plans.action.new"),()=>editor())),card(t("plans.card.tasks"),table([t("plans.col.task"),t("plans.col.stage"),t("plans.col.owner"),t("plans.col.status"),t("plans.col.dependsOn")],rows))];
 }
 function activity() {
-  const input=el("input");input.type="search";input.placeholder=t("activity.filterPlaceholder");input.value=filter;
+  const bar=el("div",null,"card");
+  const inner=el("div",null,"filter-bar");
+  const input=el("input",null,"filter-input");input.type="search";input.placeholder=t("activity.filterPlaceholder");input.value=filter;
   input.setAttribute("aria-label",t("activity.filterAria"));
+  inner.append(input);
+  bar.append(inner);
   const ledger=el("div"), inbox=el("div");
   function apply() {
-    const matches=(...fields)=>fields.join(" ").toLowerCase().includes(filter.toLowerCase());
+    const matches=(...vals)=>vals.join(" ").toLowerCase().includes(filter.toLowerCase());
     ledger.replaceChildren(eventsTable(data.events.filter(x=>matches(x.kind,x.task_id,x.attempt_id,data.tasks.get(x.task_id)?.title))));
     inbox.replaceChildren(table([t("activity.col.recipient"),t("activity.col.deliveryStatus"),t("activity.col.source"),t("activity.col.updatedAt")],data.wakes.filter(w=>matches(w.target_ceo_name,w.state,labelOf(w.state),w.dedupe_key)).map(w=>[
       w.target_ceo_name,status(w.state),button(w.dedupe_key,()=>modal(t("activity.wake.title"),fields([
@@ -883,7 +1128,7 @@ function activity() {
     ])));
   }
   input.oninput=()=>{filter=input.value;apply();};apply();
-  return [input,card(t("activity.card.wakes"),inbox),card(t("activity.card.events"),ledger)];
+  return [bar,card(t("activity.card.wakes"),inbox),card(t("activity.card.events"),ledger)];
 }
 /* -- Usage & cost (Lane A5) -------------------------------------------------
  * All figures come from the durable ledger endpoint (/projects/{id}/usage):
@@ -1382,6 +1627,7 @@ function modelPriceEditorCard(item, revision) {
       priceConflict = false;
       await loadModelPrices();
       refresh();
+      showToast(t("toast.priceSaved"), "ok");
     } catch (err) {
       priceConflict = err.status === 409;
       priceActionError = priceConflict
@@ -1483,6 +1729,7 @@ function modelPricesView() {
         priceConflict = false;
         await loadModelPrices();
         refresh();
+        showToast(t("toast.priceReset"), "ok");
       } catch (err) {
         error(err.message);
         resetBtn.disabled = false;
@@ -1508,7 +1755,7 @@ function paint() {
     if (emptyProjectsShown) $("main").replaceChildren(el("p",t("shell.noProjects"),"empty"));
     return;
   }
-  const renderers={overview,agents:()=>[card(t("members.cardTitle"),membersTable(data.members)),localizeRelationshipsPanel(window.teamRelationships(data.members,{nodes:data.nodes}))],
+  const renderers={overview,agents:()=>[card(t("members.cardTitle"),membersPanel(data.members)),localizeRelationshipsPanel(window.teamRelationships(data.members,{nodes:data.nodes}))],
     milestones:plans,events:activity,usage:usageView,prices:modelPricesView};
   $("main").replaceChildren(...renderers[view]());
 }
@@ -1516,7 +1763,7 @@ function navigate(next) {
   view=next;
   $("page-title").textContent=pageTitle(next);
   document.querySelectorAll("#nav button").forEach(b=>{
-    b.textContent=navLabel(b.dataset.view);
+    setNavButtonLabel(b, navLabel(b.dataset.view));
     b.setAttribute("aria-current",b.dataset.view===next?"page":"false");
   });
   if (next === "prices") loadModelPrices();
@@ -1561,9 +1808,14 @@ function scheduleRefresh() {
   if (!refreshTimer) refreshTimer=setTimeout(()=>{refreshTimer=null;refresh();},300);
 }
 function renderSignal() {
-  const n=$("signal"); if (!n) return;
-  n.textContent=t(signalKey);
-  n.classList.toggle("online",signalLive);
+  const n=$("signal"); if (n) {
+    n.textContent=t(signalKey);
+    n.classList.toggle("online",signalLive);
+  }
+  const mode=$("sidebar-mode");
+  if (mode) mode.classList.toggle("online",signalLive);
+  const modeText=$("sidebar-mode-text");
+  if (modeText) modeText.textContent=t(signalLive ? "shell.modeOnline" : "shell.modeOffline");
 }
 function renderSynced() {
   const n=$("synced"); if (!n) return;
@@ -1606,7 +1858,7 @@ async function subscribe(after) {
 function reset() {
   version++; clearTimeout(refreshTimer);refreshTimer=null;
   const previous=stream;stream=null;previous?.abort();
-  data=null;filter="";usageOffset=0;modelPrices=null;modelPricesError="";modelPricesLoading=false;modelPricesTicket++;editingPriceModel=null;priceDraft=null;priceActionError="";priceConflict=false;lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
+  data=null;filter="";memberQuery="";usageOffset=0;modelPrices=null;modelPricesError="";modelPricesLoading=false;modelPricesTicket++;editingPriceModel=null;priceDraft=null;priceActionError="";priceConflict=false;lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
   signal("signal.waitingSync",false);if ($("detail").open) $("detail").close();
 }
 async function connect() {
@@ -1620,6 +1872,7 @@ async function connect() {
     for(const p of projects) $("project-select").append(new Option(p.name,p.id));
     if (!projects.some(p=>p.id===project)) project=projects[0]?.id || "";
     $("project-select").value=project;
+    updateBreadcrumb();
     $("connection").hidden=true;
     if(project) await refresh(); else {emptyProjectsShown=true;paint();}
   } catch(err){if(ticket===version){error(err.message);$("connection").hidden=false;}}
@@ -1627,10 +1880,12 @@ async function connect() {
 $("close").onclick=()=>$("detail").close();
 $("nav").onclick=e=>{const page=e.target.closest("[data-view]")?.dataset.view;if(page) navigate(page);};
 $("access").onclick=()=>{$("connection").hidden=!$("connection").hidden;};
-$("login").onsubmit=e=>{e.preventDefault();sessionStorage.setItem("tc.token",$("token").value.trim());$("token").value="";connect();};
-$("forget").onclick=()=>{sessionStorage.removeItem("tc.token");connect();};
-$("project-select").onchange=e=>{reset();project=e.target.value;sessionStorage.setItem("tc.project",project);refresh();};
-$("refresh").onclick=()=>data?refresh():connect();
+$("login").onsubmit=async e=>{e.preventDefault();sessionStorage.setItem("tc.token",$("token").value.trim());$("token").value="";await connect();if(data) showToast(t("toast.connected"),"ok");};
+$("forget").onclick=()=>{sessionStorage.removeItem("tc.token");connect();showToast(t("toast.tokenCleared"),"warn");};
+$("project-select").onchange=e=>{reset();project=e.target.value;sessionStorage.setItem("tc.project",project);updateBreadcrumb();refresh();};
+$("refresh").onclick=async ()=>{if(data){await refresh();showToast(t("toast.refreshed"),"ok");}else{await connect();}};
+$("theme-toggle")?.addEventListener("click",()=>applyTheme(theme==="light"?"dark":"light"));
+$("sidebar-toggle")?.addEventListener("click",()=>applySidebar(!sidebarCollapsed));
 $("lang-switch").onclick=e=>{
   const b=e.target.closest("[data-lang]"); if(!b) return;
   const next=b.dataset.lang; if(next!=="zh" && next!=="en") return;
