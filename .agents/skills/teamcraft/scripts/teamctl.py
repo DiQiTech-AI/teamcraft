@@ -266,7 +266,13 @@ STATE_VERSION = 1
 RUNTIME_DIRECTORY_NAME = ".teamcraft"
 LEGACY_RUNTIME_DIRECTORY_NAME = ".herdr-team"
 NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
-ROLES = ("ceo", "cto", "developer", "designer", "tester", "custom")
+ROLE_ALIASES = {
+    "dev": "developer",
+    "design": "designer",
+    "test": "tester",
+}
+ROLES = ("ceo", "cto", "developer", "designer", "tester", "doc", "custom")
+CLI_ROLES = (*ROLES, *ROLE_ALIASES)
 TERMINAL_PHASES = {"completed", "released"}
 LIVE_STATES = {"blocked", "working", "idle", "done", "unknown"}
 MIN_SPLIT_WIDTH = 50
@@ -290,7 +296,13 @@ ROLE_RESPONSIBILITIES = {
     "developer": "Implement the assigned code scope and provide verification evidence.",
     "designer": "Own product flow, interaction, visual specifications, and design assets in the assigned scope.",
     "tester": "Own acceptance coverage, reproduction, verification, and evidence for the assigned scope.",
+    "doc": "Own documentation synchronization, changelogs, review notes, and acceptance materials in the assigned scope.",
 }
+
+
+def normalize_role(role: str) -> str:
+    """Map CLI short role aliases onto canonical persisted member roles."""
+    return ROLE_ALIASES.get(role, role)
 
 # Pane label convention: ``<role> · <task>`` (e.g. ``developer · M4-06 文档同步``).
 # CEO/CTO use their canonical display names; other roles keep their raw name.
@@ -1471,13 +1483,14 @@ def parse_task(args: argparse.Namespace) -> str:
 
 
 def role_responsibility(role: str, supplied: str | None) -> str:
-    if role == "custom":
+    canonical = normalize_role(role)
+    if canonical == "custom":
         if supplied is None or not supplied.strip():
             raise TeamctlError("--responsibility is required for custom roles")
         return supplied.strip()
     if supplied is not None:
         raise TeamctlError("--responsibility is only valid with --role custom")
-    return ROLE_RESPONSIBILITIES[role]
+    return ROLE_RESPONSIBILITIES[canonical]
 
 
 def role_display_name(role: str) -> str:
@@ -1734,7 +1747,10 @@ def build_prompt(member: dict[str, Any], brief: dict[str, Any] | None = None,
 
 
 def opencode_profile(role: str) -> str:
-    return f"herdr-{role}"
+    canonical = normalize_role(role)
+    if canonical == "doc":
+        return "herdr-custom"
+    return f"herdr-{canonical}"
 
 
 def codex_ceo_agent_args(
@@ -2300,6 +2316,7 @@ def validate_common_launch(
     if args.wait and args.timeout_ms <= 0:
         raise TeamctlError("--timeout-ms must be greater than zero")
     root = resolve_project_root(args.cwd)
+    args.role = normalize_role(args.role)
     task = parse_task(args)
     responsibility = role_responsibility(args.role, args.responsibility)
     ownership = normalize_ownership(args.ownership, args.read_only)
@@ -3162,6 +3179,7 @@ def _apply_launch_delivery_policy(
 
 
 def _launch_operation(args: argparse.Namespace) -> int:
+    args.role = normalize_role(args.role)
     if getattr(args, "scheduled_task_id", None):
         return _scheduled_launch_operation(args)
     launch_delivery = _validate_launch_delivery(getattr(args, "delivery", None))
@@ -3303,6 +3321,7 @@ def _cloud_runtime_transports(harness: str) -> tuple[Any, ...]:
 
 def _scheduled_launch_operation(args: argparse.Namespace) -> int:
     """Resolve the approved target before preflight, then consume it under one lease."""
+    args.role = normalize_role(args.role)
     if not getattr(args, "route", False):
         raise TeamctlError("--scheduled-task-id requires --route")
     if args.role == "ceo" or not NAME_RE.fullmatch(args.name):
@@ -8184,7 +8203,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     launch_parser = commands.add_parser("launch")
-    launch_parser.add_argument("--role", required=True, choices=ROLES)
+    launch_parser.add_argument("--role", required=True, choices=CLI_ROLES)
     launch_parser.add_argument("--responsibility")
     launch_parser.add_argument("--kind", required=False)
     launch_parser.add_argument("--name", required=True)

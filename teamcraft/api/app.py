@@ -49,6 +49,11 @@ from .errors import (
 )
 from .health import HealthRegistry, register_health_routes
 from .middleware import RequestIdMiddleware, SecurityMiddleware
+from .model_catalog import (
+    ModelCatalogService,
+    build_model_catalog_command_router,
+    build_model_catalog_query_router,
+)
 from .model_prices import (
     ModelPricesService,
     build_model_prices_command_router,
@@ -195,6 +200,7 @@ def create_app(
     register_static_routes(app, static_root)
 
     model_prices_service: ModelPricesService | None = None
+    model_catalog_service: ModelCatalogService | None = None
 
     if query_service is not None:
         # M3-02 Query routes ride the same guards (auth/CSRF/request-id) by
@@ -230,11 +236,25 @@ def create_app(
                 secret_provider=_stream_secrets,
             )
         )
-        model_prices_service = ModelPricesService(query_service)
+        model_prices_service = ModelPricesService(
+            query_service,
+            writable=command_service is not None,
+        )
         app.state.model_prices_service = model_prices_service
         app.include_router(
             build_model_prices_query_router(
                 model_prices_service,
+                secret_provider=_response_secrets,
+            )
+        )
+        model_catalog_service = ModelCatalogService(
+            query_service,
+            writable=command_service is not None,
+        )
+        app.state.model_catalog_service = model_catalog_service
+        app.include_router(
+            build_model_catalog_query_router(
+                model_catalog_service,
                 secret_provider=_response_secrets,
             )
         )
@@ -255,6 +275,13 @@ def create_app(
             app.include_router(
                 build_model_prices_command_router(
                     model_prices_service,
+                    secret_provider=_response_secrets,
+                )
+            )
+        if model_catalog_service is not None:
+            app.include_router(
+                build_model_catalog_command_router(
+                    model_catalog_service,
                     secret_provider=_response_secrets,
                 )
             )

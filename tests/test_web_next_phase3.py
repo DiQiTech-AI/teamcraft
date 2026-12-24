@@ -1,0 +1,367 @@
+"""Phase 3 Next UI Configuration Center static contract + isolated Headless Chrome E2E tests."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import unittest
+
+from teamcraft import domain, providers, storage
+from teamcraft.api.app import create_app
+from teamcraft.api.query import QueryService
+from teamcraft.api.security import SessionTokenStore
+
+try:
+    from tests import test_web_m306 as m306
+except ImportError:  # pragma: no cover - PYTHONPATH=tests invocation
+    import test_web_m306 as m306
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+NEXT_DIR = REPO_ROOT / "teamcraft" / "api" / "web" / "next"
+CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+ALL_NEXT_ASSETS = (
+    "index.html",
+    "style.css",
+    "relationships.css",
+    "relationships.js",
+    "topology.css",
+    "topology.js",
+    "config.js",
+    "app.js",
+)
+
+FORBIDDEN_SINKS = (
+    "innerHTML",
+    "outerHTML",
+    "document.write",
+    "insertAdjacentHTML",
+    "eval(",
+    "new Function",
+    "localStorage",
+    "sessionStorage.clear()",
+)
+
+FORBIDDEN_STRINGS = (
+    "覆盖度",
+    "80%",
+    "省 80",
+)
+
+
+def _read_next(name: str) -> str:
+    path = NEXT_DIR / name
+    if not path.is_file():
+        raise AssertionError(f"missing Next asset: {path}")
+    return path.read_text(encoding="utf-8")
+
+
+class Phase3StaticContractTests(unittest.TestCase):
+    def test_navigation_script_order_and_wheel_ci(self) -> None:
+        html = _read_next("index.html")
+        self.assertEqual(html.count('data-view="config"'), 1)
+        self.assertEqual(html.count('data-view="prices"'), 1)
+        for legacy in ("overview", "agents", "milestones", "events", "usage"):
+            self.assertEqual(html.count(f'data-view="{legacy}"'), 1)
+
+        rel_idx = html.index("relationships.js")
+        topo_idx = html.index("topology.js")
+        cfg_idx = html.index("config.js")
+        app_idx = html.index("app.js")
+        self.assertLess(rel_idx, topo_idx)
+        self.assertLess(topo_idx, cfg_idx)
+        self.assertLess(cfg_idx, app_idx)
+
+        ci_text = CI_YML.read_text(encoding="utf-8")
+        self.assertIn("teamcraft/api/web/next/config.js", ci_text)
+
+    def test_security_sinks_urls_and_forbidden_strings_across_all_next_assets(self) -> None:
+        for asset in ALL_NEXT_ASSETS:
+            text = _read_next(asset)
+            for sink in FORBIDDEN_SINKS:
+                self.assertNotIn(sink, text, f"forbidden sink {sink!r} in {asset}")
+            for bad in FORBIDDEN_STRINGS:
+                self.assertNotIn(bad, text, f"forbidden string {bad!r} in {asset}")
+            self.assertIsNone(re.search(r"https?://", text), f"external URL in {asset}")
+
+    def test_i18n_symmetry_placeholders_and_no_runtime_chinese(self) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node unavailable")
+        app_js = _read_next("app.js")
+        config_js = _read_next("config.js")
+
+        # Zero Chinese characters in config.js
+        self.assertIsNone(re.search(r"[\u4e00-\u9fff]", config_js))
+        # Zero `t` parameter/variable shadowing in config.js
+        self.assertIsNone(re.search(r"\bfunction\s+\w+\([^)]*\bt\b", config_js))
+        self.assertIsNone(re.search(r"\b(?:const|let|var)\s+t\s*=", config_js))
+
+        # Node syntax check
+        for name in ("config.js", "app.js", "topology.js", "relationships.js"):
+            proc = subprocess.run(
+                [node, "--check", str(NEXT_DIR / name)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        # Extract I18N from app.js and verify zh/en key & placeholder symmetry
+        start = app_js.index("const I18N = {")
+        end = app_js.index("function readStoredLang()", start)
+        i18n_src = app_js[start:end]
+        script = i18n_src + """
+const zhKeys = Object.keys(I18N.zh).sort();
+const enKeys = Object.keys(I18N.en).sort();
+if (JSON.stringify(zhKeys) !== JSON.stringify(enKeys)) {
+  const onlyZh = zhKeys.filter(k => !enKeys.includes(k));
+  const onlyEn = enKeys.filter(k => !zhKeys.includes(k));
+  console.error("KEY_MISMATCH", JSON.stringify({onlyZh, onlyEn}));
+  process.exit(2);
+}
+const ph = s => (String(s).match(/\\{[a-zA-Z0-9_]+\\}/g) || []).sort();
+for (const k of zhKeys) {
+  const zv = I18N.zh[k], ev = I18N.en[k];
+  if (typeof zv === "string") {
+    if (/[\\u4e00-\\u9fff]/.test(ev)) { console.error("ZH_IN_EN", k); process.exit(3); }
+    if (JSON.stringify(ph(zv)) !== JSON.stringify(ph(ev))) {
+      console.error("PH_MISMATCH", k); process.exit(4);
+    }
+  } else if (zv && typeof zv === "object") {
+    const zsk = Object.keys(zv).sort(), esk = Object.keys(ev).sort();
+    if (JSON.stringify(zsk) !== JSON.stringify(esk)) {
+      console.error("SUBKEY_MISMATCH", k); process.exit(5);
+    }
+  }
+}
+console.log("I18N_OK", zhKeys.length);
+"""
+        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("I18N_OK", proc.stdout)
+
+
+@m306.requires_e2e
+class Phase3ChromeE2ETests(m306._E2EBase):
+    """Real isolated Headless Chrome E2E tests for Next Configuration Center."""
+
+    project_name = "p3-alpha"
+    team_id = "team-p3-e2e"
+
+    def _after_project(self) -> None:
+        now = datetime.now(timezone.utc)
+        task = domain.create_task(self.conn, self.project_id, "Build config center", description="p3")
+        task = domain.apply_task_event(self.conn, task.id, "dependencies_satisfied", expected_version=task.version)
+        attempt = domain.create_attempt(self.conn, task.id, expected_version=task.version)
+        with storage.transaction(self.conn):
+            self.conn.execute(
+                "INSERT OR REPLACE INTO runtime_meta (id, team_id, project_root, herdr_session_json, created_at)"
+                " VALUES (1, 'team-p3-e2e', ?, '{}', 1000)",
+                (str(self.root),),
+            )
+            self.conn.execute(
+                "INSERT INTO members ("
+                " name, role, responsibility, kind, task, ownership_json, read_only, cwd,"
+                " from_pane_id, pane_id, terminal_id, agent_session_json, agent_args_json,"
+                " opencode_config_content, direction, start_timeout_ms, phase,"
+                " prompt_may_have_been_delivered, live_state, error, task_id, attempt_id,"
+                " session_id, created_at, updated_at"
+                ") VALUES ('dev1', 'developer', 'impl', 'codex', 'task', '[]', 0, ?, NULL,"
+                " 'p1', 't1', NULL, '[\"--model\", \"gpt-6.3-astra\", \"--effort\", \"medium\"]', NULL,"
+                " 'right', 15000, 'active', 1, 'working', NULL, ?, ?, NULL, 1000, 1000)",
+                (str(self.root), task.id, attempt.id),
+            )
+            providers.record_capability_probe(
+                self.conn,
+                self.project_id,
+                providers.CapabilitySnapshot(
+                    entity_type="harness",
+                    name="opencode",
+                    version="1.2.0",
+                    provider=None,
+                    models=(),
+                    discovery={"model_catalog": "unknown"},
+                    capabilities={"inference_request": "supported"},
+                    health="healthy",
+                    reason_code="ok",
+                    source="cli/opencode",
+                    observed_at=now.isoformat(),
+                    valid_until=(now + timedelta(seconds=600)).isoformat(),
+                ),
+            )
+            providers.record_capability_probe(
+                self.conn,
+                self.project_id,
+                providers.CapabilitySnapshot(
+                    entity_type="provider",
+                    name="omlx",
+                    version="0.9.0",
+                    provider="openai_compatible",
+                    models=("qwen-local-discovered",),
+                    discovery={"model_catalog": "supported"},
+                    capabilities={"inference_request": "unknown"},
+                    health="healthy",
+                    reason_code="ok",
+                    source="http://127.0.0.1:8000/v1/models",
+                    observed_at=now.isoformat(),
+                    valid_until=(now + timedelta(seconds=600)).isoformat(),
+                ),
+            )
+
+    def _login_next(self, base_url: str, token: str, project_id: str) -> None:
+        self.page.open(f"{base_url}/static/next/index.html")
+        self.page.wait(
+            "document.getElementById('token') !== null && !document.getElementById('connection').hidden",
+            what="login visible",
+        )
+        self.assertEqual("ok", self.page.rpc("setInput", "#token", token))
+        self.page.click_css("#connect-btn")
+        self.page.wait(
+            "document.getElementById('connection').hidden === true && "
+            f"[...document.getElementById('project-select').options].some(o => o.value === {json.dumps(project_id)})",
+            what="connected",
+        )
+        self.assertEqual("ok", self.page.rpc("setSelect", "#project-select", project_id))
+        self.page.wait(
+            "document.getElementById('main').innerText.trim().length > 0",
+            what="overview rendered",
+        )
+
+    def test_config_center_full_e2e_flow(self) -> None:
+        self._login_next(self.backend.base_url, self.token, self.project_id)
+
+        # 1. Open Config Center -> Tab 1 shows member runtime facts (Dev badge, gpt-6.3-astra)
+        self.page.click_css('#nav button[data-view="config"]')
+        self.page.wait(
+            "document.querySelector('[data-config-tab=\"members\"]').getAttribute('aria-selected') === 'true' && "
+            "__e2e.mainText().indexOf('dev1') !== -1 && __e2e.mainText().indexOf('gpt-6.3-astra') !== -1",
+            what="Tab 1 member runtime config rendered",
+        )
+
+        # 2. Switch to Tab 2 -> discovered local candidate visible without URL leak
+        self.page.click_css('[data-config-tab="models"]')
+        self.page.wait(
+            "__e2e.mainText().indexOf('qwen-local-discovered') !== -1",
+            what="Tab 2 discovered local candidate visible",
+        )
+        main_txt = str(self.page.js("__e2e.mainText()"))
+        self.assertNotIn("127.0.0.1", main_txt)
+
+        # 3. Import discovered local candidate atomically
+        self.page.js("document.querySelector('.config-discovered input[type=\"checkbox\"]').click()")
+        self.page.js("document.querySelector('.config-discovered button.primary').click()")
+        self.page.wait(
+            "(function(){"
+            "const rows = [...document.querySelectorAll('#main table tbody tr')];"
+            "return rows.some(r => r.innerText.indexOf('qwen-local-discovered') !== -1 && r.innerText.indexOf('探针健康') !== -1);"
+            "})()",
+            what="discovered candidate imported into catalog table",
+        )
+        self.assertTrue((Path(self.root) / ".teamcraft" / "routes.json").is_file())
+
+        # 4. Last entry delete button must be disabled
+        last_del_disabled = self.page.js(
+            "(function(){"
+            "const card = document.querySelectorAll('#main section.card')[0];"
+            "const btns = [...card.querySelectorAll('tbody tr button')];"
+            "return btns.length >= 2 && btns[1].disabled === true;"
+            "})()"
+        )
+        self.assertTrue(last_del_disabled)
+
+        # 5. Add a second candidate via right drawer
+        self.page.js("document.querySelector('#main section.card button.primary').click()")
+        self.page.wait(
+            "document.getElementById('detail').open === true && "
+            "document.querySelector('#detail [data-field=\"provider\"]') !== null",
+            what="add candidate drawer open",
+        )
+        self.assertEqual("ok", self.page.rpc("setInput", '#detail [data-field="provider"]', "razer"))
+        self.assertEqual("ok", self.page.rpc("setInput", '#detail [data-field="model"]', "qwen4-35b-a3b"))
+        self.page.click_css('#detail button[type="submit"]')
+        self.page.wait(
+            "document.getElementById('detail').open === false && "
+            "__e2e.mainText().indexOf('qwen4-35b-a3b') !== -1",
+            what="second candidate saved and rendered",
+        )
+
+        # 6. Edit role preset for `dev` and save, then reset to default
+        self.assertEqual(
+            "ok",
+            self.page.rpc("setInput", '[data-preset-role="dev"][data-preset-field="model"]', "qwen4-35b-a3b"),
+        )
+        self.page.click_css('[data-preset-save="dev"]')
+        self.page.wait(
+            "!document.querySelector('[data-preset-reset=\"dev\"]').disabled",
+            what="dev preset saved as override",
+        )
+        pre_doc = json.loads((Path(self.root) / ".teamcraft" / "role_presets.json").read_text("utf-8"))
+        self.assertEqual(pre_doc["roles"]["dev"]["model"], "qwen4-35b-a3b")
+
+        self.page.click_css('[data-preset-reset="dev"]')
+        self.page.wait(
+            "document.querySelector('[data-preset-reset=\"dev\"]').disabled === true",
+            what="dev preset reset to default",
+        )
+
+        # 7. Switch to Tab 3 (Prices) and verify model prices rendered
+        self.page.click_css('[data-config-tab="prices"]')
+        self.page.wait(
+            "__e2e.mainText().indexOf('Qwen4-35B-A3B') !== -1",
+            what="Tab 3 prices loaded",
+        )
+
+        # 8. Language toggle to EN and verify clean English labels
+        self.page.click_css('#lang-switch button[data-lang="en"]')
+        self.page.wait(
+            "__e2e.mainText().indexOf('Model Catalog & Role Presets') !== -1",
+            what="EN language applied",
+        )
+        self.assert_no_page_errors()
+
+    def test_readonly_backend_disables_all_writes(self) -> None:
+        ts_ro = SessionTokenStore()
+        tok_ro = ts_ro.ensure()
+        qs_ro = QueryService(self.db_path)
+        app_ro = create_app(
+            token_store=ts_ro,
+            query_service=qs_ro,
+            static_root=REPO_ROOT / "teamcraft" / "api" / "web",
+        )
+        import socket
+        import threading
+        import uvicorn
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        server = uvicorn.Server(uvicorn.Config(app_ro, host="127.0.0.1", port=port, log_level="error"))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            self._login_next(base, tok_ro, self.project_id)
+            self.page.click_css('#nav button[data-view="config"]')
+            self.page.wait(
+                "document.querySelector('[data-config-tab=\"models\"]') !== null",
+                what="config tabs visible",
+            )
+            self.page.click_css('[data-config-tab="models"]')
+            self.page.wait(
+                "document.querySelector('.config-banner.warn') !== null && "
+                "document.querySelector('#main section.card button.primary').disabled === true && "
+                "document.querySelector('[data-preset-save=\"ceo\"]').disabled === true",
+                what="read-only banner shown and write buttons disabled",
+            )
+            self.assert_no_page_errors()
+        finally:
+            server.should_exit = True
+            thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

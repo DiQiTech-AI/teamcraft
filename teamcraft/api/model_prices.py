@@ -288,8 +288,9 @@ def _validate_action_payload(
 class ModelPricesService:
     """Read/write coordinator for per-project model price overrides."""
 
-    def __init__(self, query_service: QueryService) -> None:
+    def __init__(self, query_service: QueryService, *, writable: bool = False) -> None:
         self._query_service = query_service
+        self._writable = bool(writable)
         self._locks_guard = threading.Lock()
         self._project_locks: dict[str, threading.Lock] = {}
         self._idempotency: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
@@ -407,6 +408,7 @@ class ModelPricesService:
                 "unit_label": "USD per 1M tokens",
                 "estimated": True,
                 "pricing_status": "unavailable",
+                "writable": False,
                 "error_code": PRICE_SOURCE_INVALID,
                 "error_message": (
                     _REGISTERED_INVALID_MESSAGE
@@ -564,6 +566,7 @@ class ModelPricesService:
             "unit_label": "USD per 1M tokens",
             "estimated": True,
             "pricing_status": "available",
+            "writable": self._writable,
             "revision": revision,
             "items": page,
             "total": total,

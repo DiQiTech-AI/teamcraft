@@ -6,8 +6,8 @@ const I18N = {
   zh: {
     docTitle: "TeamCraft · 项目运行台",
     navAria: "运行台导航",
-    pages: {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本", prices:"模型费用"},
-    nav: {overview:"总览", agents:"成员", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本", prices:"模型费用"},
+    pages: {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本", config:"配置中心", prices:"模型费用"},
+    nav: {overview:"总览", agents:"成员", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本", config:"配置中心", prices:"模型费用"},
     "shell.project": "项目",
     "shell.refresh": "刷新",
     "shell.access": "连接设置",
@@ -33,6 +33,9 @@ const I18N = {
     "toast.refreshed": "数据已刷新",
     "toast.priceSaved": "模型费用已保存并重算",
     "toast.priceReset": "已恢复默认模型费用",
+    "toast.catalogSaved": "候选模型配置已保存",
+    "toast.presetSaved": "角色预设已保存",
+    "toast.presetReset": "角色预设已恢复默认",
     "toast.reconciled": "人工接管已提交",
     "toast.milestoneSaved": "里程碑已保存",
     "toast.tokenCleared": "已清除本地会话令牌",
@@ -333,13 +336,105 @@ const I18N = {
     "prices.editor.invalidRate": "请输入非负十进制数字，最多 6 位小数（留空 = 未知，0 = 免费）。",
     "prices.editor.allEmpty": "至少填写一项费率；如需移除覆盖请点击恢复默认。",
     "prices.editor.saving": "正在保存…",
-    "prices.editor.conflict": "冲突（409）：{message} — 请重新加载最新价格后再重试。"
+    "prices.editor.conflict": "冲突（409）：{message} — 请重新加载最新价格后再重试。",
+    "config.tabs.aria": "配置中心分组",
+    "config.tab.members": "成员当前配置",
+    "config.tab.models": "可选模型与角色预设",
+    "config.tab.prices": "模型费用",
+    "config.loading": "正在加载配置…",
+    "config.readonlyBanner": "当前后端处于只读模式（未启用 Command 写服务），配置仅可查看，所有写操作已禁用。",
+    "config.action.reload": "重新加载",
+    "config.action.edit": "编辑",
+    "config.action.delete": "删除",
+    "config.action.save": "保存",
+    "config.action.cancel": "取消",
+    "config.action.saving": "正在保存…",
+    "config.action.confirmDelete": "确认删除",
+    "config.conflict.banner": "配置冲突（409）：{message} — 草稿已保留，已重新加载最新配置，请确认后手动重试。",
+    "config.conflict.generic": "配置版本已变化，请确认最新配置后重试。",
+    "config.locality.local": "本地",
+    "config.locality.cloud": "云端",
+    "config.members.title": "成员当前配置总览",
+    "config.members.desc": "展示团队成员的运行框架、配置模型与来源、冻结本地性、推理强度、实际用量模型及角色预设对照；不推断未知事实。",
+    "config.members.empty": "暂无已登记成员",
+    "config.members.col.member": "角色与成员",
+    "config.members.col.status": "运行状态",
+    "config.members.col.harness": "运行框架",
+    "config.members.col.configuredModel": "配置模型",
+    "config.members.col.provider": "供应商",
+    "config.members.col.locality": "本地性",
+    "config.members.col.effort": "推理强度",
+    "config.members.col.reportedModel": "实际用量模型",
+    "config.members.col.presetCompare": "预设对照",
+    "config.members.modelSource.launch_config": "来源：启动参数",
+    "config.members.modelSource.route_decided": "来源：路由决策",
+    "config.members.modelSource.agent_record": "来源：代理记录",
+    "config.members.effortSource.explicit_arg": "来源：显式参数",
+    "config.members.effortSource.model_suffix": "来源：模型后缀",
+    "config.members.effortSource.unconfigured": "来源：未配置",
+    "config.members.deviation": "模型偏差",
+    "config.members.preset.matches": "符合预设",
+    "config.members.preset.differs": "与预设不同",
+    "config.members.preset.insufficient": "信息不足",
+    "config.probe.healthy": "探针健康",
+    "config.probe.expired": "探针过期",
+    "config.probe.unprobed": "无有效探针",
+    "config.probe.ttl": "剩余 {seconds}s",
+    "config.probe.sourceUnavailable": "能力探针快照校验失败，探针状态已降级且本地导入已关闭。",
+    "config.probe.reason.missing": "缺少探针快照",
+    "config.probe.reason.unhealthy": "探针不健康",
+    "config.probe.reason.model_missing": "模型不在快照中",
+    "config.probe.reason.unsupported": "能力不支持",
+    "config.probe.reason.future": "探针时间异常",
+    "config.probe.reason.evidence_mismatch": "证据不匹配",
+    "config.catalog.title": "可选模型列表（.teamcraft/routes.json）",
+    "config.catalog.desc": "维护项目路由候选模型；探针状态来自持久化能力快照，仅表示已有证据状态，不代表已通过派发验证。",
+    "config.catalog.assuranceHint": "保障等级说明：普通任务 >= 1，高风险（high）任务要求 >= 2，关键（critical）任务要求 >= 3。",
+    "config.catalog.empty": "尚未配置路由候选模型，可点击新增或从本地健康服务导入。",
+    "config.catalog.addBtn": "新增候选模型",
+    "config.catalog.drawerAdd": "新增候选模型",
+    "config.catalog.drawerEdit": "编辑候选模型",
+    "config.catalog.invalidBanner": "路由目录文件损坏或包含重复主键（{code}），已禁用写入；请在本地修复后重新加载。",
+    "config.catalog.lastEntryLocked": "路由目录至少需保留 1 条候选模型，最后一条不可删除。",
+    "config.catalog.deleteTitle": "删除候选模型",
+    "config.catalog.deleteConfirm": "确定要从项目路由目录中删除 {model} 吗？",
+    "config.catalog.invalidIdentifier": "供应商与模型必须为安全标识符（仅限字母、数字及 ._+: -，不能含空格或斜杠）。",
+    "config.catalog.invalidNumber": "保障等级须为 0–3 整数，成本排序须为非负整数。",
+    "config.catalog.col.harness": "运行框架",
+    "config.catalog.col.provider": "供应商",
+    "config.catalog.col.model": "模型",
+    "config.catalog.col.locality": "本地性",
+    "config.catalog.col.assurance": "保障等级",
+    "config.catalog.col.costRank": "成本排序",
+    "config.catalog.col.probe": "探针状态",
+    "config.catalog.col.actions": "操作",
+    "config.discovered.title": "已探针健康本地服务模型",
+    "config.discovered.desc": "以下本地模型来自持久化能力快照且尚未加入路由目录，可勾选后一次性原子导入。",
+    "config.discovered.startCostRank": "起始成本排序",
+    "config.discovered.importBtn": "批量导入选中模型",
+    "config.discovered.importable": "可导入",
+    "config.discovered.notImportable": "opencode 探针未就绪",
+    "config.discovered.col.select": "选择",
+    "config.discovered.col.status": "导入状态",
+    "config.presets.title": "角色默认预设（.teamcraft/role_presets.json）",
+    "config.presets.desc": "管理 6 个标准角色的默认模型与推理强度覆盖；未覆盖角色自动使用内置推荐值，不自动改动运行中成员。",
+    "config.presets.invalidBanner": "角色预设文件损坏（{code}），当前有效配置不可用且已禁用写入；内置推荐值仍仅供对照。",
+    "config.presets.notInCatalog": "当前未加入候选目录",
+    "config.presets.resetBtn": "恢复默认",
+    "config.presets.col.role": "角色",
+    "config.presets.col.default": "内置推荐",
+    "config.presets.col.effort": "推理强度",
+    "config.presets.source.default": "默认推荐",
+    "config.presets.source.override": "项目覆盖",
+    "config.presets.source.invalid": "配置损坏",
+    "config.preset.unavailable": "不可用",
+    "config.preset.effortUnspecified": "未指定"
   },
   en: {
     docTitle: "TeamCraft · Project Console",
     navAria: "Console navigation",
-    pages: {overview:"Project Overview", agents:"Members & Runtime", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost", prices:"Model Prices"},
-    nav: {overview:"Overview", agents:"Members", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost", prices:"Model Prices"},
+    pages: {overview:"Project Overview", agents:"Members & Runtime", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost", config:"Configuration Center", prices:"Model Prices"},
+    nav: {overview:"Overview", agents:"Members", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost", config:"Config Center", prices:"Model Prices"},
     "shell.project": "Project",
     "shell.refresh": "Refresh",
     "shell.access": "Connection",
@@ -365,6 +460,9 @@ const I18N = {
     "toast.refreshed": "Data refreshed",
     "toast.priceSaved": "Model price saved and recalculated",
     "toast.priceReset": "Model price reset to default",
+    "toast.catalogSaved": "Model catalog saved",
+    "toast.presetSaved": "Role preset saved",
+    "toast.presetReset": "Role preset reset to default",
     "toast.reconciled": "Human reconcile submitted",
     "toast.milestoneSaved": "Milestone saved",
     "toast.tokenCleared": "Local session token cleared",
@@ -665,7 +763,99 @@ const I18N = {
     "prices.editor.invalidRate": "Enter a non-negative decimal with up to 6 decimal places (blank = unknown, 0 = free).",
     "prices.editor.allEmpty": "At least one rate must be set; use Reset default to remove an override.",
     "prices.editor.saving": "Saving...",
-    "prices.editor.conflict": "Conflict (409): {message} — reload latest prices before retrying."
+    "prices.editor.conflict": "Conflict (409): {message} — reload latest prices before retrying.",
+    "config.tabs.aria": "Configuration sections",
+    "config.tab.members": "Member Runtime Config",
+    "config.tab.models": "Model Catalog & Role Presets",
+    "config.tab.prices": "Model Prices",
+    "config.loading": "Loading configuration...",
+    "config.readonlyBanner": "Backend is running in read-only mode (Command service disabled). Configuration can be inspected but all write actions are disabled.",
+    "config.action.reload": "Reload",
+    "config.action.edit": "Edit",
+    "config.action.delete": "Delete",
+    "config.action.save": "Save",
+    "config.action.cancel": "Cancel",
+    "config.action.saving": "Saving...",
+    "config.action.confirmDelete": "Confirm delete",
+    "config.conflict.banner": "Conflict (409): {message} — your draft was preserved and latest config was reloaded; review and retry manually.",
+    "config.conflict.generic": "Configuration changed; review latest state and retry.",
+    "config.locality.local": "Local",
+    "config.locality.cloud": "Cloud",
+    "config.members.title": "Member Current Configuration",
+    "config.members.desc": "Displays each member's harness, configured model and source, frozen locality, reasoning effort, reported usage model, and role preset comparison without guessing unknown facts.",
+    "config.members.empty": "No registered members",
+    "config.members.col.member": "Role & Member",
+    "config.members.col.status": "Status",
+    "config.members.col.harness": "Harness",
+    "config.members.col.configuredModel": "Configured Model",
+    "config.members.col.provider": "Provider",
+    "config.members.col.locality": "Locality",
+    "config.members.col.effort": "Reasoning Effort",
+    "config.members.col.reportedModel": "Reported Usage Model",
+    "config.members.col.presetCompare": "Preset Match",
+    "config.members.modelSource.launch_config": "Source: launch config",
+    "config.members.modelSource.route_decided": "Source: route decided",
+    "config.members.modelSource.agent_record": "Source: agent record",
+    "config.members.effortSource.explicit_arg": "Source: explicit arg",
+    "config.members.effortSource.model_suffix": "Source: model suffix",
+    "config.members.effortSource.unconfigured": "Source: unconfigured",
+    "config.members.deviation": "Model mismatch",
+    "config.members.preset.matches": "Matches preset",
+    "config.members.preset.differs": "Differs from preset",
+    "config.members.preset.insufficient": "Insufficient info",
+    "config.probe.healthy": "Probe healthy",
+    "config.probe.expired": "Probe expired",
+    "config.probe.unprobed": "No valid probe",
+    "config.probe.ttl": "{seconds}s left",
+    "config.probe.sourceUnavailable": "Capability probe snapshot verification failed; probe statuses are degraded and local import is disabled.",
+    "config.probe.reason.missing": "Missing probe snapshot",
+    "config.probe.reason.unhealthy": "Probe unhealthy",
+    "config.probe.reason.model_missing": "Model absent from snapshot",
+    "config.probe.reason.unsupported": "Capability unsupported",
+    "config.probe.reason.future": "Future probe timestamp",
+    "config.probe.reason.evidence_mismatch": "Evidence mismatch",
+    "config.catalog.title": "Candidate Model Catalog (.teamcraft/routes.json)",
+    "config.catalog.desc": "Manage project route candidates. Probe status reflects persisted capability snapshots only and does not guarantee dispatch readiness.",
+    "config.catalog.assuranceHint": "Assurance levels: normal >= 1, high risk requires >= 2, critical risk requires >= 3.",
+    "config.catalog.empty": "No route catalog candidates yet. Add one or import from healthy local services.",
+    "config.catalog.addBtn": "Add candidate",
+    "config.catalog.drawerAdd": "Add Model Candidate",
+    "config.catalog.drawerEdit": "Edit Model Candidate",
+    "config.catalog.invalidBanner": "Route catalog file is invalid or contains duplicate keys ({code}). Writes are disabled until repaired locally.",
+    "config.catalog.lastEntryLocked": "At least one candidate must remain in routes.json; deleting the last entry is disabled.",
+    "config.catalog.deleteTitle": "Delete Model Candidate",
+    "config.catalog.deleteConfirm": "Delete {model} from the project route catalog?",
+    "config.catalog.invalidIdentifier": "Provider and model must be safe identifiers (letters, digits, and . _ + : - only; no spaces or slashes).",
+    "config.catalog.invalidNumber": "Assurance must be an integer 0-3 and cost rank must be a non-negative integer.",
+    "config.catalog.col.harness": "Harness",
+    "config.catalog.col.provider": "Provider",
+    "config.catalog.col.model": "Model",
+    "config.catalog.col.locality": "Locality",
+    "config.catalog.col.assurance": "Assurance",
+    "config.catalog.col.costRank": "Cost Rank",
+    "config.catalog.col.probe": "Probe Status",
+    "config.catalog.col.actions": "Actions",
+    "config.discovered.title": "Healthy Local Service Models",
+    "config.discovered.desc": "Discovered from persisted local capability snapshots and not yet in the catalog. Select models to import atomically.",
+    "config.discovered.startCostRank": "Starting cost rank",
+    "config.discovered.importBtn": "Import selected",
+    "config.discovered.importable": "Importable",
+    "config.discovered.notImportable": "opencode probe unavailable",
+    "config.discovered.col.select": "Select",
+    "config.discovered.col.status": "Status",
+    "config.presets.title": "Role Default Presets (.teamcraft/role_presets.json)",
+    "config.presets.desc": "Configure per-role default model and reasoning effort overrides for the 6 standard roles. Unset roles inherit built-in recommendations without altering running members.",
+    "config.presets.invalidBanner": "Role presets file is invalid ({code}). Effective presets are unavailable and writes are disabled; built-in recommendations remain visible.",
+    "config.presets.notInCatalog": "Not currently in catalog",
+    "config.presets.resetBtn": "Reset default",
+    "config.presets.col.role": "Role",
+    "config.presets.col.default": "Built-in Default",
+    "config.presets.col.effort": "Reasoning Effort",
+    "config.presets.source.default": "default",
+    "config.presets.source.override": "project override",
+    "config.presets.source.invalid": "invalid",
+    "config.preset.unavailable": "unavailable",
+    "config.preset.effortUnspecified": "Unspecified"
   }
 };
 function readStoredLang() {
@@ -828,6 +1018,28 @@ let editingPriceModel = null;
 let priceDraft = null;
 let priceActionError = "";
 let priceConflict = false;
+let configTab = "members";
+let probeExpiryTimer = null;
+let lastFocusedBeforeModal = null;
+function makeConfigResourceState() {
+  return {
+    projectId: "",
+    revision: "",
+    writable: false,
+    status: "absent",
+    loading: false,
+    requestTicket: 0,
+    data: null,
+    error: "",
+    draft: null,
+    pendingIdempotencyKey: "",
+    pendingPayloadHash: "",
+    conflict: false,
+    actionError: ""
+  };
+}
+let catalogState = makeConfigResourceState();
+let presetsState = makeConfigResourceState();
 let signalKey = "signal.waitingConnect";
 let signalLive = false;
 let lastSyncedAt = null;
@@ -927,9 +1139,15 @@ function fields(values) {
   return dl;
 }
 function modal(title, content) {
+  if (!$("detail").open && document.activeElement instanceof HTMLElement) {
+    lastFocusedBeforeModal = document.activeElement;
+  }
   $("detail-title").textContent = title;
   $("detail-body").replaceChildren(content);
   if (!$("detail").open) $("detail").showModal();
+}
+function closeModal() {
+  if ($("detail").open) $("detail").close();
 }
 function renderError() {
   const message = !lastError ? "" : lastError.kind === "sync"
@@ -1807,7 +2025,7 @@ async function loadModelPrices() {
   const ticket = ++modelPricesTicket;
   modelPricesLoading = true;
   modelPricesError = "";
-  if (view === "prices") paint();
+  if (view === "prices" || (view === "config" && configTab === "prices")) paint();
   try {
     const res = await api("/projects/" + enc(project) + "/model-prices?limit=200");
     if (ticket !== modelPricesTicket) return;
@@ -1819,9 +2037,122 @@ async function loadModelPrices() {
   } finally {
     if (ticket === modelPricesTicket) {
       modelPricesLoading = false;
-      if (view === "prices") paint();
+      if (view === "prices" || (view === "config" && configTab === "prices")) paint();
     }
   }
+}
+function clearProbeExpiryTimer() {
+  if (probeExpiryTimer) {
+    clearTimeout(probeExpiryTimer);
+    probeExpiryTimer = null;
+  }
+}
+function scheduleProbeExpiryReload() {
+  clearProbeExpiryTimer();
+  const items = (catalogState.data && Array.isArray(catalogState.data.items)) ? catalogState.data.items : [];
+  let minTtl = null;
+  items.forEach(item => {
+    if (item.probe_status === "healthy" && typeof item.ttl_remaining_s === "number" && item.ttl_remaining_s >= 0) {
+      minTtl = minTtl === null ? item.ttl_remaining_s : Math.min(minTtl, item.ttl_remaining_s);
+    }
+  });
+  if (minTtl !== null && view === "config" && configTab === "models") {
+    probeExpiryTimer = setTimeout(() => {
+      probeExpiryTimer = null;
+      if (view === "config" && configTab === "models") loadModelCatalog();
+    }, Math.min(Math.max(1, minTtl + 1), 3600) * 1000);
+  }
+}
+async function loadModelCatalog() {
+  if (!project || !sessionStorage.getItem("tc.token")) return;
+  const targetProject = project;
+  const ticket = ++catalogState.requestTicket;
+  catalogState.projectId = targetProject;
+  catalogState.loading = true;
+  catalogState.error = "";
+  if (view === "config") paint();
+  try {
+    const res = await api("/projects/" + enc(targetProject) + "/model-catalog");
+    if (ticket !== catalogState.requestTicket || project !== targetProject) return;
+    catalogState.data = res;
+    catalogState.revision = res.revision || "";
+    catalogState.writable = res.writable === true;
+    catalogState.status = res.status || "absent";
+    catalogState.error = "";
+    scheduleProbeExpiryReload();
+  } catch (err) {
+    if (ticket !== catalogState.requestTicket || project !== targetProject) return;
+    catalogState.error = err.message;
+    catalogState.writable = false;
+  } finally {
+    if (ticket === catalogState.requestTicket && project === targetProject) {
+      catalogState.loading = false;
+      if (view === "config") paint();
+    }
+  }
+}
+async function loadRolePresets() {
+  if (!project || !sessionStorage.getItem("tc.token")) return;
+  const targetProject = project;
+  const ticket = ++presetsState.requestTicket;
+  presetsState.projectId = targetProject;
+  presetsState.loading = true;
+  presetsState.error = "";
+  if (view === "config") paint();
+  try {
+    const res = await api("/projects/" + enc(targetProject) + "/role-presets");
+    if (ticket !== presetsState.requestTicket || project !== targetProject) return;
+    presetsState.data = res;
+    presetsState.revision = res.revision || "";
+    presetsState.writable = res.writable === true;
+    presetsState.status = res.status || "absent";
+    presetsState.error = "";
+  } catch (err) {
+    if (ticket !== presetsState.requestTicket || project !== targetProject) return;
+    presetsState.error = err.message;
+    presetsState.writable = false;
+  } finally {
+    if (ticket === presetsState.requestTicket && project === targetProject) {
+      presetsState.loading = false;
+      if (view === "config") paint();
+    }
+  }
+}
+async function submitCatalogAction(payload) {
+  if (!catalogState.writable) throw new Error(t("config.readonlyBanner"));
+  const serialized = JSON.stringify(payload);
+  if (serialized !== catalogState.pendingPayloadHash || !catalogState.pendingIdempotencyKey) {
+    catalogState.pendingPayloadHash = serialized;
+    catalogState.pendingIdempotencyKey = crypto.randomUUID();
+  }
+  const res = await writeApi(
+    "/projects/" + enc(project) + "/model-catalog",
+    payload,
+    catalogState.pendingIdempotencyKey
+  );
+  catalogState.pendingPayloadHash = "";
+  catalogState.pendingIdempotencyKey = "";
+  await loadModelCatalog();
+  showToast(t("toast.catalogSaved"), "ok");
+  return res;
+}
+async function submitPresetAction(payload) {
+  if (!presetsState.writable) throw new Error(t("config.readonlyBanner"));
+  const serialized = JSON.stringify(payload);
+  if (serialized !== presetsState.pendingPayloadHash || !presetsState.pendingIdempotencyKey) {
+    presetsState.pendingPayloadHash = serialized;
+    presetsState.pendingIdempotencyKey = crypto.randomUUID();
+  }
+  const res = await writeApi(
+    "/projects/" + enc(project) + "/role-presets",
+    payload,
+    presetsState.pendingIdempotencyKey
+  );
+  presetsState.pendingPayloadHash = "";
+  presetsState.pendingIdempotencyKey = "";
+  await loadRolePresets();
+  showToast(payload.action === "clear_role" ? t("toast.presetReset") : t("toast.presetSaved"), "ok");
+  return res;
 }
 function priceSourceTag(source) {
   if (source === "project_override") return el("span", t("prices.source.override"), "tag ok");
@@ -1928,19 +2259,26 @@ function modelPriceEditorCard(item, revision) {
   };
   return card(t("prices.editor.title", {model: item.display_model}), form);
 }
-function modelPricesView() {
+function modelPricesView(opts) {
+  const withHeader = nodes => (
+    !(opts && opts.skipTabs) && window.teamConfigCenter
+      ? [window.teamConfigCenter.renderTabsHeader({
+          el, translate: t, activeTab: "prices", onSelectTab: selectConfigTab
+        }), ...nodes]
+      : nodes
+  );
   const intro = el("p", t("prices.desc"), "muted");
   const reloadBtn = button(t("prices.reload"), () => loadModelPrices(), "ghost");
   if (modelPricesLoading && !modelPrices) {
-    return [card(t("prices.card.title"), el("p", t("prices.loading"), "muted"), reloadBtn)];
+    return withHeader([card(t("prices.card.title"), el("p", t("prices.loading"), "muted"), reloadBtn)]);
   }
   if (modelPricesError && !modelPrices) {
     const body = el("div", null, "block");
     body.append(intro, el("p", modelPricesError, "bad"));
-    return [card(t("prices.card.title"), body, reloadBtn)];
+    return withHeader([card(t("prices.card.title"), body, reloadBtn)]);
   }
   if (!modelPrices) {
-    return [card(t("prices.card.title"), el("p", t("prices.loading"), "muted"), reloadBtn)];
+    return withHeader([card(t("prices.card.title"), el("p", t("prices.loading"), "muted"), reloadBtn)]);
   }
   if (modelPrices.pricing_status !== "available") {
     const body = el("div", null, "block");
@@ -1951,12 +2289,16 @@ function modelPricesView() {
         message: modelPrices.error_message || ""
       }), "bad")
     );
-    return [card(t("prices.card.title"), body, reloadBtn)];
+    return withHeader([card(t("prices.card.title"), body, reloadBtn)]);
   }
 
   const items = modelPrices.items || [];
+  const pricesWritable = modelPrices.writable !== false;
   const cards = [];
-  if (editingPriceModel) {
+  if (!pricesWritable) {
+    cards.push(el("p", t("config.readonlyBanner"), "config-banner warn"));
+  }
+  if (editingPriceModel && pricesWritable) {
     const target = items.find(x => x.model === editingPriceModel);
     if (target && target.editable) {
       cards.push(modelPriceEditorCard(target, modelPrices.revision));
@@ -1991,7 +2333,9 @@ function modelPricesView() {
     if (!item.editable && item.reason) sourceBox.append(el("small", item.reason, "muted"));
 
     const actionBox = el("div", null, "row");
+    const canEditRow = pricesWritable && Boolean(item.editable);
     const editBtn = button(t("prices.action.edit"), () => {
+      if (!canEditRow) return;
       editingPriceModel = item.model;
       priceDraft = {
         input: formatUsdInput(eff.input),
@@ -2002,8 +2346,9 @@ function modelPricesView() {
       priceConflict = false;
       paint();
     }, "ghost");
-    editBtn.disabled = !item.editable;
+    editBtn.disabled = !canEditRow;
     const resetBtn = button(t("prices.action.reset"), async () => {
+      if (!canEditRow || !item.can_reset_default) return;
       resetBtn.disabled = true;
       try {
         await writeApi("/projects/" + enc(project) + "/model-prices", {
@@ -2022,7 +2367,7 @@ function modelPricesView() {
         resetBtn.disabled = false;
       }
     }, "ghost");
-    resetBtn.disabled = !item.editable || !item.can_reset_default;
+    resetBtn.disabled = !canEditRow || !item.can_reset_default;
     actionBox.append(editBtn, resetBtn);
     if (!item.editable) actionBox.append(el("small", t("prices.readonlyHint"), "muted"));
 
@@ -2035,7 +2380,54 @@ function modelPricesView() {
     t("prices.col.cache"), t("prices.col.source"), t("prices.col.actions")
   ], rows));
   cards.push(card(t("prices.card.title"), body, reloadBtn));
-  return cards;
+  return withHeader(cards);
+}
+function selectConfigTab(tabId) {
+  if (tabId === "prices") {
+    if (view === "prices") {
+      loadModelPrices();
+      paint();
+      return;
+    }
+    configTab = "prices";
+    clearProbeExpiryTimer();
+    if (!modelPrices && !modelPricesLoading) loadModelPrices();
+    paint();
+    return;
+  }
+  configTab = tabId === "models" ? "models" : "members";
+  if (view !== "config") {
+    navigate("config", configTab);
+    return;
+  }
+  if (configTab === "members" && !presetsState.data && !presetsState.loading) loadRolePresets();
+  if (configTab === "models") {
+    if (!catalogState.data && !catalogState.loading) loadModelCatalog();
+    if (!presetsState.data && !presetsState.loading) loadRolePresets();
+  }
+  paint();
+}
+function configCenterView(activeTabOverride) {
+  const activeTab = activeTabOverride || configTab;
+  if (!window.teamConfigCenter) return modelPricesView();
+  return window.teamConfigCenter.render({
+    el, button, card, table, status, roleBadge, effortBadge, latestState,
+    modal, closeModal, paint, translate: t,
+    activeTab,
+    onSelectTab: selectConfigTab,
+    members: data ? data.members : [],
+    onSelectMember: memberDetails,
+    onReload: () => { refresh(); loadRolePresets(); },
+    catalogState,
+    presetsState,
+    renderPrices: () => modelPricesView({skipTabs: true}),
+    actions: {
+      reloadCatalog: loadModelCatalog,
+      reloadPresets: loadRolePresets,
+      submitCatalog: submitCatalogAction,
+      submitPreset: submitPresetAction
+    }
+  });
 }
 function paint() {
   if (!data) {
@@ -2056,18 +2448,32 @@ function paint() {
       })] : []),
       localizeRelationshipsPanel(window.teamRelationships(data.members,{nodes:data.nodes}))
     ],
-    milestones:plans,events:activity,usage:usageView,prices:modelPricesView
+    milestones:plans,
+    events:activity,
+    usage:usageView,
+    config:()=>configCenterView(configTab),
+    prices:modelPricesView
   };
   $("main").replaceChildren(...renderers[view]());
 }
-function navigate(next) {
+function navigate(next, tabOverride) {
   view=next;
+  if (next === "config") {
+    configTab = tabOverride || "members";
+  } else {
+    clearProbeExpiryTimer();
+  }
   $("page-title").textContent=pageTitle(next);
   document.querySelectorAll("#nav button").forEach(b=>{
     setNavButtonLabel(b, navLabel(b.dataset.view));
     b.setAttribute("aria-current",b.dataset.view===next?"page":"false");
   });
   if (next === "prices") loadModelPrices();
+  if (next === "config") {
+    if (!presetsState.data && !presetsState.loading) loadRolePresets();
+    if (configTab === "models" && !catalogState.data && !catalogState.loading) loadModelCatalog();
+    if (configTab === "prices" && !modelPrices && !modelPricesLoading) loadModelPrices();
+  }
   paint();
 }
 async function refresh() {
@@ -2098,7 +2504,16 @@ async function refresh() {
     data={snapshot,members,nodes,stages:plan.items,events:events.items,wakes,usage,tasks:new Map(nodes.map(item=>[item.id,item]))};
     emptyProjectsShown=false;
     if (view==="prices" && !modelPrices && !modelPricesLoading) loadModelPrices();
-    if (!$("main").contains(document.activeElement) || !document.activeElement.matches("input,select")) paint();
+    if (view==="config") {
+      if (!presetsState.data && !presetsState.loading) loadRolePresets();
+      if (configTab==="models" && !catalogState.data && !catalogState.loading) loadModelCatalog();
+      if (configTab==="prices" && !modelPrices && !modelPricesLoading) loadModelPrices();
+    }
+    const editingInMain = $("main").contains(document.activeElement) && document.activeElement.matches("input,select,textarea");
+    const hasConfigDraft = view === "config" && configTab === "models" && (
+      Boolean(catalogState.draft) || (presetsState.draft && Object.keys(presetsState.draft).length > 0)
+    );
+    if (!editingInMain && !hasConfigDraft) paint();
     lastSyncedAt=new Date();
     renderSynced();
     error("");
@@ -2157,8 +2572,12 @@ async function subscribe(after) {
   }
 }
 function reset() {
-  version++; clearTimeout(refreshTimer);refreshTimer=null;
+  version++; clearTimeout(refreshTimer);refreshTimer=null;clearProbeExpiryTimer();
   const previous=stream;stream=null;previous?.abort();
+  const prevCatTicket = catalogState.requestTicket + 1;
+  const prevPreTicket = presetsState.requestTicket + 1;
+  catalogState = makeConfigResourceState(); catalogState.requestTicket = prevCatTicket;
+  presetsState = makeConfigResourceState(); presetsState.requestTicket = prevPreTicket;
   data=null;filter="";memberQuery="";topologyState.selectedName=null;usageOffset=0;modelPrices=null;modelPricesError="";modelPricesLoading=false;modelPricesTicket++;editingPriceModel=null;priceDraft=null;priceActionError="";priceConflict=false;lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
   signal("signal.waitingSync",false);if ($("detail").open) $("detail").close();
 }
@@ -2179,6 +2598,12 @@ async function connect() {
   } catch(err){if(ticket===version){error(err.message);$("connection").hidden=false;}}
 }
 $("close").onclick=()=>$("detail").close();
+$("detail").addEventListener("close",()=>{
+  if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === "function") {
+    try { lastFocusedBeforeModal.focus(); } catch { /* ignore detached node */ }
+  }
+  lastFocusedBeforeModal = null;
+});
 $("nav").onclick=e=>{const page=e.target.closest("[data-view]")?.dataset.view;if(page) navigate(page);};
 $("access").onclick=()=>{$("connection").hidden=!$("connection").hidden;};
 $("login").onsubmit=async e=>{e.preventDefault();sessionStorage.setItem("tc.token",$("token").value.trim());$("token").value="";await connect();if(data) showToast(t("toast.connected"),"ok");};

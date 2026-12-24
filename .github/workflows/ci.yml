@@ -152,6 +152,7 @@ jobs:
               "teamcraft/api/web/style.css",
               "teamcraft/api/web/next/index.html",
               "teamcraft/api/web/next/app.js",
+              "teamcraft/api/web/next/config.js",
               "teamcraft/api/web/next/style.css",
               "teamcraft/api/web/next/relationships.js",
               "teamcraft/api/web/next/relationships.css",

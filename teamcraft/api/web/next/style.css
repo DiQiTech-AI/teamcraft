@@ -1571,3 +1571,112 @@ dialog form {
     display: none;
   }
 }
+
+/* Phase 3: Configuration Center */
+.config-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  padding: 0.35rem;
+  border-radius: 12px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.config-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 0.45rem 0.9rem;
+  border-radius: 8px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.config-tab:hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+
+.config-tab.active,
+.config-tab[aria-selected="true"] {
+  color: var(--ink);
+  background: var(--surface-elevated, var(--surface-hover));
+  border-color: var(--border-strong);
+}
+
+.config-banner {
+  padding: 0.7rem 0.95rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  margin: 0;
+}
+
+.config-banner.warn {
+  border-color: var(--warn, #d97706);
+  color: var(--warn, #f59e0b);
+}
+
+.config-banner.bad {
+  border-color: var(--bad, #dc2626);
+  color: var(--bad, #ef4444);
+}
+
+.config-member-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.config-drawer-form {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+.config-drawer-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+}
+
+.config-inline-input {
+  min-width: 110px;
+  max-width: 190px;
+  padding: 0.32rem 0.5rem;
+}
+
+.config-discovered {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.config-discovered h3 {
+  margin: 0;
+  font-size: 0.96rem;
+}
+
+button.danger {
+  background: var(--bad, #dc2626);
+  color: #fff;
+  border-color: transparent;
+}
+
+button.danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+tbody td .block > small.muted {
+  display: block;
+  margin-top: 0.2rem;
+}

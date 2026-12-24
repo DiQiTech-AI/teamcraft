@@ -8,9 +8,10 @@
   <link rel="stylesheet" href="style.css?v=20261224b">
   <link rel="stylesheet" href="relationships.css?v=20261224b">
   <link rel="stylesheet" href="topology.css?v=20261224b">
-  <script src="relationships.js?v=20261224b" defer></script>
-  <script src="topology.js?v=20261224b" defer></script>
-  <script src="app.js?v=20261224b" defer></script>
+  <script src="relationships.js?v=20261224c" defer></script>
+  <script src="topology.js?v=20261224c" defer></script>
+  <script src="config.js?v=20261224c" defer></script>
+  <script src="app.js?v=20261224c" defer></script>
 </head>
 <body>
   <aside class="sidebar" id="sidebar">
@@ -90,6 +91,13 @@
 
       <div class="nav-group">
         <div class="nav-group-label" id="nav-group-config">系统配置</div>
+        <button type="button" data-view="config" title="配置中心">
+          <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.2"></circle>
+            <path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1"></path>
+          </svg>
+          <span class="nav-label">配置中心</span>
+        </button>
         <button type="button" data-view="prices" title="模型费用">
           <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="8" cy="8" r="6"></circle>

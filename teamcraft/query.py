@@ -1769,7 +1769,7 @@ class QueryService:
             members = []
             for row in rows:
                 member = _member_dto(row)
-                configured, effort, effort_source = _launch_models_with_source(row)
+                launch_configured, effort, effort_source = _launch_models_with_source(row)
                 runtime = conn.execute(
                     """
                     SELECT a.status AS attempt_status, a.started_at, a.finished_at, a.branch,
@@ -1785,6 +1785,7 @@ class QueryService:
                 ).fetchone()
                 records = []
                 selected = {}
+                frozen_locality: str | None = None
                 degraded = False
                 if runtime:
                     try:
@@ -1796,6 +1797,37 @@ class QueryService:
                             (project_id, row["attempt_id"], usage.USAGE_EVENT),
                         )
                         records = [usage.decode_usage_event(item[0]) for item in usage_rows]
+                        loc_rows = conn.execute(
+                            "SELECT kind, task_id, payload_json FROM events"
+                            " WHERE project_id=? AND attempt_id=? AND kind IN"
+                            " ('scheduler.cloud_reserved', 'route.decided') ORDER BY seq",
+                            (project_id, row["attempt_id"]),
+                        ).fetchall()
+                        loc_cloud = False
+                        loc_local = False
+                        loc_invalid = False
+                        for ev_kind, ev_task_id, ev_raw in loc_rows:
+                            try:
+                                ev_data = json.loads(str(ev_raw))
+                            except (TypeError, ValueError):
+                                loc_invalid = True
+                                break
+                            if (
+                                not isinstance(ev_data, dict)
+                                or ev_task_id not in (None, row["task_id"])
+                                or ev_data.get("attempt_id", row["attempt_id"]) != row["attempt_id"]
+                            ):
+                                loc_invalid = True
+                                break
+                            if ev_kind == "scheduler.cloud_reserved" or ev_data.get("locality") == "cloud":
+                                loc_cloud = True
+                            elif ev_data.get("catalog_digest") and ev_data.get("locality") == "local":
+                                loc_local = True
+                        if not loc_invalid and not (loc_cloud and loc_local):
+                            if loc_cloud:
+                                frozen_locality = "cloud"
+                            elif loc_local:
+                                frozen_locality = "local"
                     except (ConflictError, DomainError):
                         # Review M1: one malformed ledger record (usage event or
                         # capability snapshot) must not 500 the roster.  Degrade
@@ -1804,9 +1836,21 @@ class QueryService:
                         degraded = True
                         selected = {}
                         records = []
+                        frozen_locality = None
                 observed = next((record for record in reversed(records) if record.model), None)
                 reported = observed.model if observed else None
-                configured = configured or selected.get("model") or (runtime and runtime["agent_model"])
+                if launch_configured:
+                    configured = launch_configured
+                    configured_model_source: str | None = "launch_config"
+                elif selected.get("model"):
+                    configured = selected.get("model")
+                    configured_model_source = "route_decided"
+                elif runtime and runtime["agent_model"]:
+                    configured = runtime["agent_model"]
+                    configured_model_source = "agent_record"
+                else:
+                    configured = None
+                    configured_model_source = None
                 if effort is None and configured:
                     suffix_effort = _effort_from_model_suffix(configured)
                     if suffix_effort is not None:
@@ -1826,9 +1870,12 @@ class QueryService:
                     provider = "anthropic"
                 member.update(
                     role_key=_normalize_role_key(row["role"]),
-                    configured_model=configured, reported_model=reported,
+                    configured_model=configured,
+                    configured_model_source=configured_model_source,
+                    reported_model=reported,
                     model=None if degraded else (reported or configured),
                     provider=None if degraded else provider,
+                    locality=None if degraded else frozen_locality,
                     reasoning_effort=effort,
                     effort_source=effort_source,
                     task_status=row["task_status"],
