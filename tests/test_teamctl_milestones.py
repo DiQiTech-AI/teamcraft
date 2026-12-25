@@ -334,7 +334,8 @@ class TeamctlMilestonesTests(unittest.TestCase):
         # L12, L15
         self._init_project()
 
-        with mock.patch.dict(os.environ, {"HERDR_ENV": "1"}):
+        socket_path = str(Path(self.tempdir.name) / "herdr-test.sock")
+        with mock.patch.dict(os.environ, {"HERDR_ENV": "1", "HERDR_SOCKET_PATH": socket_path}):
             # Combining --milestone and --scheduled-task-id is rejected immediately
             code, _out, err = self._run(
                 "launch", "--cwd", str(self.root),
