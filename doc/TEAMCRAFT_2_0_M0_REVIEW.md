@@ -3303,3 +3303,25 @@ CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind sc
 | `1e24ef3` · `tester_direct_done` | PASS **648/648**（Core/M2/M4/CLI 353、STRICT_CORE 153、Web/E2E 142），0 跳过、0 `ResourceWarning`。`test_vendored_core_manifest.py` 8/8 通过 |
 
 本项目已将 5 个里程碑（pos 10/20/30/40/50）及待办依赖写入 `.teamcraft/teamcraft.db`。经 `direct-review` 与 `direct-accept`，19 个已验收任务转为 `done`。其中里程碑 30「项目里程碑工作流与控制台打磨（§12.94）」达到 **14/14（100%）**，里程碑 40 有 5 项 `done`。另有 55 条历史取消记录，47 条标注「历史归档」，8 条标注「放弃执行」，均保留取消终态。
+
+### 12.96 Next 详情抽屉漂移回归修复、Wake 自回声抑制与本机任务结项（2026-12-25）
+
+#### 一、详情抽屉交互与 CI 漂移回归修复（`c176279` → `2dea4e7`）
+
+- `c176279` 为 Next 详情抽屉（`<dialog id="detail" class="drawer">`）新增遮罩点击外部关闭（含从抽屉内拖选到外部不误关的 `pointerdown` 守卫）、统一 `closeModal()` 及开关动画，但重新在 `@keyframes drawer-in`（`translateX(100%)`）与 `@keyframes drawer-in-reduced`（`translateX(28px)`）引入水平位移，覆盖了 `854eaea` 确立的防点击目标漂移不变量。
+- 上述回归导致 GitHub Actions run `51773221281`（`c176279`）与 `51777037708`（`6669b27`）上 5 项 Chrome E2E（`test_web_a7_reconcile_e2e`、`test_web_next_drawer`、`test_web_next_member_lifecycle`、`test_web_next_milestones`、`test_web_next_phase3`）因抽屉打开瞬间点击 `#close` 或提交按钮发生水平漂移落空而触发 15s 超时（页面 0 JS 异常）。
+- `2dea4e7`（由 `dev_drawer_fix_astra`，Codex `gpt-6.3-astra` `medium` 实现）将 `drawer-in`（160ms）与 `drawer-in-reduced`（120ms）恢复为零位移纯渐入，保留 `drawer-out` 滑出（关闭态 `pointer-events: none`）、`drawer-out-reduced` 纯渐出与遮罩渐入渐出动画；`index.html` 缓存版本升至 `style.css?v=20261225d`；`tests/test_web_next_drawer.py` 新增禁止入场位移动画的防回归静态契约，并补充在 `prefers-reduced-motion: no-preference` 下打开抽屉后立即真实坐标点击 `#close` 的 E2E 断言。
+
+#### 二、Wake 自回声抑制与 `teamctl wake-dismiss`（`6669b27`）
+
+- `6669b27` 在 `teamcraft/wake.py` 实现 CEO 自回声 Wake 噪音抑制，并在 `teamctl.py` 新增经审计的 `wake-dismiss` 命令，附带 `tests/test_wake_noise_dismiss.py`（807 行回归测试）。
+
+#### 三、独立只读验收、CI 与本机结项
+
+- **独立只读验收**：`tester_drawer_qwen4`（OpenCode 本地 `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--standalone`，session `ses_d52d27c7fffeJPgfcc9iy84RKp`）判定 **PASS**（0 Critical、0 High、0 Medium）。7 个 Web/Next Chrome E2E 模块（`test_web_a7_reconcile_e2e`、`test_web_next_drawer`、`test_web_next_member_lifecycle`、`test_web_next_milestones`、`test_web_next_phase1`–`phase3`）共 **50/50 OK**（0 跳过、0 失败，33.0s）；独立 Chrome 159 A/B 实测确认旧版 `c176279` 入场期间 `#close` 水平漂移 **560.0px** 且点击落空，修复后 21 次采样漂移 **0.0px** 且点击稳定命中。CEO 独立复跑 5 个此前 CI 失败的 E2E 模块 **28/28 OK**（30.8s），`ruff check`、`node --check` 与 `git diff --check` 均通过。
+- **CI（`2dea4e7`，run `51786878706`）**：Linux **3/3 success**（`package` 10s、`ubuntu-latest / Python 3.10 (M1-07 gate)` 6m44s、`ubuntu-latest / Python 3.13 (baseline)` 7m39s，此前 5 项失败的 Chrome E2E 全部转绿）；`macos-latest / Python 3.13` 首跑排队 15m2s 未启动被 runner 取消（0 步骤，非测试失败），已触发 `--failed` 重跑待确认。仅为测试级证据，不含真实 Harness 或真实云端 transport。
+- **本机运行库同步与结项**：通过 `bash scripts/install.sh --force` 刷新离线核心副本（`teamctl status` 零陈旧警告）；通过 `teamctl milestone-create` / `milestone-assign` 补齐本机 9 个里程碑阶段；经 `direct-review` / `direct-accept` 将 3 条已交付可写 Dev 任务（`dev_d5c_astra` @ `ca45280`、`dev_sup_restart_astra` @ `383bca6`、`dev_drawer_fix_astra` @ `2dea4e7`）正式验收为 `done`，并将 3 条历史 `--read-only` 复核/测试任务关联为 `verifier_task_id` 后按 `historical_archive` 归档，本机 `verifying` 计数归零。
+
+#### 四、范围与边界
+
+- 经典控制台与协议固定文件未改动；**M2–M6 34/34** 统计不变；**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立供应商账单对账 **DEFERRED** 均保持不变。

@@ -8,6 +8,7 @@
 
 ### Added
 
+- §12.96（2026-12-25）`c176279` 为 Next 详情抽屉新增遮罩点击外部关闭（含内部拖选守卫）、统一 `closeModal()` 及开关动画；`6669b27` 新增 CEO 自回声 Wake 抑制与经审计的 `teamctl wake-dismiss` 命令。
 - §12.95（2026-12-25）`1e24ef3` 新增 `teamctl direct-status`、`direct-review`、`direct-accept` 与 `worker-report-submit`。`project_root` 下的 `ship` 和 `scout` 可经独立复核受控结项（`verifying → done`），与 M4 worktree/PR/merge 流程互斥，无需数据库迁移。
 - §12.94（2026-12-25）新增 `milestone-list`、`milestone-create`、`milestone-update`、`milestone-assign`、`milestone-unassign`、`task-ready` 和任务解绑 DELETE 接口。建任务可用 `--milestone-id`，普通 `launch` 可用 `--milestone`。
 - §12.93（2026-12-25）新增 `teamctl launch --task-kind scout`（须显式指定 `--read-only --delivery report_only`）、`complete --accept-report` 和仅限无占用 Attempt 的事务性 `task-cancel`。
@@ -73,6 +74,7 @@
 
 ### Fixed
 
+- §12.96（2026-12-25）`2dea4e7` 移除 `c176279` 在 `@keyframes drawer-in` / `drawer-in-reduced` 中重新引入的水平位移（恢复 `854eaea` 零点击目标漂移不变量），修复 5 项 Next Chrome E2E 超时失败并补充防回归静态契约与无降噪模式即时点击断言。
 - §12.95（2026-12-25）`9370eae` 修复里程碑测试的 `sys.modules` 预注册、`app.js` 静态 `t()` 调用及 `taskDetails` 的 `needs_human` 对账行。`66f9847`、`527df03` 恢复 macOS 减少动态效果模式下的工作与告警脉冲，补齐 CI 的 `HERDR_SOCKET_PATH` mock。
 - §12.93（2026-12-25）修复历史任务仍为 `verifying` 或 `running` 时终态成员误计为活跃的问题。`completed`、`released` 成员不再进入默认活跃拓扑或触发脉冲。
 - §12.92（2026-12-25）预设文件以 `O_NONBLOCK` 打开，避免 FIFO 阻塞。隔离 Skill 严格模式测试的父进程环境变量，统一回收 Web 测试后端的子进程、管道和读线程。
@@ -91,6 +93,7 @@
 
 ### Docs
 
+- §12.96（2026-12-25）登记 `c176279`、`6669b27`、`2dea4e7` 的实现、独立只读 `tester_drawer_qwen4` PASS（50/50 Chrome E2E + A/B 漂移实测）、CI run `51786878706` Linux 3/3 转绿及本机任务结项；M2–M6 34/34 与 §3 边界不变。
 - §12.95（2026-12-25）登记独立核验 124/124 及 15 条真实 Chrome E2E、76/76 与 GitHub Actions run `51756452058` 4/4、直接结项核验 648/648 及 45 个离线核心文件同步结果。本项目 19 个任务转为 `done`，里程碑 30 达到 14/14，里程碑 40 完成 5 项。
 - §12.94（2026-12-25）新增[项目里程碑操作指南](doc/milestones.md)，登记 `90b1aa6` 独立只读核验 PASS（364 项测试、隔离 CLI 冒烟 12/12、离线安装清单 44/44 一致）。
 - §12.93（2026-12-25）登记 `b19b079` 独立核验 PASS 和 run `51731411175` 的 Linux 3/3 success（macOS 3.13 登记时为 `in_progress`）。本项目经授权备份后取消 53 条历史任务，保留 2 条身份信息不足的 `unknown` Attempt，CEO 任务未变。
