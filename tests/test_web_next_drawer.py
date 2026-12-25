@@ -39,7 +39,7 @@ def _read_next(name: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _extract_media_block(css: str, marker: str) -> str:
+def _extract_css_block(css: str, marker: str) -> str:
     start = css.index(marker)
     brace_open = css.index("{", start)
     depth = 0
@@ -56,7 +56,7 @@ def _extract_media_block(css: str, marker: str) -> str:
 class DrawerUXStaticContractTests(unittest.TestCase):
     def test_index_html_cache_bust_and_drawer_ids(self) -> None:
         html = _read_next("index.html")
-        self.assertIn('href="style.css?v=20261225c"', html)
+        self.assertIn('href="style.css?v=20261225d"', html)
         self.assertIn('src="app.js?v=20261225b"', html)
         for elem_id in ("detail", "detail-title", "detail-body", "close"):
             self.assertIn(f'id="{elem_id}"', html)
@@ -77,7 +77,34 @@ class DrawerUXStaticContractTests(unittest.TestCase):
         ):
             self.assertIn(token, css, f"style.css missing {token!r}")
 
-        reduced_block = _extract_media_block(
+        drawer_in = _extract_css_block(css, "@keyframes drawer-in {")
+        drawer_in_reduced = _extract_css_block(
+            css, "@keyframes drawer-in-reduced {"
+        )
+        for name, keyframes in (
+            ("drawer-in", drawer_in),
+            ("drawer-in-reduced", drawer_in_reduced),
+        ):
+            for forbidden in ("translateX", "translate3d", "translate(", "transform"):
+                self.assertNotIn(
+                    forbidden,
+                    keyframes,
+                    f"{name} must keep drawer hit targets stationary",
+                )
+            self.assertIn("opacity: 0", keyframes)
+            self.assertIn("opacity: 1", keyframes)
+
+        drawer_out = _extract_css_block(css, "@keyframes drawer-out {")
+        drawer_out_reduced = _extract_css_block(
+            css, "@keyframes drawer-out-reduced {"
+        )
+        self.assertIn("transform: translateX(100%)", drawer_out)
+        self.assertIn("opacity: 1", drawer_out)
+        self.assertIn("opacity: 0", drawer_out_reduced)
+        self.assertIn("opacity: 1", drawer_out_reduced)
+        self.assertNotIn("transform", drawer_out_reduced)
+
+        reduced_block = _extract_css_block(
             css, "@media (prefers-reduced-motion: reduce)"
         )
         self.assertIn("drawer-in-reduced", reduced_block)
@@ -286,12 +313,53 @@ class DrawerUXChromeE2ETests(m306._E2EBase):
     def test_drawer_backdrop_close_drag_guard_and_animations_e2e(self) -> None:
         self._login_next()
         self._install_closing_observer()
-
-        # 1. Overview: click member card (.topo-node) to open drawer
         self.page.wait(
             "document.querySelector('.topo-node') !== null",
             what="overview topology member card rendered",
         )
+
+        # Match the default CI media setting and prove that an immediate real
+        # pointer click lands on #close while the entrance animation is active.
+        self.page.call(
+            "Emulation.setEmulatedMedia",
+            {
+                "features": [
+                    {"name": "prefers-reduced-motion", "value": "no-preference"}
+                ]
+            },
+        )
+        self.assertFalse(
+            self.page.js("matchMedia('(prefers-reduced-motion: reduce)').matches")
+        )
+        self.page.js(
+            "window.__drawerImmediateCloseClicked = false;"
+            "document.getElementById('close').addEventListener('click', () => {"
+            "  window.__drawerImmediateCloseClicked = true;"
+            "}, { once: true });"
+            "true;"
+        )
+        self._reset_closing_seen()
+        self.page.click_css(".topo-node")
+        self._wait_drawer_open("drawer open for immediate close test")
+        close_coords = json.loads(
+            str(
+                self.page.js(
+                    "(function(){"
+                    "  const rect = document.getElementById('close').getBoundingClientRect();"
+                    "  return JSON.stringify({"
+                    "    x: Math.round(rect.left + rect.width / 2),"
+                    "    y: Math.round(rect.top + rect.height / 2)"
+                    "  });"
+                    "})()"
+                )
+            )
+        )
+        self._click_at(close_coords["x"], close_coords["y"])
+        self._wait_drawer_closed("drawer immediately closed via stationary #close")
+        self.assertTrue(self.page.js("window.__drawerImmediateCloseClicked === true"))
+        self.assertTrue(self.page.js("window.__drawerClosingSeen === true"))
+
+        # 1. Overview: click member card (.topo-node) to open drawer
         self.page.click_css(".topo-node")
         self._wait_drawer_open("overview member drawer open")
 

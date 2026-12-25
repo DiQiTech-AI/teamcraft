@@ -1347,7 +1347,7 @@ dialog#detail {
 dialog#detail[open] {
   display: flex;
   flex-direction: column;
-  animation: drawer-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: drawer-in 0.16s ease-out forwards;
 }
 
 dialog#detail::backdrop {
@@ -1497,11 +1497,9 @@ dialog form {
 
 @keyframes drawer-in {
   from {
-    transform: translateX(100%);
-    opacity: 0.4;
+    opacity: 0;
   }
   to {
-    transform: translateX(0);
     opacity: 1;
   }
 }
@@ -1537,22 +1535,18 @@ dialog form {
 
 @keyframes drawer-in-reduced {
   from {
-    transform: translateX(28px);
     opacity: 0;
   }
   to {
-    transform: translateX(0);
     opacity: 1;
   }
 }
 
 @keyframes drawer-out-reduced {
   from {
-    transform: translateX(0);
     opacity: 1;
   }
   to {
-    transform: translateX(28px);
     opacity: 0;
   }
 }
@@ -2267,7 +2261,7 @@ section.stage.card {
   }
 
   dialog#detail[open] {
-    animation: drawer-in-reduced 0.18s ease-out forwards;
+    animation: drawer-in-reduced 0.12s ease-out forwards;
   }
 
   dialog#detail[open]::backdrop {
