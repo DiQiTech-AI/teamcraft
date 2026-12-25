@@ -291,6 +291,18 @@ DIRECT_PR_MERGE_ACTION = "merge_direct_pr"
 LEGACY_ATTEMPT_INCOMPLETE_EVENT = "legacy_attempt_incomplete"
 LEGACY_MISSING_REPORT_COMMAND_KIND = "recovery.legacy_missing_report"
 LEGACY_MISSING_REPORT_EVENT_KIND = "recovery.legacy_missing_report_disposition"
+#: Audited direct-workspace closure (verifying -> done) for eligible ship/scout
+#: Tasks executed at the project root without M4 worktree/PR delivery.
+DIRECT_WORKSPACE_ACCEPT_EVENT = "direct_workspace_accepted"
+DIRECT_REVIEW_COMMAND_KIND = "direct.review"
+DIRECT_ACCEPT_COMMAND_KIND = "direct.accept"
+DIRECT_REVIEW_EVENT_KIND = "direct.review_recorded"
+DIRECT_APPROVAL_EVENT_KIND = "direct.approval_recorded"
+DIRECT_ACCEPTED_EVENT_KIND = "direct.accepted"
+DIRECT_APPROVAL_INVALIDATED_EVENT_KIND = "direct.approval_invalidated"
+DIRECT_HISTORICAL_REPORT_EVENT_KIND = "direct.historical_report_attested"
+DIRECT_HISTORICAL_REVERIFICATION_EVENT_KIND = "direct.historical_reverification"
+DIRECT_ACCEPTANCE_SCHEMA_VERSION = 1
 #: GitHub PR evidence lives outside the local-only ``DELIVERY_CONTRACT_VERSION``
 #: payloads but shares the same integrity rule; versioned independently so a
 #: later hardening (partial unique indexes) can bump it without touching local.
@@ -324,6 +336,7 @@ _TASK_TRANSITIONS: dict[tuple[str, str], tuple[str, ...]] = {
     ("verifying", "verification_failed"): ("needs_human",),
     ("verifying", "retry_approved"): ("ready",),
     ("verifying", LEGACY_ATTEMPT_INCOMPLETE_EVENT): ("needs_human",),
+    ("verifying", DIRECT_WORKSPACE_ACCEPT_EVENT): ("done",),
     ("verifying", LOCAL_DELIVERY_ACCEPT_EVENT): ("done",),
     ("verifying", DIRECT_PR_READY_EVENT): ("ready_to_merge",),
     ("ready_to_merge", "approved_and_delivered"): ("done",),
@@ -354,6 +367,12 @@ def task_transition_targets(
         return ("done",)
     if (status, event) == ("verifying", "report_accepted"):
         return ()
+    if event == DIRECT_WORKSPACE_ACCEPT_EVENT:
+        return (
+            ("done",)
+            if status == "verifying" and kind in {"ship", "scout"}
+            else ()
+        )
     if event == LOCAL_DELIVERY_ACCEPT_EVENT:
         # Local-only acceptance is a ship-kind path only; scouts complete via
         # report_accepted.  The delivery-mode and evidence facts are re-checked
@@ -1427,6 +1446,273 @@ def _require_direct_pr_delivery_acceptance(
     _require_pr_attempt_pins(conn, task, merge, refuse)
 
 
+def _require_direct_workspace_acceptance(
+    conn: TeamCraftConnection, task: Task, event: str
+) -> None:
+    """Fail-closed durable gate for ``direct_workspace_accepted``.
+
+    Re-derives every authoritative fact from SQLite inside the Task CAS
+    transaction so direct calls to ``apply_task_event`` without the full
+    direct-review + direct-approval + running-command audit chain are always
+    refused.  Does not import ``teamcraft.direct_acceptance`` (keeps the
+    dependency direction strictly one-way).
+    """
+
+    def refuse(code: str, message: str) -> IllegalTransitionError:
+        return IllegalTransitionError(
+            f"task {task.id} event {event!r}: {message}",
+            entity="task",
+            current=task.status,
+            event=event,
+            reason_code=code,
+        )
+
+    if task.kind not in {"ship", "scout"} or task.status != "verifying":
+        raise refuse(
+            "DIRECT_ACCEPTANCE_ILLEGAL_STATE",
+            "direct-workspace acceptance requires a ship or scout Task in verifying",
+        )
+
+    # 1. Unique matching running direct.accept Command.
+    cmd_rows = conn.execute(
+        "SELECT id, payload_json FROM commands"
+        " WHERE kind = ? AND state = 'running'"
+        " AND json_extract(payload_json, '$.task_id') = ?"
+        " AND json_extract(payload_json, '$.task_version') = ?",
+        (DIRECT_ACCEPT_COMMAND_KIND, task.id, task.version),
+    ).fetchall()
+    if len(cmd_rows) != 1:
+        raise refuse(
+            "DIRECT_ACCEPT_COMMAND_REQUIRED",
+            "direct-workspace acceptance requires exactly one claimed running"
+            " direct.accept Command matching this Task and version",
+        )
+    command_id = str(cmd_rows[0][0])
+    try:
+        cmd_payload = json.loads(str(cmd_rows[0][1]))
+    except (TypeError, ValueError) as exc:
+        raise refuse("DIRECT_ACCEPT_PAYLOAD_INVALID", f"malformed command payload: {exc}")
+    if not isinstance(cmd_payload, dict):
+        raise refuse("DIRECT_ACCEPT_PAYLOAD_INVALID", "command payload must be a JSON object")
+    if (
+        cmd_payload.get("project_id") != task.project_id
+        or cmd_payload.get("task_id") != task.id
+        or cmd_payload.get("task_version") != task.version
+    ):
+        raise refuse("DIRECT_ACCEPT_BINDING_MISMATCH", "command project/task/version mismatch")
+    review_id = cmd_payload.get("review_id")
+    evidence_digest = cmd_payload.get("evidence_digest")
+    attempt_id = cmd_payload.get("attempt_id")
+    attempt_no = cmd_payload.get("attempt_no")
+    brief_digest = cmd_payload.get("brief_digest")
+    if (
+        not isinstance(review_id, str) or not review_id.strip()
+        or not isinstance(evidence_digest, str) or not _DIGEST64_RE.match(evidence_digest)
+        or not isinstance(attempt_id, str) or not attempt_id.strip()
+        or isinstance(attempt_no, bool) or not isinstance(attempt_no, int)
+        or not isinstance(brief_digest, str) or not _DIGEST64_RE.match(brief_digest)
+    ):
+        raise refuse("DIRECT_ACCEPT_PAYLOAD_INVALID", "command payload is missing required bindings")
+
+    # 2. Matching direct.approval_recorded event bound to this command & review.
+    approval_row = conn.execute(
+        "SELECT payload_json FROM events"
+        " WHERE kind = ? AND task_id = ? AND attempt_id = ?"
+        " AND json_extract(payload_json, '$.command_id') = ?"
+        " AND json_extract(payload_json, '$.review_id') = ?"
+        " ORDER BY seq DESC LIMIT 1",
+        (DIRECT_APPROVAL_EVENT_KIND, task.id, attempt_id, command_id, review_id),
+    ).fetchone()
+    if approval_row is None:
+        raise refuse(
+            "DIRECT_APPROVAL_REQUIRED",
+            "direct-workspace acceptance requires a durable direct.approval_recorded"
+            " event bound to the claimed command and review",
+        )
+    try:
+        approval_payload = json.loads(str(approval_row[0]))
+    except (TypeError, ValueError) as exc:
+        raise refuse("DIRECT_APPROVAL_INVALID", f"malformed approval event: {exc}")
+    if (
+        not isinstance(approval_payload, dict)
+        or approval_payload.get("project_id") != task.project_id
+        or approval_payload.get("task_id") != task.id
+        or approval_payload.get("task_version") != task.version
+        or approval_payload.get("attempt_id") != attempt_id
+        or approval_payload.get("attempt_no") != attempt_no
+        or approval_payload.get("review_id") != review_id
+        or approval_payload.get("evidence_digest") != evidence_digest
+        or approval_payload.get("brief_digest") != brief_digest
+        or approval_payload.get("command_id") != command_id
+        or approval_payload.get("decision") != "accept"
+        or not isinstance(approval_payload.get("actor"), str)
+        or not str(approval_payload.get("actor")).strip()
+        or not isinstance(approval_payload.get("approver_identity"), str)
+        or not str(approval_payload.get("approver_identity")).strip()
+        or not isinstance(approval_payload.get("reason"), str)
+        or not str(approval_payload.get("reason")).strip()
+    ):
+        raise refuse(
+            "DIRECT_APPROVAL_MISMATCH",
+            "direct.approval_recorded event does not match the claimed command/review",
+        )
+
+    # 3. Matching direct.review_recorded event with recomputed evidence_digest.
+    review_row = conn.execute(
+        "SELECT payload_json FROM events"
+        " WHERE kind = ? AND task_id = ? AND attempt_id = ?"
+        " AND json_extract(payload_json, '$.review_id') = ?"
+        " ORDER BY seq DESC LIMIT 1",
+        (DIRECT_REVIEW_EVENT_KIND, task.id, attempt_id, review_id),
+    ).fetchone()
+    if review_row is None:
+        raise refuse(
+            "DIRECT_REVIEW_REQUIRED",
+            "direct-workspace acceptance requires a durable direct.review_recorded event",
+        )
+    try:
+        review_payload = json.loads(str(review_row[0]))
+    except (TypeError, ValueError) as exc:
+        raise refuse("DIRECT_REVIEW_INVALID", f"malformed review event: {exc}")
+    if (
+        not isinstance(review_payload, dict)
+        or review_payload.get("schema_version") != DIRECT_ACCEPTANCE_SCHEMA_VERSION
+        or review_payload.get("project_id") != task.project_id
+        or review_payload.get("task_id") != task.id
+        or review_payload.get("task_kind") != task.kind
+        or review_payload.get("task_version") != task.version
+        or review_payload.get("attempt_id") != attempt_id
+        or review_payload.get("attempt_no") != attempt_no
+        or review_payload.get("brief_digest") != brief_digest
+        or review_payload.get("decision") != "pass"
+        or review_payload.get("evidence_digest") != evidence_digest
+    ):
+        raise refuse(
+            "DIRECT_REVIEW_MISMATCH",
+            "direct.review_recorded event does not match current Task/Attempt/Brief",
+        )
+    if _delivery_payload_digest(review_payload) != evidence_digest:
+        raise refuse(
+            "DIRECT_REVIEW_DIGEST_MISMATCH",
+            "direct.review_recorded evidence_digest does not recompute",
+        )
+
+    # 4. Delivery policy compatibility and digest match.
+    try:
+        policy = json.loads(task.execution_policy_json or "{}")
+    except (TypeError, ValueError):
+        raise refuse("DIRECT_POLICY_INVALID", "Task execution_policy_json is malformed")
+    if not isinstance(policy, dict):
+        raise refuse("DIRECT_POLICY_INVALID", "Task execution_policy_json must be an object")
+    delivery_mode = policy.get("delivery")
+    if delivery_mode in {"local_only", "direct_pr"} or "direct_pr" in policy:
+        raise refuse(
+            "DIRECT_POLICY_INCOMPATIBLE",
+            f"delivery policy {delivery_mode!r} is incompatible with direct-workspace acceptance",
+        )
+    if task.kind == "scout" and delivery_mode != "report_only":
+        raise refuse(
+            "DIRECT_POLICY_INCOMPATIBLE",
+            "scout direct-workspace acceptance requires report_only delivery policy",
+        )
+    if task.kind == "ship" and delivery_mode is not None:
+        raise refuse(
+            "DIRECT_POLICY_INCOMPATIBLE",
+            f"ship direct-workspace acceptance rejects explicit delivery policy {delivery_mode!r}",
+        )
+    policy_digest = hashlib.sha256(
+        _canonical_json(policy).encode("utf-8")
+    ).hexdigest()
+    if review_payload.get("policy_digest") != policy_digest:
+        raise refuse(
+            "DIRECT_POLICY_DRIFT",
+            "Task execution policy drifted after direct review was recorded",
+        )
+
+    # 5. No occupying Attempt; latest Attempt is finished at project root; Brief matches.
+    if _occupying_attempt_row(conn, task.id) is not None:
+        raise refuse(
+            "DIRECT_ATTEMPT_OCCUPIED",
+            "an occupying Attempt exists for this Task",
+        )
+    latest_row = conn.execute(
+        "SELECT " + ", ".join(_ATTEMPT_COLUMNS)
+        + " FROM attempts WHERE task_id = ? ORDER BY attempt_no DESC LIMIT 1",
+        (task.id,),
+    ).fetchone()
+    if latest_row is None:
+        raise refuse("DIRECT_ATTEMPT_MISSING", "Task has no Attempt")
+    attempt = Attempt(**_row_to(latest_row, _ATTEMPT_COLUMNS))
+    if (
+        attempt.id != attempt_id
+        or attempt.attempt_no != attempt_no
+        or attempt.status != "finished"
+    ):
+        raise refuse(
+            "DIRECT_ATTEMPT_MISMATCH",
+            "latest Attempt is not finished or does not match the reviewed Attempt",
+        )
+    project = get_project(conn, task.project_id)
+    if (
+        attempt.worktree_path != project.repo_path
+        or attempt.branch is not None
+        or attempt.commit_sha is not None
+    ):
+        raise refuse(
+            "DIRECT_WORKSPACE_MISMATCH",
+            "Attempt workspace must be the project root with no allocated branch or commit",
+        )
+    brief_row = conn.execute(
+        "SELECT task_id, task_version, brief_digest FROM attempt_briefs WHERE attempt_id = ?",
+        (attempt.id,),
+    ).fetchone()
+    if (
+        brief_row is None
+        or str(brief_row[0]) != task.id
+        or int(brief_row[1]) != review_payload.get("dispatch_task_version")
+        or str(brief_row[2]) != brief_digest
+        or task.version != int(brief_row[1]) + 1
+    ):
+        raise refuse(
+            "DIRECT_BRIEF_MISMATCH",
+            "Attempt Brief is missing or drifted from the reviewed evidence",
+        )
+
+    # 6. M4 exclusivity: no worktree/delivery/PR evidence or unresolved M4 commands.
+    m4_checks = (
+        (
+            "SELECT 1 FROM worktree_verifications WHERE task_id = ? OR attempt_id = ? LIMIT 1",
+            (task.id, attempt.id),
+            "Worktree Verification evidence already exists for this Task",
+        ),
+        (
+            "SELECT 1 FROM events WHERE (task_id = ? OR attempt_id = ?)"
+            " AND (kind LIKE 'worktree_%' OR kind LIKE 'delivery_%') LIMIT 1",
+            (task.id, attempt.id),
+            "Worktree or delivery evidence already exists for this Task",
+        ),
+        (
+            "SELECT 1 FROM attempts WHERE task_id = ? AND branch IS NOT NULL LIMIT 1",
+            (task.id,),
+            "an Attempt with an allocated branch exists for this Task",
+        ),
+        (
+            "SELECT 1 FROM commands WHERE state IN ('pending','running','unknown')"
+            " AND (kind LIKE 'worktree.%' OR kind LIKE 'delivery.%' OR kind LIKE 'verification.%')"
+            " AND (json_extract(payload_json, '$.task_id') = ?"
+            " OR json_extract(payload_json, '$.attempt_id') = ?) LIMIT 1",
+            (task.id, attempt.id),
+            "an unresolved Worktree, Delivery, or Verification Command exists",
+        ),
+    )
+    for sql, params, msg in m4_checks:
+        if conn.execute(sql, params).fetchone() is not None:
+            raise refuse("DIRECT_M4_EXCLUSIVE", msg)
+
+    # 7. All hard dependencies must be DONE.
+    _require_deps_done(conn, task, event)
+
+
 def _require_deps_done(
     conn: TeamCraftConnection, task: Task, event: str
 ) -> None:
@@ -1672,6 +1958,27 @@ def update_task(
                             " (M4-06 owns any integration/cleanup follow-up)"}),
                 clock=clock)
             return reopened
+        if task.status == "done" and conn.execute(
+            "SELECT 1 FROM events WHERE kind = ? AND task_id = ? LIMIT 1",
+            (DIRECT_ACCEPTED_EVENT_KIND, task.id),
+        ).fetchone() is not None:
+            reopened = _cas_task(
+                conn, task, status="needs_human",
+                expected_version=expected_version, now=_utc_iso(clock), **updates,
+            )
+            events.append_event(
+                conn, DIRECT_APPROVAL_INVALIDATED_EVENT_KIND,
+                project_id=task.project_id, task_id=task.id,
+                payload_json=_canonical_json({
+                    "reason": "task_evidence_changed",
+                    "task_id": task.id,
+                    "previous_version": task.version,
+                    "task_version": reopened.version,
+                    "next": "new direct review and acceptance required after task mutation",
+                }),
+                clock=clock,
+            )
+            return reopened
         return _cas_task(conn, task, expected_version=expected_version, now=_utc_iso(clock), **updates)
 
 
@@ -1789,6 +2096,8 @@ def apply_task_event(
             # pins, verifier profile currency, policy digest, protected branch)
             # are re-derived from durable rows — never from the caller.
             _require_local_delivery_acceptance(conn, task, event)
+        if event == DIRECT_WORKSPACE_ACCEPT_EVENT:
+            _require_direct_workspace_acceptance(conn, task, event)
         if event == LEGACY_ATTEMPT_INCOMPLETE_EVENT:
             # This edge is deliberately unavailable through the bare generic
             # state-machine door.  The matching recovery Command must already
@@ -2638,10 +2947,20 @@ __all__ = [
     "DELIVERY_CONTRACT_VERSION",
     "DELIVERY_MODES",
     "DEPENDENCY_EDITABLE_STATUSES",
+    "DIRECT_ACCEPT_COMMAND_KIND",
+    "DIRECT_ACCEPTANCE_SCHEMA_VERSION",
+    "DIRECT_ACCEPTED_EVENT_KIND",
+    "DIRECT_APPROVAL_EVENT_KIND",
+    "DIRECT_APPROVAL_INVALIDATED_EVENT_KIND",
+    "DIRECT_HISTORICAL_REPORT_EVENT_KIND",
+    "DIRECT_HISTORICAL_REVERIFICATION_EVENT_KIND",
     "DIRECT_PR_MERGE_ACTION",
     "DIRECT_PR_MERGE_METHODS",
     "DIRECT_PR_POLICY_KEYS",
     "DIRECT_PR_READY_EVENT",
+    "DIRECT_REVIEW_COMMAND_KIND",
+    "DIRECT_REVIEW_EVENT_KIND",
+    "DIRECT_WORKSPACE_ACCEPT_EVENT",
     "EXECUTION_POLICY_KEYS",
     "LOCAL_DELIVERY_ACCEPT_EVENT",
     "LEGACY_ATTEMPT_INCOMPLETE_EVENT",

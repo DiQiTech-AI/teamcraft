@@ -133,7 +133,12 @@ const I18N = {
       unknown:"未知", missing:"未发现", ready:"就绪", verifying:"待验收",
       ready_to_merge:"等待合并", needs_human:"需要人工处理", cancelled:"已取消",
       exited:"已退出", sending:"投递中", starting:"启动中", finished:"已结束",
-      released:"已释放"
+      released:"已释放", reserved:"已预留", pane_created:"窗格已创建",
+      agent_started:"代理已启动", prompt_submitting:"任务下发中",
+      prompt_submitted:"任务已下发", prompt_skipped:"已跳过下发",
+      split_requested:"申请分屏", split_ambiguous:"分屏待确认",
+      start_requested:"申请启动", start_ambiguous:"启动待确认",
+      prompt_ambiguous:"下发待确认"
     },
     "common.none": "无",
     "common.yes": "是",
@@ -144,12 +149,16 @@ const I18N = {
     "members.cardTitle": "成员",
     "members.col.member": "成员",
     "members.col.role": "角色",
+    "members.col.phase": "成员状态",
     "members.col.session": "会话",
     "members.col.task": "当前任务",
     "members.col.taskStatus": "任务状态",
     "members.col.model": "模型",
     "members.col.effort": "推理强度",
     "members.col.lastUpdate": "最近进展",
+    "members.cancel.archive": "历史归档",
+    "members.cancel.abandoned": "放弃执行",
+    "members.cancel.archiveHint": "任务记录曾以取消方式归档",
     "members.unlinkedTask": "未关联任务",
     "members.effort.unconfigured": "未配置",
     "members.filter.all": "全部成员",
@@ -658,7 +667,12 @@ const I18N = {
       unknown:"Unknown", missing:"Missing", ready:"Ready", verifying:"Verifying",
       ready_to_merge:"Ready to Merge", needs_human:"Needs Human", cancelled:"Cancelled",
       exited:"Exited", sending:"Sending", starting:"Starting", finished:"Finished",
-      released:"Released"
+      released:"Released", reserved:"Reserved", pane_created:"Pane Created",
+      agent_started:"Agent Started", prompt_submitting:"Submitting Prompt",
+      prompt_submitted:"Prompt Submitted", prompt_skipped:"Prompt Skipped",
+      split_requested:"Split Requested", split_ambiguous:"Split Ambiguous",
+      start_requested:"Start Requested", start_ambiguous:"Start Ambiguous",
+      prompt_ambiguous:"Prompt Ambiguous"
     },
     "common.none": "None",
     "common.yes": "Yes",
@@ -669,12 +683,16 @@ const I18N = {
     "members.cardTitle": "Members",
     "members.col.member": "Member",
     "members.col.role": "Role",
+    "members.col.phase": "Member lifecycle",
     "members.col.session": "Session",
     "members.col.task": "Current Task",
     "members.col.taskStatus": "Task Status",
     "members.col.model": "Model",
     "members.col.effort": "Effort",
     "members.col.lastUpdate": "Last Update",
+    "members.cancel.archive": "Historical archive",
+    "members.cancel.abandoned": "Assignment abandoned",
+    "members.cancel.archiveHint": "Task record was archived through cancellation",
     "members.unlinkedTask": "No task",
     "members.effort.unconfigured": "Unconfigured",
     "members.filter.all": "All members",
@@ -1285,8 +1303,8 @@ function status(s) {
   if (!s) return el("span", t("common.unreported"), "muted");
   const color = ["working","active","running","starting","sending"].includes(s) ? "working" :
     ["failed","unknown","exited","missing","cancelled"].includes(s) ? "bad" :
-    ["blocked","pending","needs_human","verifying","submitted"].includes(s) ? "warn" :
-    ["idle","planned"].includes(s) ? "idle" : "ok";
+    ["blocked","pending","needs_human","verifying","submitted","split_ambiguous","start_ambiguous","prompt_ambiguous"].includes(s) ? "warn" :
+    ["idle","planned","released","reserved","pane_created","split_requested","start_requested","agent_started","prompt_submitting","prompt_submitted","prompt_skipped"].includes(s) ? "idle" : "ok";
   return el("span", labelOf(s) || t("common.unreported"), "tag "+color);
 }
 const ROLE_BADGE_MAP = {
@@ -1405,13 +1423,26 @@ function latestState(m) {
     return labelOf(m.phase) || m.phase;
   return observedSessionState(m);
 }
+function memberCancelContextInfo(m) {
+  if (!m || m.task_status !== "cancelled") return null;
+  if (m.task_cancel_context === "historical_archive") {
+    return { label: t("members.cancel.archive"), hint: t("members.cancel.archiveHint") };
+  }
+  if (m.task_cancel_context === "abandoned") {
+    return { label: t("members.cancel.abandoned"), hint: "" };
+  }
+  return null;
+}
 function memberDetails(m) {
   const tokens = m.usage?.dimensions.total_tokens;
   const elapsed = m.started_at ? Math.floor(((m.finished_at ? Date.parse(m.finished_at) : Date.now())-Date.parse(m.started_at))/1000) : null;
+  const cancelCtx = memberCancelContextInfo(m);
+  const taskStatusText = labelOf(m.task_status) || m.task_status;
+  const taskStatusDetail = cancelCtx && taskStatusText ? taskStatusText + " · " + cancelCtx.label : taskStatusText;
   modal(m.name,fields([
     [t("member.field.role"),roleBadge(m.role)],[t("member.field.phase"),labelOf(m.phase) || m.phase],[t("member.field.responsibility"),m.responsibility],[t("member.field.sessionState"),observedSessionState(m)],
     [t("member.field.observedAt"),date(m.observation_time || m.last_observed_at)],[t("member.field.task"),m.task_title || m.task],
-    [t("member.field.taskStatus"),labelOf(m.task_status) || m.task_status],[t("member.field.attemptStatus"),labelOf(m.attempt_status) || m.attempt_status],
+    [t("member.field.taskStatus"),taskStatusDetail],[t("member.field.attemptStatus"),labelOf(m.attempt_status) || m.attempt_status],
     [t("member.field.lastReport"),date(m.last_report_at)],[t("member.field.kind"),m.kind],[t("member.field.provider"),m.provider],
     [t("member.field.configuredModel"),m.configured_model],[t("member.field.reportedModel"),m.reported_model],[t("member.field.reasoningEffort"),effortBadge(m.reasoning_effort)],
     [t("member.field.totalTokens"),tokens?.available ? tokens.known_sum+(tokens.complete?"":t("member.field.partialRecords")) : null],
@@ -1449,23 +1480,39 @@ function memberAlertInfo(m) {
   }
   return null;
 }
+function memberPhaseCell(m) {
+  const cell = el("div", null, "member-phase-cell");
+  cell.append(status(m.phase));
+  return cell;
+}
 function memberTaskStatusCell(m) {
   const alert = memberAlertInfo(m);
-  if (!alert) return status(m.task_status);
+  const cancelCtx = memberCancelContextInfo(m);
+  if (!alert && !cancelCtx) return status(m.task_status);
   const box = el("div", null, "member-status-cell");
-  const badge = status(m.task_status || alert.kind);
-  badge.classList.add("attention-pulse");
-  box.append(badge, el("small", alert.text, "member-alert-hint " + alert.tone));
+  const badge = status(m.task_status || (alert && alert.kind));
+  if (alert) {
+    badge.classList.add("attention-pulse");
+    box.append(badge, el("small", alert.text, "member-alert-hint " + alert.tone));
+  } else {
+    box.append(badge);
+  }
+  if (cancelCtx) {
+    const note = el("small", cancelCtx.label, "muted member-cancel-context");
+    if (cancelCtx.hint) note.setAttribute("title", cancelCtx.hint);
+    box.append(note);
+  }
   return box;
 }
 function membersTable(members, emptyMessage) {
   return table([
-    t("members.col.member"),t("members.col.role"),t("members.col.session"),t("members.col.task"),
+    t("members.col.member"),t("members.col.role"),t("members.col.phase"),t("members.col.session"),t("members.col.task"),
     t("members.col.taskStatus"),t("members.col.model"),t("members.col.effort"),t("members.col.lastUpdate")
   ], members.map(m => [
     button(m.name,()=>memberDetails(m),"link"),
     roleBadge(m.role),
-    el("span",latestState(m),"session-label"),
+    memberPhaseCell(m),
+    el("span",observedSessionState(m),"session-label"),
     el("span",m.task_title || t("members.unlinkedTask"),"task-preview"),
     memberTaskStatusCell(m),
     el("code",m.model || t("common.unreported")),
@@ -1500,9 +1547,11 @@ function membersPanel(members) {
     const filtered = members.filter(m => {
       if (memberScope === "active" && !isMemberActive(m)) return false;
       if (!q) return true;
+      const cancelCtx = memberCancelContextInfo(m);
       const hay = [
         m.name, m.role, normalizeRole(m.role).label, m.phase, labelOf(m.phase), m.model, m.configured_model,
-        m.reasoning_effort, m.task_title, m.task, m.task_status, labelOf(m.task_status)
+        m.reasoning_effort, m.task_title, m.task, m.task_status, labelOf(m.task_status),
+        m.task_cancel_context, cancelCtx && cancelCtx.label, cancelCtx && cancelCtx.hint
       ].filter(Boolean).join(" ").toLowerCase();
       return hay.includes(q);
     });

@@ -268,6 +268,11 @@ try:  # Phase 3 role presets; kept optional for a stale bundled core.
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _role_presets = None
 
+try:  # Direct-workspace audited closure; kept optional for a stale bundled core.
+    from teamcraft import direct_acceptance as _direct_acceptance  # noqa: E402
+except (ImportError, AttributeError):  # pragma: no cover - only with a stale bundled core
+    _direct_acceptance = None
+
 
 STATE_VERSION = 1
 RUNTIME_DIRECTORY_NAME = ".teamcraft"
@@ -5755,6 +5760,10 @@ def _finish_member_operation(args: argparse.Namespace) -> int:
         store.release_lease(lease)
     output = member_output(state, member, agent)
     output["pane_closed"] = False
+    if phase == "completed" and member.get("task_id"):
+        guidance = _complete_task_guidance(store, str(member["task_id"]))
+        if guidance is not None:
+            output.update(guidance)
     print(json.dumps(output, ensure_ascii=False, sort_keys=True))
     return 0
 
@@ -9450,6 +9459,209 @@ def diagnostics_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def _require_direct_acceptance_core() -> None:
+    missing = [
+        name
+        for name in (
+            "inspect_direct_acceptance",
+            "record_direct_review",
+            "accept_direct_workspace",
+            "submit_worker_report",
+        )
+        if not callable(getattr(_adapter, name, None))
+    ]
+    if _direct_acceptance is None or missing:
+        raise TeamctlError(
+            "the resolved TeamCraft core does not support audited direct-workspace"
+            f" acceptance (missing: {', '.join(missing) or 'teamcraft.direct_acceptance'});"
+            " refresh the bundled core with `bash scripts/install.sh --force`"
+        )
+
+
+def _complete_task_guidance(store: StateStore, task_id: str) -> dict[str, Any] | None:
+    """Return non-breaking post-complete guidance for the completed member's Task."""
+    helper = getattr(_adapter, "complete_task_guidance", None)
+    if not callable(helper):
+        return None
+    conn = _open_readonly_diagnostics_db(store)
+    try:
+        project_id = _adapter.project_id_for_root(conn, str(store.project_root))
+        if not project_id:
+            return None
+        return helper(conn, project_id, task_id)
+    except (_CoreError, sqlite3.Error):
+        return None
+    finally:
+        conn.close()
+
+
+def _resolve_direct_actor_identity(store: StateStore, actor: str) -> str:
+    """Resolve and verify canonical actor identity (strict CEO check for --actor ceo)."""
+    if not isinstance(actor, str) or not actor.strip():
+        raise TeamctlError("--actor must not be blank")
+    actor_clean = actor.strip()
+    if actor_clean.lower() == "ceo" or actor_clean.lower().startswith("ceo:"):
+        if os.environ.get("HERDR_ENV") or os.environ.get("HERDR_SOCKET_PATH"):
+            canonical, _ = _cloud_decide_ceo_identity(store)
+        else:
+            conn = store._connect()
+            try:
+                project_id = _adapter.project_id_for_root(conn, str(store.project_root))
+                if project_id is None:
+                    raise TeamctlError("runtime Project row is missing; CEO identity cannot be verified")
+                try:
+                    init = _adapter.require_ceo_initialized(
+                        conn, project_id, allow_live_process=True,
+                    )
+                except _adapter.RuntimeAdapterError as exc:
+                    raise TeamctlError(str(exc)) from exc
+            finally:
+                conn.close()
+            if not init.teamcraft_session_id:
+                raise TeamctlError("initialized CEO session id is missing")
+            canonical = f"ceo:{init.teamcraft_session_id}"
+        if actor_clean.lower().startswith("ceo:") and actor_clean != canonical:
+            raise TeamctlError(
+                f"CEO identity {actor_clean!r} does not match initialized CEO session {canonical!r}"
+            )
+        return canonical
+    return actor_clean
+
+
+def _read_report_file(path_str: str) -> str:
+    path = Path(path_str)
+    if not path.is_file():
+        raise TeamctlError(f"--report-file does not exist or is not a file: {path_str}")
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise TeamctlError(f"failed to read --report-file {path_str!r}: {exc}") from exc
+
+
+def direct_status(args: argparse.Namespace) -> int:
+    """direct-status: strictly read-only preflight for direct-workspace acceptance."""
+    _require_direct_acceptance_core()
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    conn = _open_readonly_diagnostics_db(store)
+    try:
+        project_id = _adapter.project_id_for_root(conn, str(root))
+        if not project_id:
+            raise TeamctlError(
+                "no TeamCraft project found in runtime database for this workspace root"
+            )
+        try:
+            result = _adapter.inspect_direct_acceptance(conn, project_id, args.task_id)
+        except _CoreError as exc:
+            raise _core_refusal(exc) from exc
+    finally:
+        conn.close()
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def direct_review(args: argparse.Namespace) -> int:
+    """direct-review: record audited independent review evidence for a direct-workspace Task."""
+    _require_direct_acceptance_core()
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = store.ensure_project()
+    recorded_by = _resolve_direct_actor_identity(store, args.actor)
+    report_json = _read_report_file(args.report_file) if args.report_file else None
+    lease = store.acquire_lease("direct-review", 60)
+    try:
+        conn = store._connect()
+        try:
+            result = _adapter.record_direct_review(
+                conn,
+                project_id,
+                args.task_id,
+                expected_version=args.expected_version,
+                actor=args.actor,
+                reason=args.reason,
+                evidence=args.evidence,
+                verifier_task_id=args.verifier_task_id,
+                commit_sha=args.commit_sha,
+                report_source=args.report_source,
+                report_json=report_json,
+                reviewer_identity=args.reviewer_identity,
+                recorded_by=recorded_by,
+                idempotency_key=args.idempotency_key,
+                lease=lease,
+            )
+        except _CoreError as exc:
+            raise _core_refusal(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def direct_accept(args: argparse.Namespace) -> int:
+    """direct-accept: approve a reviewed direct-workspace Task (verifying -> done)."""
+    _require_direct_acceptance_core()
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = store.ensure_project()
+    approver_identity = _resolve_direct_actor_identity(store, args.actor)
+    lease = store.acquire_lease("direct-accept", 60)
+    try:
+        conn = store._connect()
+        try:
+            result = _adapter.accept_direct_workspace(
+                conn,
+                project_id,
+                args.task_id,
+                expected_version=args.expected_version,
+                review_id=args.review_id,
+                evidence_digest=args.evidence_digest,
+                actor=args.actor,
+                reason=args.reason,
+                approver_identity=approver_identity,
+                idempotency_key=args.idempotency_key,
+                lease=lease,
+            )
+        except _CoreError as exc:
+            raise _core_refusal(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def worker_report_submit(args: argparse.Namespace) -> int:
+    """worker-report-submit: persist a validated WorkerReport for an active Attempt."""
+    _require_direct_acceptance_core()
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = store.ensure_project()
+    report_json = _read_report_file(args.report_file)
+    lease = store.acquire_lease("worker-report-submit", 60)
+    try:
+        conn = store._connect()
+        try:
+            result = _adapter.submit_worker_report(
+                conn,
+                project_id,
+                args.attempt_id,
+                report_json,
+                idempotency_key=args.idempotency_key,
+                lease=lease,
+            )
+        except _CoreError as exc:
+            raise _core_refusal(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 def add_cwd(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--cwd", help="project root containing .teamcraft")
 
@@ -10338,6 +10550,62 @@ def build_parser() -> argparse.ArgumentParser:
         help="optional project id to scope the events section",
     )
     diag_parser.set_defaults(handler=diagnostics_cmd)
+
+    # Audited direct-workspace closure & worker-report submission
+    direct_status_parser = commands.add_parser(
+        "direct-status",
+        help="read-only preflight check for audited direct-workspace acceptance",
+    )
+    add_cwd(direct_status_parser)
+    direct_status_parser.add_argument("--task-id", required=True)
+    direct_status_parser.set_defaults(handler=direct_status)
+
+    direct_review_parser = commands.add_parser(
+        "direct-review",
+        help="record audited independent review evidence for a direct-workspace Task",
+    )
+    add_cwd(direct_review_parser)
+    direct_review_parser.add_argument("--task-id", required=True)
+    direct_review_parser.add_argument("--expected-version", required=True, type=int)
+    direct_review_parser.add_argument("--actor", required=True)
+    direct_review_parser.add_argument("--reason", required=True)
+    direct_review_parser.add_argument("--evidence", required=True)
+    direct_review_parser.add_argument("--commit-sha", default=None)
+    direct_review_parser.add_argument("--verifier-task-id", default=None)
+    direct_review_parser.add_argument(
+        "--report-source",
+        default="recorded",
+        choices=("recorded", "historical", "reverified"),
+    )
+    direct_review_parser.add_argument("--report-file", default=None)
+    direct_review_parser.add_argument("--reviewer-identity", default=None)
+    direct_review_parser.add_argument("--idempotency-key", required=True)
+    direct_review_parser.set_defaults(handler=direct_review)
+
+    direct_accept_parser = commands.add_parser(
+        "direct-accept",
+        help="approve a reviewed direct-workspace Task and transition verifying -> done",
+    )
+    add_cwd(direct_accept_parser)
+    direct_accept_parser.add_argument("--task-id", required=True)
+    direct_accept_parser.add_argument("--expected-version", required=True, type=int)
+    direct_accept_parser.add_argument("--review-id", required=True)
+    direct_accept_parser.add_argument("--evidence-digest", required=True)
+    direct_accept_parser.add_argument("--actor", required=True)
+    direct_accept_parser.add_argument("--reason", required=True)
+    direct_accept_parser.add_argument("--idempotency-key", required=True)
+    direct_accept_parser.set_defaults(handler=direct_accept)
+
+    worker_report_parser = commands.add_parser(
+        "worker-report-submit",
+        help="persist a validated WorkerReport JSON file for an active Attempt",
+    )
+    add_cwd(worker_report_parser)
+    worker_report_parser.add_argument("--attempt-id", required=True)
+    worker_report_parser.add_argument("--report-file", required=True)
+    worker_report_parser.add_argument("--idempotency-key", required=True)
+    worker_report_parser.set_defaults(handler=worker_report_submit)
+
     return parser
 
 

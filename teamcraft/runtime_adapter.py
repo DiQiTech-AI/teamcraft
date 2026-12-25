@@ -53,6 +53,7 @@ from . import harness_usage, storage as _storage
 from . import verification
 from . import worktrees
 from . import delivery
+from . import direct_acceptance
 from . import events
 from .clock import Clock
 from .errors import ConflictError, IllegalTransitionError, NotFoundError, TeamCraftError, ValidationError
@@ -3573,3 +3574,264 @@ def cancel_unoccupied_task(
             "execution": "applied",
             "replayed": False,
         }
+
+
+# ---------------------------------------------------------------------------
+# Audited direct-workspace closure & worker-report submission
+# ---------------------------------------------------------------------------
+
+KIND_WORKER_REPORT_SUBMIT = "worker.report_submit"
+
+
+def inspect_direct_acceptance(
+    conn: Any, project_id: str, task_id: str
+) -> dict[str, Any]:
+    """Strictly read-only preflight inspection for direct-workspace acceptance."""
+    return direct_acceptance.inspect_direct_acceptance(
+        conn, project_id, task_id
+    ).to_dict()
+
+
+def record_direct_review(
+    conn: TeamCraftConnection,
+    project_id: str,
+    task_id: str,
+    *,
+    expected_version: int,
+    actor: str,
+    reason: str,
+    evidence: str,
+    verifier_task_id: str | None = None,
+    commit_sha: str | None = None,
+    report_source: str = "recorded",
+    report_json: str | dict[str, Any] | None = None,
+    reviewer_identity: str | None = None,
+    recorded_by: str | None = None,
+    idempotency_key: str,
+    lease: leader.Lease,
+    run_git: Any = None,
+    clock: Clock | None = None,
+) -> dict[str, Any]:
+    """Record an independent direct-workspace review under Project Leader Lease."""
+    return direct_acceptance.record_direct_review(
+        conn,
+        project_id,
+        task_id,
+        expected_version=expected_version,
+        actor=actor,
+        reason=reason,
+        evidence=evidence,
+        verifier_task_id=verifier_task_id,
+        commit_sha=commit_sha,
+        report_source=report_source,
+        report_json=report_json,
+        reviewer_identity=reviewer_identity,
+        recorded_by=recorded_by,
+        idempotency_key=idempotency_key,
+        lease=lease,
+        run_git=run_git,
+        clock=clock,
+    ).to_dict()
+
+
+def accept_direct_workspace(
+    conn: TeamCraftConnection,
+    project_id: str,
+    task_id: str,
+    *,
+    expected_version: int,
+    review_id: str,
+    evidence_digest: str,
+    actor: str,
+    reason: str,
+    approver_identity: str | None = None,
+    idempotency_key: str,
+    lease: leader.Lease,
+    clock: Clock | None = None,
+) -> dict[str, Any]:
+    """Approve a reviewed direct-workspace Task and CAS verifying -> done."""
+    return direct_acceptance.accept_direct_workspace(
+        conn,
+        project_id,
+        task_id,
+        expected_version=expected_version,
+        review_id=review_id,
+        evidence_digest=evidence_digest,
+        actor=actor,
+        reason=reason,
+        approver_identity=approver_identity,
+        idempotency_key=idempotency_key,
+        lease=lease,
+        clock=clock,
+    ).to_dict()
+
+
+def submit_worker_report(
+    conn: TeamCraftConnection,
+    project_id: str,
+    attempt_id: str,
+    report_json: str | dict[str, Any],
+    *,
+    idempotency_key: str,
+    lease: leader.Lease,
+    clock: Clock | None = None,
+) -> dict[str, Any]:
+    """Persist a validated WorkerReport for an active Attempt under Project Leader Lease."""
+    from .errors import IdempotencyConflictError
+
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise ValidationError("idempotency_key must not be blank")
+    key = idempotency_key.strip()
+    if len(key) > 256:
+        raise ValidationError("idempotency_key exceeds 256 characters")
+
+    parsed = worker_reports.parse_worker_report(report_json)
+    if parsed["attempt_id"] != attempt_id:
+        raise ValidationError(
+            f"report attempt_id {parsed['attempt_id']!r} does not match --attempt-id {attempt_id!r}"
+        )
+
+    fingerprint = {
+        "project_id": project_id,
+        "attempt_id": attempt_id,
+        "task_id": parsed["task_id"],
+        "report_digest": parsed["report_digest"],
+    }
+    is_final = parsed["report_kind"] == "final"
+
+    with _tx(conn):
+        leader.require_project_lease(conn, lease, project_id, clock=clock)
+        existing = conn.execute(
+            "SELECT id, kind, state, payload_json, result_json FROM commands WHERE idempotency_key = ?",
+            (key,),
+        ).fetchone()
+        if existing is not None:
+            cmd_id, cmd_kind, cmd_state, cmd_payload_raw, cmd_result_raw = (
+                str(existing[0]), str(existing[1]), str(existing[2]),
+                str(existing[3]), None if existing[4] is None else str(existing[4]),
+            )
+            if cmd_kind != KIND_WORKER_REPORT_SUBMIT:
+                raise IdempotencyConflictError(
+                    f"idempotency_key {key!r} already belongs to command kind {cmd_kind!r}",
+                    idempotency_key=key, existing_command_id=cmd_id,
+                )
+            try:
+                stored_payload = json.loads(cmd_payload_raw)
+            except (TypeError, ValueError) as exc:
+                raise ConflictError(f"stored command payload malformed: {exc}") from exc
+            if stored_payload != fingerprint:
+                raise IdempotencyConflictError(
+                    f"idempotency_key {key!r} was already used for a different worker report",
+                    idempotency_key=key, existing_command_id=cmd_id,
+                )
+            if cmd_state == "confirmed":
+                res = json.loads(cmd_result_raw or "{}")
+                res["replayed"] = True
+                res["command_id"] = cmd_id
+                return res
+            raise IllegalTransitionError(
+                f"worker.report_submit command {cmd_id} is in state {cmd_state!r}",
+                entity="command", current=cmd_state, event=KIND_WORKER_REPORT_SUBMIT,
+            )
+
+        attempt = domain.get_attempt(conn, attempt_id)
+        task = domain.get_task(conn, attempt.task_id)
+        if task.project_id != project_id:
+            raise ValidationError(f"attempt {attempt_id} does not belong to project {project_id}")
+
+        evidence_env = _canonical_json(
+            {
+                "project_id": project_id,
+                "task_id": task.id,
+                "task_version": task.version,
+                "attempt_id": attempt.id,
+                "attempt_no": attempt.attempt_no,
+                "digest": parsed["report_digest"],
+            }
+        )
+        submission = command_core.submit_command(
+            conn,
+            idempotency_key=key,
+            kind=KIND_WORKER_REPORT_SUBMIT,
+            payload_json=_canonical_json(fingerprint),
+            evidence_json=evidence_env,
+            clock=clock,
+        )
+        cmd = submission.command
+        if cmd.state != "pending":
+            raise IllegalTransitionError(
+                f"worker.report_submit command {cmd.id} is in state {cmd.state!r}",
+                entity="command", current=cmd.state, event=KIND_WORKER_REPORT_SUBMIT,
+            )
+        command_core.claim_command(conn, cmd.id, clock=clock)
+        progress = worker_reports.record_worker_report(conn, parsed, clock=clock)
+        result_obj = {
+            "project_id": project_id,
+            "task_id": progress.task_id,
+            "attempt_id": progress.attempt_id,
+            "task_version": progress.task_version,
+            "brief_digest": progress.brief_digest,
+            "report_kind": parsed["report_kind"],
+            "outcome": parsed.get("outcome"),
+            "milestone_id": progress.milestone_id,
+            "report_digest": progress.report_digest,
+            "artifact_digest": progress.artifact_digest,
+            "recorded_at": progress.recorded_at,
+            "command_id": cmd.id,
+            "replayed": False,
+        }
+        command_core.confirm_command(
+            conn,
+            cmd.id,
+            result_json=_canonical_json(result_obj),
+            clock=clock,
+        )
+        leader.require_project_lease(conn, lease, project_id, clock=clock)
+
+    if is_final and not conn.in_transaction:
+        harness_usage.drain_terminal_usage(
+            conn, project_id, sessions_root=harness_usage.default_sessions_root(),
+            clock=clock,
+        )
+    return result_obj
+
+
+def complete_task_guidance(
+    conn: Any, project_id: str, task_id: str
+) -> dict[str, Any] | None:
+    """Return non-breaking post-complete task status & next_actions guidance."""
+    try:
+        task = domain.get_task(conn, task_id)
+    except (NotFoundError, ValidationError):
+        return None
+    if task.project_id != project_id:
+        return None
+    try:
+        policy = json.loads(task.execution_policy_json or "{}")
+    except (TypeError, ValueError):
+        policy = {}
+    delivery_mode = policy.get("delivery") if isinstance(policy, dict) else None
+    next_actions: list[str] = []
+    if task.status == "verifying":
+        if delivery_mode == "local_only":
+            next_actions = ["delivery-status", "ship-evidence", "delivery-accept"]
+        elif delivery_mode == "direct_pr":
+            next_actions = ["pr-prepare", "pr-status", "pr-approval", "pr-merge"]
+        else:
+            inspection = direct_acceptance.inspect_direct_acceptance(
+                conn, project_id, task_id
+            )
+            if inspection.m4_evidence_present:
+                next_actions = ["delivery-status", "ship-evidence", "delivery-accept"]
+            else:
+                if not inspection.worker_report_present:
+                    next_actions.append("MISSING_FINAL_REPORT")
+                next_actions.extend(["direct-status", "direct-review", "direct-accept"])
+                if task.kind == "scout" and inspection.worker_report_present:
+                    next_actions.append("complete --accept-report")
+    return {
+        "task_id": task.id,
+        "task_status": task.status,
+        "task_version": task.version,
+        "next_actions": next_actions,
+    }

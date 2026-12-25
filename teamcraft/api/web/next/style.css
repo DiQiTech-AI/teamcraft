@@ -990,10 +990,23 @@ tbody tr:last-child td {
   animation: attention-dot-pulse 1.5s ease-in-out infinite;
 }
 
+.member-phase-cell {
+  white-space: nowrap;
+}
+
 .member-status-cell {
   display: grid;
   gap: 0.22rem;
   justify-items: start;
+}
+
+.member-cancel-context {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+  color: var(--muted);
 }
 
 .member-alert-hint {

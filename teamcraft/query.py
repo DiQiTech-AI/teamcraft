@@ -1113,6 +1113,79 @@ def _task_breakdown(tasks: Any) -> dict[str, int]:
     }
 
 
+_HISTORICAL_ARCHIVE_REASON_PREFIXES = (
+    "historical_delivery_record_closed:",
+    "historical_review_record_closed:",
+)
+_ABANDONED_REASON_PREFIX = "released_assignment_abandoned:"
+
+
+def _classify_task_cancel_context(
+    task_id: str,
+    task_version: int | None,
+    payload_raw: Any,
+) -> str | None:
+    """Derive a closed-enum cancel context from one ``task.cancelled`` payload."""
+    try:
+        payload = json.loads(str(payload_raw))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("status") != "cancelled":
+        return None
+    if "task_id" in payload and payload.get("task_id") != task_id:
+        return None
+    if "version" in payload:
+        ev_version = payload.get("version")
+        if (
+            task_version is None
+            or isinstance(ev_version, bool)
+            or not isinstance(ev_version, int)
+            or ev_version != task_version
+        ):
+            return None
+    reason = payload.get("reason")
+    if not isinstance(reason, str):
+        return None
+    if (
+        payload.get("previous_status") == "verifying"
+        and reason.startswith(_HISTORICAL_ARCHIVE_REASON_PREFIXES)
+    ):
+        return "historical_archive"
+    if reason.startswith(_ABANDONED_REASON_PREFIX):
+        return "abandoned"
+    return None
+
+
+def _batch_task_cancel_contexts(
+    conn: sqlite3.Connection,
+    project_id: str,
+    cancelled_tasks: dict[str, int | None],
+) -> dict[str, str | None]:
+    """Batch-derive ``task_cancel_context`` from the latest ``task.cancelled`` event."""
+    if not cancelled_tasks:
+        return {}
+    task_ids = sorted(cancelled_tasks)
+    placeholders = ", ".join("?" for _ in task_ids)
+    rows = conn.execute(
+        "SELECT task_id, payload_json FROM events"
+        f" WHERE project_id = ? AND kind = 'task.cancelled' AND task_id IN ({placeholders})"
+        " ORDER BY seq DESC",
+        (project_id, *task_ids),
+    ).fetchall()
+    contexts: dict[str, str | None] = {}
+    for ev_task_id, payload_raw in rows:
+        if ev_task_id in contexts:
+            continue
+        contexts[ev_task_id] = _classify_task_cancel_context(
+            str(ev_task_id),
+            cancelled_tasks.get(str(ev_task_id)),
+            payload_raw,
+        )
+    return contexts
+
+
 class QueryService:
     """Read-only snapshot queries over the TeamCraft core database."""
 
@@ -1849,10 +1922,17 @@ class QueryService:
             total = conn.execute("SELECT COUNT(*) " + scope, params).fetchone()[0]
             columns = ", ".join("m." + col.strip() for col in _MEMBER_COLUMNS.split(","))
             rows = conn.execute(
-                f"SELECT {columns}, t.title AS task_title, t.status AS task_status " + scope
+                f"SELECT {columns}, t.title AS task_title, t.status AS task_status,"
+                " t.version AS task_version " + scope
                 + " ORDER BY m.created_at, m.name LIMIT ? OFFSET ?",
                 (*params, page_limit, page_offset),
             ).fetchall()
+            cancelled_tasks = {
+                str(row["task_id"]): (None if row["task_version"] is None else int(row["task_version"]))
+                for row in rows
+                if row["task_status"] == "cancelled" and row["task_id"] is not None
+            }
+            cancel_contexts = _batch_task_cancel_contexts(conn, project_id, cancelled_tasks)
             team = conn.execute("SELECT team_id FROM runtime_meta WHERE project_root=?",
                                 (project["repo_path"],)).fetchone()
             timestamp, observations = (_console_observations(
@@ -1971,6 +2051,11 @@ class QueryService:
                     reasoning_effort=effort,
                     effort_source=effort_source,
                     task_status=row["task_status"],
+                    task_cancel_context=(
+                        cancel_contexts.get(str(row["task_id"]))
+                        if row["task_status"] == "cancelled" and row["task_id"] is not None
+                        else None
+                    ),
                     usage=(None if degraded
                            else self._usage_totals_dto(usage.UsageTotals.compute(records))),
                     **_text_field(row["task_title"], MAX_TITLE_BYTES, "task_title"),
