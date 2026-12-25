@@ -2184,8 +2184,12 @@ section.stage.card {
   *,
   *::before,
   *::after {
+    transition-duration: 0.01ms !important;
+  }
+
+  dialog#detail[open],
+  .toast {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
   }
 }

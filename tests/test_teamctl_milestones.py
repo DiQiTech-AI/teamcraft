@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -333,32 +334,33 @@ class TeamctlMilestonesTests(unittest.TestCase):
         # L12, L15
         self._init_project()
 
-        # Combining --milestone and --scheduled-task-id is rejected immediately
-        code, _out, err = self._run(
-            "launch", "--cwd", str(self.root),
-            "--role", "developer",
-            "--name", "dev_a",
-            "--route",
-            "--scheduled-task-id", "task-123",
-            "--milestone", "ms-123",
-        )
-        self.assertNotEqual(code, 0)
-        self.assertIn("--scheduled-task-id", err)
-
-        # Invalid milestone on ordinary launch fails BEFORE split_for_member is ever called
-        with mock.patch.object(self.teamctl, "split_for_member") as split_mock:
+        with mock.patch.dict(os.environ, {"HERDR_ENV": "1"}):
+            # Combining --milestone and --scheduled-task-id is rejected immediately
             code, _out, err = self._run(
                 "launch", "--cwd", str(self.root),
                 "--role", "developer",
-                "--kind", "codex",
-                "--name", "dev_b",
-                "--ownership", "teamcraft/query.py",
-                "--milestone", "ms-does-not-exist",
-                "--task", "Work on query",
+                "--name", "dev_a",
+                "--route",
+                "--scheduled-task-id", "task-123",
+                "--milestone", "ms-123",
             )
             self.assertNotEqual(code, 0)
-            self.assertIn("milestone", err.lower())
-            split_mock.assert_not_called()
+            self.assertIn("--scheduled-task-id", err)
+
+            # Invalid milestone on ordinary launch fails BEFORE split_for_member is ever called
+            with mock.patch.object(self.teamctl, "split_for_member") as split_mock:
+                code, _out, err = self._run(
+                    "launch", "--cwd", str(self.root),
+                    "--role", "developer",
+                    "--kind", "codex",
+                    "--name", "dev_b",
+                    "--ownership", "teamcraft/query.py",
+                    "--milestone", "ms-does-not-exist",
+                    "--task", "Work on query",
+                )
+                self.assertNotEqual(code, 0)
+                self.assertIn("milestone", err.lower())
+                split_mock.assert_not_called()
 
     def test_reserve_member_assigns_milestone_atomically(self) -> None:
         # L13, L14: reserve_member binds milestone in same tx; invalid milestone rolls back member+task

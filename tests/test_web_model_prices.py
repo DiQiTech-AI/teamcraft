@@ -633,12 +633,12 @@ class NextModelPricesE2ETests(_ModelPricesE2EBase):
             u1["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 300_000
         )
 
-        # Verify Next Usage view shows recalculated ~$0.3000 in grouped cost columns & details
+        # Verify Next Usage view shows recalculated ~$0.30 in grouped cost columns & details
         self.page.click_css('#nav button[data-view="usage"]')
         self.page.wait(
-            "__e2e.mainText().indexOf('~$0.3000') !== -1 && "
+            "__e2e.mainText().indexOf('~$0.30') !== -1 && "
             "__e2e.mainText().indexOf('300000 microunits') !== -1",
-            what="Next Usage tab shows recalculated ~$0.3000 estimated cost columns",
+            what="Next Usage tab shows recalculated ~$0.30 estimated cost columns",
         )
         self.page.click_css('#nav button[data-view="prices"]')
         self.page.wait(
@@ -673,9 +673,9 @@ class NextModelPricesE2ETests(_ModelPricesE2EBase):
         )
         self.page.click_css('#nav button[data-view="usage"]')
         self.page.wait(
-            "__e2e.mainText().indexOf('~$0.0960') !== -1 && "
+            "__e2e.mainText().indexOf('~$0.10') !== -1 && "
             "__e2e.mainText().indexOf('96000 microunits') !== -1",
-            what="Next Usage tab restored to ~$0.0960 after Reset",
+            what="Next Usage tab restored to ~$0.10 after Reset",
         )
         self._assert_no_browser_errors()
 

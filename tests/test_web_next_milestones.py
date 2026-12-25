@@ -69,6 +69,38 @@ class MilestonesWebStaticTests(unittest.TestCase):
                 self.assertNotIn(sink, text, f"forbidden sink {sink!r} in {asset}")
             self.assertIsNone(re.search(r"https?://", text), f"external URL in {asset}")
 
+    def test_reduced_motion_preserves_live_pulse_animations(self) -> None:
+        css = _read_next("style.css")
+        marker = "@media (prefers-reduced-motion: reduce)"
+        self.assertIn(marker, css)
+        start = css.index(marker)
+        brace_open = css.index("{", start)
+        depth = 0
+        end = brace_open
+        for idx in range(brace_open, len(css)):
+            if css[idx] == "{":
+                depth += 1
+            elif css[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = idx + 1
+                    break
+        media_block = css[brace_open + 1 : end - 1]
+        for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", media_block):
+            selector = rule_match.group(1)
+            body = rule_match.group(2)
+            if "*" in selector:
+                self.assertNotIn(
+                    "animation-duration",
+                    body,
+                    "prefers-reduced-motion must not override animation-duration on global * selector",
+                )
+                self.assertNotIn(
+                    "animation-iteration-count",
+                    body,
+                    "prefers-reduced-motion must not override animation-iteration-count on global * selector",
+                )
+
     def test_i18n_symmetry_placeholders_and_no_runtime_cjk(self) -> None:
         js = _read_next("app.js")
         zh_start = js.index("zh: {")
@@ -440,9 +472,27 @@ class MilestonesAndDependenciesChromeE2ETests(m306._E2EBase):
         # Overview renders the live topology panel and SVG
         self.page.wait(
             "document.querySelector('#main .topo-card') !== null && "
-            "document.querySelector('#main .topo-svg') !== null",
-            what="overview topology card and SVG rendered",
+            "document.querySelector('#main .topo-svg') !== null && "
+            "document.querySelector('#main .topo-pulse-ring') !== null",
+            what="overview topology card, SVG, and working pulse ring rendered",
         )
+
+        pulse_style = self.page.js(
+            "(() => {"
+            " const el = document.querySelector('#main .topo-pulse-ring');"
+            " if (!el) return null;"
+            " const cs = getComputedStyle(el);"
+            " return {"
+            "   animationName: cs.animationName,"
+            "   animationIterationCount: cs.animationIterationCount,"
+            "   animationDuration: cs.animationDuration,"
+            " };"
+            "})()"
+        )
+        self.assertIsNotNone(pulse_style)
+        self.assertEqual(pulse_style["animationName"], "topo-pulse")
+        self.assertEqual(pulse_style["animationIterationCount"], "infinite")
+        self.assertGreaterEqual(float(pulse_style["animationDuration"].rstrip("s")), 1.0)
 
         # Members (agents) view keeps members table and relation panel, omits live topology
         self.page.click_css('#nav button[data-view="agents"]')

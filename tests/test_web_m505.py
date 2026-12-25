@@ -202,9 +202,12 @@ class UsageConsoleM505Tests(unittest.TestCase):
         if node is None:
             self.skipTest("node unavailable")
         next_js = (WEB_ROOT / "next" / "app.js").read_text(encoding="utf-8")
+        fmt_sig = "function formatUsdAmount(microunits) {"
+        fmt_start = next_js.index(fmt_sig)
+        fmt_src = next_js[fmt_start:next_js.index("\n}", fmt_start) + 2]
         sig = "function usageCostText(totals) {"
         start = next_js.index(sig)
-        fn_src = next_js[start:next_js.index("\n}", start) + 2]
+        fn_src = fmt_src + "\n" + next_js[start:next_js.index("\n}", start) + 2]
         script = (
             """
 const DICT = {
@@ -285,10 +288,10 @@ console.log(JSON.stringify(out));
         )
         self.assertEqual(proc.returncode, 0, f"{proc.stdout}\n{proc.stderr}")
         res = json.loads(proc.stdout)
-        self.assertIn("USD ~$0.0960", res["en"]["completeUsd"])
+        self.assertIn("USD ~$0.10", res["en"]["completeUsd"])
         self.assertIn("(estimated)", res["en"]["completeUsd"])
         self.assertIn("（预估）", res["zh"]["completeUsd"])
-        self.assertIn("~$0.000012", res["en"]["tinyUsd"])
+        self.assertIn("~$0.00", res["en"]["tinyUsd"])
         self.assertIn("partial estimate, 2/3", res["en"]["partialEst"])
         self.assertIn("部分预估，2/3", res["zh"]["partialEst"])
         self.assertIn("USD 250", res["en"]["reportedPriority"])
