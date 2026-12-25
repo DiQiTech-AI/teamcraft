@@ -1070,6 +1070,49 @@ def _strict_usage_rows(
             + [(r, None) for r in missing])
 
 
+_DONE_TASK_STATUSES = frozenset({"done"})
+_IN_PROGRESS_TASK_STATUSES = frozenset({"running", "verifying", "ready_to_merge"})
+_PENDING_TASK_STATUSES = frozenset({"pending", "ready", "draft"})
+_ATTENTION_TASK_STATUSES = frozenset({"blocked", "failed", "needs_human"})
+_CANCELLED_TASK_STATUSES = frozenset({"cancelled"})
+
+
+def _task_breakdown(tasks: Any) -> dict[str, int]:
+    """Classify tasks into mutually-exclusive delivery buckets plus effective progress."""
+    done = 0
+    in_progress = 0
+    pending = 0
+    attention = 0
+    cancelled = 0
+    for task in tasks:
+        status = task["status"]
+        if status in _DONE_TASK_STATUSES:
+            done += 1
+        elif status in _IN_PROGRESS_TASK_STATUSES:
+            in_progress += 1
+        elif status in _PENDING_TASK_STATUSES:
+            pending += 1
+        elif status in _CANCELLED_TASK_STATUSES:
+            cancelled += 1
+        elif status in _ATTENTION_TASK_STATUSES:
+            attention += 1
+        else:
+            attention += 1
+    total = done + in_progress + pending + attention + cancelled
+    effective_total = total - cancelled
+    remaining = effective_total - done
+    return {
+        "total": total,
+        "done": done,
+        "in_progress": in_progress,
+        "pending": pending,
+        "attention": attention,
+        "cancelled": cancelled,
+        "effective_total": effective_total,
+        "remaining": remaining,
+    }
+
+
 class QueryService:
     """Read-only snapshot queries over the TeamCraft core database."""
 
@@ -1248,7 +1291,7 @@ class QueryService:
         }
 
     def list_milestones(self, project_id: str) -> dict[str, Any]:
-        """Return project-plan milestones with task progress and DAG edges.
+        """Return project-plan milestones with task progress, breakdown, and DAG edges.
 
         This projection intentionally derives counts from the task authority,
         never from agent liveness or attempt state.
@@ -1258,24 +1301,50 @@ class QueryService:
             conn.execute("BEGIN")
             self._require_project(conn, project_id)
             stages = milestones.project_milestones(conn, project_id)
-            tasks = {
-                task_id: {"id": task_id, "title": _clip_bytes(title, MAX_TITLE_BYTES)[0],
-                          "status": state, "depends_on": [], "required_by": []}
-                for task_id, title, state in conn.execute(
-                    "SELECT id, title, status FROM tasks WHERE project_id=?", (project_id,)
-                )
-            }
+            task_order: list[str] = []
+            tasks: dict[str, dict[str, Any]] = {}
+            for task_id, title, state in conn.execute(
+                "SELECT id, title, status FROM tasks WHERE project_id=?"
+                " ORDER BY priority DESC, created_at ASC, id ASC",
+                (project_id,),
+            ):
+                task_id = str(task_id)
+                task_order.append(task_id)
+                tasks[task_id] = {
+                    "id": task_id,
+                    "title": _clip_bytes(title, MAX_TITLE_BYTES)[0],
+                    "status": str(state),
+                    "depends_on": [],
+                    "required_by": [],
+                    "assignees": [],
+                }
             for task_id, dependency in conn.execute(
                 "SELECT d.task_id, d.depends_on_id FROM task_dependencies d"
                 " JOIN tasks t ON t.id=d.task_id WHERE t.project_id=? ORDER BY d.task_id, d.depends_on_id",
                 (project_id,),
             ):
-                if dependency in tasks:
-                    tasks[task_id]["depends_on"].append(dependency)
-                    tasks[dependency]["required_by"].append(task_id)
+                if task_id in tasks and dependency in tasks:
+                    tasks[task_id]["depends_on"].append(str(dependency))
+                    tasks[dependency]["required_by"].append(str(task_id))
+            for member_name, member_role, task_id in conn.execute(
+                "SELECT m.name, m.role, m.task_id FROM members m"
+                " JOIN tasks t ON t.id = m.task_id"
+                " WHERE t.project_id = ? AND m.task_id IS NOT NULL"
+                " ORDER BY m.name ASC",
+                (project_id,),
+            ):
+                tid = str(task_id)
+                if tid in tasks:
+                    tasks[tid]["assignees"].append({
+                        "name": str(member_name),
+                        "role": str(member_role),
+                    })
         items = []
+        assigned_task_ids: set[str] = set()
         for stage in stages:
-            assigned = [tasks[key] for key in stage.task_ids if key in tasks]
+            stage_task_ids = set(stage.task_ids)
+            assigned = [tasks[key] for key in task_order if key in stage_task_ids]
+            assigned_task_ids.update(task["id"] for task in assigned)
             accepted = sum(task["status"] == "done" for task in assigned)
             blocked = sum(task["status"] == "blocked" or
                           any(tasks[key]["status"] != "done" for key in task["depends_on"])
@@ -1288,9 +1357,32 @@ class QueryService:
                 "created_at": stage.created_at, "updated_at": stage.updated_at,
                 "task_counts": {"total": len(assigned), "done": accepted,
                                 "open": len(assigned) - accepted, "blocked": blocked},
+                "task_breakdown": _task_breakdown(assigned),
                 "tasks": assigned,
             })
-        return {"items": items, "total": len(items)}
+        unassigned_tasks = [tasks[key] for key in task_order if key not in assigned_task_ids]
+        unassigned_active_count = sum(
+            1 for task in unassigned_tasks if task["status"] not in {"done", "cancelled"}
+        )
+        milestone_counts = {
+            "total": len(stages),
+            "planned": sum(1 for stage in stages if stage.status == "planned"),
+            "active": sum(1 for stage in stages if stage.status == "active"),
+            "blocked": sum(1 for stage in stages if stage.status == "blocked"),
+            "completed": sum(1 for stage in stages if stage.status == "completed"),
+        }
+        summary = {
+            "milestone_counts": milestone_counts,
+            "task_breakdown": _task_breakdown(tasks[key] for key in task_order),
+            "unassigned_count": len(unassigned_tasks),
+            "unassigned_active_count": unassigned_active_count,
+        }
+        return {
+            "items": items,
+            "total": len(items),
+            "summary": summary,
+            "unassigned_tasks": unassigned_tasks,
+        }
 
     # -- Tasks ---------------------------------------------------------------
 

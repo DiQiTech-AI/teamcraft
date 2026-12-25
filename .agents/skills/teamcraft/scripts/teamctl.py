@@ -223,6 +223,8 @@ from teamcraft import commands as _commands  # noqa: E402
 from teamcraft import domain as _domain  # noqa: E402
 from teamcraft import events as _events  # noqa: E402
 from teamcraft import leader as _leader  # noqa: E402
+from teamcraft import milestones as _milestones  # noqa: E402
+from teamcraft.query import QueryService as _QueryService  # noqa: E402
 from teamcraft import recovery as _recovery  # noqa: E402
 from teamcraft import runtime_adapter as _adapter  # noqa: E402
 from teamcraft import scheduler as _scheduler  # noqa: E402
@@ -832,6 +834,7 @@ class StateStore:
         confirm_command_id: str | None = None,
         confirmation_evidence: dict[str, Any] | None = None,
         prompt_delivery_state: str | None = None,
+        milestone_id: str | None = None,
     ) -> None:
         """Persist the working dict authoritatively, fenced by the lease.
 
@@ -885,6 +888,8 @@ class StateStore:
             with _adapter.storage.transaction(conn):
                 if lease is not None:
                     _leader.require_project_lease(conn, lease, project_id)
+                    if milestone_id is not None:
+                        _milestones.require_milestone(conn, project_id, milestone_id)
                     if confirm_command_id is not None:
                         if prompt_delivery_state is not None:
                             _adapter.record_prompt_delivery(
@@ -895,12 +900,41 @@ class StateStore:
                             evidence=confirmation_evidence,
                         )
                     _adapter.sync_state(conn, state)
+                    if milestone_id is not None:
+                        row = conn.execute(
+                            "SELECT task_id FROM members WHERE name = ?",
+                            (member,),
+                        ).fetchone()
+                        resolved_task_id = (
+                            str(row[0]) if row is not None and row[0] is not None else None
+                        )
+                        if not resolved_task_id:
+                            raise TeamctlError(
+                                f"reserved member {member!r} has no durable task_id for milestone assignment"
+                            )
+                        _milestones.assign_task(conn, project_id, milestone_id, resolved_task_id)
+                    _leader.require_project_lease(conn, lease, project_id)
                     return
                 live = _leader.current_lease(conn, expected_scope)
                 admitted = _leader.acquire_or_renew(
                     conn, expected_scope, self._holder_id, ttl_seconds=30,
                 )
+                if milestone_id is not None:
+                    _milestones.require_milestone(conn, project_id, milestone_id)
                 _adapter.sync_state(conn, state)
+                if milestone_id is not None:
+                    row = conn.execute(
+                        "SELECT task_id FROM members WHERE name = ?",
+                        (member,),
+                    ).fetchone()
+                    resolved_task_id = (
+                        str(row[0]) if row is not None and row[0] is not None else None
+                    )
+                    if not resolved_task_id:
+                        raise TeamctlError(
+                            f"reserved member {member!r} has no durable task_id for milestone assignment"
+                        )
+                    _milestones.assign_task(conn, project_id, milestone_id, resolved_task_id)
                 if live is None or live.holder_id != self._holder_id:
                     _leader.release(conn, admitted.scope, admitted.holder_id,
                                    epoch=admitted.epoch)
@@ -932,6 +966,8 @@ class StateStore:
             ) from exc
         except _adapter.RuntimeAdapterError as exc:
             raise TeamctlError(str(exc)) from exc
+        except _CoreError as exc:
+            raise _core_error(exc) from exc
         finally:
             conn.close()
 
@@ -1604,6 +1640,7 @@ def claims_overlap(left: str, right: str) -> bool:
 def reserve_member(
     store: StateStore, session: dict[str, Any], member: dict[str, Any], *,
     lease: "_leader.Lease | None" = None,
+    milestone_id: str | None = None,
 ) -> dict[str, Any]:
     with store.locked() as state:
         if state is None:
@@ -1623,7 +1660,12 @@ def reserve_member(
                                 f"ownership {claim!r} overlaps active member {other.get('name')!r} claim {existing!r}"
                             )
         members[member["name"]] = member
-        store.write_unlocked(state, member=member["name"], lease=lease)
+        if milestone_id is not None:
+            store.write_unlocked(
+                state, member=member["name"], lease=lease, milestone_id=milestone_id,
+            )
+        else:
+            store.write_unlocked(state, member=member["name"], lease=lease)
         return dict(member)
 
 
@@ -3653,7 +3695,13 @@ def _launch_operation(args: argparse.Namespace) -> int:
             preset_root = resolve_project_root(getattr(args, "cwd", None))
             resolved_preset = _resolve_role_preset_launch(args, preset_root)
             args = _apply_role_preset_launch(args, resolved_preset)
+    launch_milestone_id = getattr(args, "milestone", None)
     if getattr(args, "scheduled_task_id", None):
+        if launch_milestone_id is not None:
+            raise TeamctlError(
+                "--milestone cannot be combined with --scheduled-task-id;"
+                " manage milestone assignment with milestone-assign"
+            )
         return _scheduled_launch_operation(args)
     launch_delivery = _validate_launch_delivery(getattr(args, "delivery", None))
     launch_task_kind = _validate_launch_task_kind(args)
@@ -3675,6 +3723,21 @@ def _launch_operation(args: argparse.Namespace) -> int:
     # which template store is authoritative; validating brief options before
     # this would silently bind the launch to the caller's current directory.
     root, task, responsibility, ownership = validate_common_launch(args)
+    if launch_milestone_id is not None:
+        if not isinstance(launch_milestone_id, str) or not launch_milestone_id.strip():
+            raise TeamctlError("--milestone must not be blank")
+        launch_milestone_id = launch_milestone_id.strip()
+        pre_store = StateStore(root)
+        pre_conn = _open_readonly_diagnostics_db(pre_store)
+        try:
+            pre_project_id = _adapter.project_id_for_root(pre_conn, str(root))
+            if pre_project_id is None:
+                raise TeamctlError(f"milestone not found: {launch_milestone_id}")
+            _milestones.require_milestone(pre_conn, pre_project_id, launch_milestone_id)
+        except _CoreError as exc:
+            raise _core_error(exc) from exc
+        finally:
+            pre_conn.close()
     # Catalog parsing, probe reads and the decision all happen before any
     # reserve/split effect.  Any failure here dispatches nothing.
     route_outcome = _decide_launch_route(args, root) if routed else None
@@ -3762,7 +3825,12 @@ def _launch_operation(args: argparse.Namespace) -> int:
         }
         if getattr(args, "task_kind", None) is not None:
             member["task_kind"] = launch_task_kind
-        reserve_member(store, session, member, lease=lease)
+        if launch_milestone_id is not None:
+            reserve_member(
+                store, session, member, lease=lease, milestone_id=launch_milestone_id,
+            )
+        else:
+            reserve_member(store, session, member, lease=lease)
         if launch_delivery is not None:
             _apply_launch_delivery_policy(
                 store, member["name"], launch_delivery, lease=lease,
@@ -5698,7 +5766,13 @@ def launch(args: argparse.Namespace) -> int:
         resolved = _resolve_role_preset_launch(args, root)
         args = _apply_role_preset_launch(args, resolved)
     store = StateStore(root)
+    launch_milestone_id = getattr(args, "milestone", None)
     if getattr(args, "scheduled_task_id", None):
+        if launch_milestone_id is not None:
+            raise TeamctlError(
+                "--milestone cannot be combined with --scheduled-task-id;"
+                " manage milestone assignment with milestone-assign"
+            )
         return _scheduled_launch_operation(args)
     with store.member_operation(args.name):
         return _launch_operation(args)
@@ -6968,7 +7042,8 @@ def create_task(args: argparse.Namespace) -> int:
     """create-task: same conversion as POST /api/v1/tasks.
 
     One transaction: submit task.create (project-stamped evidence) -> claim ->
-    domain.create_task -> dependencies (atomic with creation) -> confirm.
+    optional milestone check -> domain.create_task -> dependencies (atomic
+    with creation) -> optional milestone assignment -> confirm.
     Replay of the same key + identical content returns the stored result.
     """
 
@@ -6985,6 +7060,22 @@ def create_task(args: argparse.Namespace) -> int:
             raise TeamctlError(f"invalid ownership claim {claim!r}: {exc}") from exc
     dependencies = list(dict.fromkeys(args.depends_on or []))
     acceptance = list(args.acceptance or [])
+    milestone_id = getattr(args, "milestone_id", None)
+    if milestone_id is not None:
+        if not isinstance(milestone_id, str) or not milestone_id.strip():
+            raise TeamctlError("milestone_id must not be blank")
+        milestone_id = milestone_id.strip()
+    payload: dict[str, Any] = {
+        "action": "create_task",
+        "project_id": project_id, "title": args.title,
+        "description": args.description or "",
+        "kind": args.kind, "priority": args.priority,
+        "risk": args.risk, "max_attempts": args.max_attempts,
+        "acceptance": acceptance, "ownership": ownership,
+        "dependencies": dependencies,
+    }
+    if milestone_id is not None:
+        payload["milestone_id"] = milestone_id
     conn = store._connect()
     try:
         with _storage.transaction(conn):
@@ -6992,18 +7083,16 @@ def create_task(args: argparse.Namespace) -> int:
                 _domain.get_project(conn, project_id)  # existence first (API 404)
                 submission = _commands.submit_command(
                     conn, idempotency_key=args.idempotency_key, kind="task.create",
-                    payload_json=_dump({"action": "create_task",
-                        "project_id": project_id, "title": args.title,
-                        "description": args.description or "",
-                        "kind": args.kind, "priority": args.priority,
-                        "risk": args.risk, "max_attempts": args.max_attempts,
-                        "acceptance": acceptance, "ownership": ownership,
-                        "dependencies": dependencies}),
+                    payload_json=_dump(payload),
                     evidence_json=_dump({"project_id": project_id}),
                 )
                 command = submission.command
                 if submission.reused:
-                    out = {"command_id": command.id, "kind": "task.create",
+                    if command.state != "confirmed":
+                        raise TeamctlError(
+                            f"idempotency key {args.idempotency_key!r} belongs to non-confirmed command {command.id} (state={command.state})"
+                        )
+                    out: dict[str, Any] = {"command_id": command.id, "kind": "task.create",
                         "state": command.state, "execution": "applied",
                         "replayed": True}
                     stored = json.loads(command.result_json or "{}")
@@ -7013,9 +7102,13 @@ def create_task(args: argparse.Namespace) -> int:
                         out["task"] = _task_fields(live)
                         out["dependencies"] = _domain.dependencies_of(
                             conn, created_id)
+                    if isinstance(stored.get("milestone_id"), str):
+                        out["milestone_id"] = stored["milestone_id"]
                     print(json.dumps(out, sort_keys=True))
                     return 0
                 _commands.claim_command(conn, command.id)
+                if milestone_id is not None:
+                    _milestones.require_milestone(conn, project_id, milestone_id)
                 task = _domain.create_task(conn, project_id, args.title,
                     description=args.description or "", kind=args.kind,
                     priority=args.priority,
@@ -7027,19 +7120,583 @@ def create_task(args: argparse.Namespace) -> int:
                     _domain.add_dependency(conn, task.id, dep_id,
                                           expected_version=live.version)
                     task = _domain.get_task(conn, task.id)
+                if milestone_id is not None:
+                    _milestones.assign_task(conn, project_id, milestone_id, task.id)
+                result_payload: dict[str, Any] = {
+                    "task_id": task.id,
+                    "version": task.version,
+                }
+                if milestone_id is not None:
+                    result_payload["milestone_id"] = milestone_id
                 command = _commands.confirm_command(conn, command.id,
-                    result_json=_dump({"task_id": task.id,
-                                      "version": task.version}))
+                    result_json=_dump(result_payload))
                 out = {"task": _task_fields(task),
                     "dependencies": _domain.dependencies_of(conn, task.id),
                     "command_id": command.id, "kind": "task.create",
                     "state": command.state, "execution": "applied",
                     "replayed": False}
+                if milestone_id is not None:
+                    out["milestone_id"] = milestone_id
             except _CoreError as exc:
                 raise _core_error(exc) from exc
     finally:
         conn.close()
     print(json.dumps(out, sort_keys=True))
+    return 0
+
+
+def _resolve_scoped_project_id(store: StateStore, requested_project_id: str | None) -> str:
+    """Resolve the project ID for this root and refuse cross-project lease mismatches."""
+    project_id = store.ensure_project()
+    if requested_project_id is not None and requested_project_id != project_id:
+        raise TeamctlError(
+            f"--project-id {requested_project_id!r} does not match project root scope {project_id!r}"
+        )
+    return project_id
+
+
+def task_ready(args: argparse.Namespace) -> int:
+    """task-ready: explicitly promote a pending Task to ready under Leader lease."""
+    if isinstance(args.expected_version, bool) or args.expected_version < 0:
+        raise TeamctlError("expected_version must be >= 0")
+    if not args.idempotency_key.strip():
+        raise TeamctlError("idempotency_key must not be blank")
+    _require_m304_core()
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = _resolve_scoped_project_id(store, getattr(args, "project_id", None))
+    lease = store.acquire_lease("task-ready", 60)
+    try:
+        conn = store._connect()
+        try:
+            with _storage.transaction(conn):
+                _leader.require_project_lease(conn, lease, project_id)
+                task = _domain.get_task(conn, args.task_id)
+                if task.project_id != project_id:
+                    raise TeamctlError(
+                        f"task {args.task_id!r} does not belong to project {project_id!r}"
+                    )
+                submission = _commands.submit_command(
+                    conn,
+                    idempotency_key=args.idempotency_key,
+                    kind="task.ready",
+                    payload_json=_dump({
+                        "project_id": project_id,
+                        "task_id": args.task_id,
+                        "expected_version": args.expected_version,
+                    }),
+                    evidence_json=_dump({
+                        "project_id": project_id,
+                        "task_id": args.task_id,
+                        "task_version": args.expected_version,
+                    }),
+                )
+                command = submission.command
+                if submission.reused:
+                    if command.state != "confirmed":
+                        raise TeamctlError(
+                            f"idempotency key {args.idempotency_key!r} belongs to non-confirmed command {command.id} (state={command.state})"
+                        )
+                    stored = json.loads(command.result_json or "{}")
+                    out = {
+                        "task_id": stored.get("task_id", args.task_id),
+                        "status": stored.get("status", task.status),
+                        "version": stored.get("version", task.version),
+                        "changed": bool(stored.get("changed", False)),
+                        "command_id": command.id,
+                        "state": command.state,
+                        "replayed": True,
+                    }
+                else:
+                    _commands.claim_command(conn, command.id)
+                    if task.version != args.expected_version:
+                        raise _domain.VersionConflictError(
+                            task.id, expected=args.expected_version, found=task.version
+                        )
+                    unsatisfied = [
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT d.depends_on_id FROM task_dependencies d"
+                            " JOIN tasks p ON p.id = d.depends_on_id"
+                            " WHERE d.task_id = ? AND p.status <> 'done'"
+                            " ORDER BY d.depends_on_id ASC",
+                            (task.id,),
+                        ).fetchall()
+                    ]
+                    if task.status == "ready":
+                        if unsatisfied:
+                            raise TeamctlError(
+                                f"task {task.id} has unsatisfied dependencies: {', '.join(unsatisfied)}"
+                            )
+                        updated = task
+                        changed = False
+                    elif task.status == "pending":
+                        if unsatisfied:
+                            raise TeamctlError(
+                                f"task {task.id} has unsatisfied dependencies: {', '.join(unsatisfied)}"
+                            )
+                        updated = _domain.apply_task_event(
+                            conn,
+                            task.id,
+                            "dependencies_satisfied",
+                            expected_version=args.expected_version,
+                        )
+                        changed = True
+                    else:
+                        raise TeamctlError(
+                            f"task {task.id} cannot be marked ready from status {task.status!r}"
+                        )
+                    confirmed = _commands.confirm_command(
+                        conn,
+                        command.id,
+                        result_json=_dump({
+                            "task_id": updated.id,
+                            "status": updated.status,
+                            "version": updated.version,
+                            "changed": changed,
+                        }),
+                    )
+                    _leader.require_project_lease(conn, lease, project_id)
+                    out = {
+                        "task_id": updated.id,
+                        "status": updated.status,
+                        "version": updated.version,
+                        "changed": changed,
+                        "command_id": confirmed.id,
+                        "state": confirmed.state,
+                        "replayed": False,
+                    }
+        except _CoreError as exc:
+            raise _core_error(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def _milestone_task_icon(status: str) -> str:
+    if status == "done":
+        return "✓"
+    if status in {"running", "verifying", "ready_to_merge"}:
+        return "◐"
+    if status in {"pending", "ready", "draft"}:
+        return "○"
+    if status == "cancelled":
+        return "—"
+    return "!"
+
+
+def _filter_milestone_tasks(
+    tasks: list[dict[str, Any]], *, task_filter: str, hide_cancelled: bool,
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for task in tasks:
+        status = task["status"]
+        if hide_cancelled and status == "cancelled":
+            continue
+        if task_filter == "not-done" and status in {"done", "cancelled"}:
+            continue
+        if task_filter == "done" and status != "done":
+            continue
+        result.append(task)
+    return result
+
+
+def _format_milestone_table(plan: dict[str, Any]) -> str:
+    summary = plan["summary"]
+    mc = summary["milestone_counts"]
+    tb = summary["task_breakdown"]
+    lines = [
+        f"PROJECT MILESTONES     {mc['total']} stages     {tb['done']}/{tb['effective_total']} effective tasks done",
+        "",
+    ]
+    for item in plan["items"]:
+        itb = item["task_breakdown"]
+        lines.append(
+            f"{item['position']:02d}  {item['title']:<20} {item['status']:<12} {itb['done']}/{itb['effective_total']}"
+        )
+        for task in item["tasks"]:
+            icon = _milestone_task_icon(task["status"])
+            assignees = ", ".join(a["name"] for a in task.get("assignees", [])) or "—"
+            lines.append(
+                f"    {icon} {task['title']:<20} {task['status']:<14} {assignees}"
+            )
+    unassigned = plan.get("unassigned_tasks", [])
+    if unassigned or summary.get("unassigned_count", 0) > 0:
+        utb = sum(1 for t in unassigned if t["status"] == "done")
+        ueff = sum(1 for t in unassigned if t["status"] != "cancelled")
+        lines.append("")
+        lines.append(f"Unassigned             {utb}/{ueff}")
+        for task in unassigned:
+            icon = _milestone_task_icon(task["status"])
+            assignees = ", ".join(a["name"] for a in task.get("assignees", [])) or "—"
+            lines.append(
+                f"    {icon} {task['title']:<20} {task['status']:<14} {assignees}"
+            )
+    if tb["cancelled"] > 0:
+        lines.append(f"Cancelled              {tb['cancelled']}")
+    return "\n".join(lines)
+
+
+def milestone_list(args: argparse.Namespace) -> int:
+    """milestone-list: strictly read-only project milestone projection."""
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    conn = _open_readonly_diagnostics_db(store)
+    try:
+        project_id = getattr(args, "project_id", None) or _adapter.project_id_for_root(conn, str(root))
+        if not project_id:
+            raise TeamctlError(
+                "no TeamCraft project found in runtime database for this workspace root"
+            )
+    finally:
+        conn.close()
+    try:
+        plan = _QueryService(store.db_path).list_milestones(project_id)
+    except _CoreError as exc:
+        raise _core_error(exc) from exc
+    task_filter = getattr(args, "task_filter", "all")
+    hide_cancelled = bool(getattr(args, "hide_cancelled", False))
+    if task_filter != "all" or hide_cancelled:
+        filtered_items = []
+        for item in plan["items"]:
+            copy_item = dict(item)
+            if task_filter == "unassigned":
+                copy_item["tasks"] = []
+            else:
+                copy_item["tasks"] = _filter_milestone_tasks(
+                    item["tasks"], task_filter=task_filter, hide_cancelled=hide_cancelled,
+                )
+            filtered_items.append(copy_item)
+        filtered_unassigned = _filter_milestone_tasks(
+            plan["unassigned_tasks"],
+            task_filter="all" if task_filter == "unassigned" else task_filter,
+            hide_cancelled=hide_cancelled,
+        )
+        plan = {
+            **plan,
+            "items": filtered_items,
+            "unassigned_tasks": filtered_unassigned,
+        }
+    if getattr(args, "format", "json") == "table":
+        print(_format_milestone_table(plan))
+    else:
+        print(json.dumps(plan, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def milestone_create(args: argparse.Namespace) -> int:
+    """milestone-create: create a project milestone under Leader lease."""
+    title = args.title.strip()
+    if not title:
+        raise TeamctlError("milestone title must not be blank")
+    if isinstance(args.position, bool) or args.position < 0:
+        raise TeamctlError("milestone position must be >= 0")
+    if not args.idempotency_key.strip():
+        raise TeamctlError("idempotency_key must not be blank")
+    _require_m304_core()
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = _resolve_scoped_project_id(store, getattr(args, "project_id", None))
+    lease = store.acquire_lease("milestone-create", 60)
+    try:
+        conn = store._connect()
+        try:
+            with _storage.transaction(conn):
+                _leader.require_project_lease(conn, lease, project_id)
+                _domain.get_project(conn, project_id)
+                submission = _commands.submit_command(
+                    conn,
+                    idempotency_key=args.idempotency_key,
+                    kind="project.milestone.create",
+                    payload_json=_dump({
+                        "project_id": project_id,
+                        "title": title,
+                        "description": args.description,
+                        "status": args.status,
+                        "position": args.position,
+                    }),
+                    evidence_json=_dump({"project_id": project_id}),
+                )
+                command = submission.command
+                if submission.reused:
+                    if command.state != "confirmed":
+                        raise TeamctlError(
+                            f"idempotency key {args.idempotency_key!r} belongs to non-confirmed command {command.id} (state={command.state})"
+                        )
+                    stored = json.loads(command.result_json or "{}")
+                    out = {
+                        "milestone_id": stored["milestone_id"],
+                        "command_id": command.id,
+                        "state": command.state,
+                        "replayed": True,
+                    }
+                else:
+                    _commands.claim_command(conn, command.id)
+                    milestone = _milestones.create_milestone(
+                        conn,
+                        project_id,
+                        title,
+                        description=args.description,
+                        status=args.status,
+                        position=args.position,
+                    )
+                    confirmed = _commands.confirm_command(
+                        conn,
+                        command.id,
+                        result_json=_dump({"milestone_id": milestone.id}),
+                    )
+                    _leader.require_project_lease(conn, lease, project_id)
+                    out = {
+                        "milestone_id": milestone.id,
+                        "command_id": confirmed.id,
+                        "state": confirmed.state,
+                        "replayed": False,
+                    }
+        except _CoreError as exc:
+            raise _core_error(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def milestone_update(args: argparse.Namespace) -> int:
+    """milestone-update: update one or more milestone fields under Leader lease."""
+    changes: dict[str, Any] = {}
+    if args.title is not None:
+        stripped = args.title.strip()
+        if not stripped:
+            raise TeamctlError("milestone title must not be blank")
+        changes["title"] = stripped
+    if args.description is not None:
+        changes["description"] = args.description
+    if args.status is not None:
+        changes["status"] = args.status
+    if args.position is not None:
+        if isinstance(args.position, bool) or args.position < 0:
+            raise TeamctlError("milestone position must be >= 0")
+        changes["position"] = args.position
+    if not changes:
+        raise TeamctlError(
+            "milestone-update requires at least one of --title/--description/--status/--position"
+        )
+    if not args.idempotency_key.strip():
+        raise TeamctlError("idempotency_key must not be blank")
+    _require_m304_core()
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = _resolve_scoped_project_id(store, getattr(args, "project_id", None))
+    lease = store.acquire_lease("milestone-update", 60)
+    try:
+        conn = store._connect()
+        try:
+            with _storage.transaction(conn):
+                _leader.require_project_lease(conn, lease, project_id)
+                _domain.get_project(conn, project_id)
+                submission = _commands.submit_command(
+                    conn,
+                    idempotency_key=args.idempotency_key,
+                    kind="project.milestone.update",
+                    payload_json=_dump({
+                        "project_id": project_id,
+                        "milestone_id": args.milestone_id,
+                        **changes,
+                    }),
+                    evidence_json=_dump({"project_id": project_id}),
+                )
+                command = submission.command
+                if submission.reused:
+                    if command.state != "confirmed":
+                        raise TeamctlError(
+                            f"idempotency key {args.idempotency_key!r} belongs to non-confirmed command {command.id} (state={command.state})"
+                        )
+                    out = {
+                        "milestone_id": args.milestone_id,
+                        "command_id": command.id,
+                        "state": command.state,
+                        "replayed": True,
+                    }
+                else:
+                    _commands.claim_command(conn, command.id)
+                    _milestones.update_milestone(
+                        conn, project_id, args.milestone_id, **changes
+                    )
+                    confirmed = _commands.confirm_command(
+                        conn,
+                        command.id,
+                        result_json=_dump({"milestone_id": args.milestone_id}),
+                    )
+                    _leader.require_project_lease(conn, lease, project_id)
+                    out = {
+                        "milestone_id": args.milestone_id,
+                        "command_id": confirmed.id,
+                        "state": confirmed.state,
+                        "replayed": False,
+                    }
+        except _CoreError as exc:
+            raise _core_error(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def milestone_assign(args: argparse.Namespace) -> int:
+    """milestone-assign: assign a task to a milestone under Leader lease."""
+    if not args.idempotency_key.strip():
+        raise TeamctlError("idempotency_key must not be blank")
+    _require_m304_core()
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = _resolve_scoped_project_id(store, getattr(args, "project_id", None))
+    lease = store.acquire_lease("milestone-assign", 60)
+    try:
+        conn = store._connect()
+        try:
+            with _storage.transaction(conn):
+                _leader.require_project_lease(conn, lease, project_id)
+                _domain.get_project(conn, project_id)
+                submission = _commands.submit_command(
+                    conn,
+                    idempotency_key=args.idempotency_key,
+                    kind="project.milestone.assign",
+                    payload_json=_dump({
+                        "project_id": project_id,
+                        "milestone_id": args.milestone_id,
+                        "task_id": args.task_id,
+                    }),
+                    evidence_json=_dump({
+                        "project_id": project_id,
+                    }),
+                )
+                command = submission.command
+                if submission.reused:
+                    if command.state != "confirmed":
+                        raise TeamctlError(
+                            f"idempotency key {args.idempotency_key!r} belongs to non-confirmed command {command.id} (state={command.state})"
+                        )
+                    stored = json.loads(command.result_json or "{}")
+                    out = {
+                        "milestone_id": args.milestone_id,
+                        "task_id": args.task_id,
+                        "changed": bool(stored.get("changed", False)),
+                        "command_id": command.id,
+                        "state": command.state,
+                        "replayed": True,
+                    }
+                else:
+                    _commands.claim_command(conn, command.id)
+                    before = _milestones.current_task_milestone(conn, project_id, args.task_id)
+                    _milestones.assign_task(conn, project_id, args.milestone_id, args.task_id)
+                    changed = before != args.milestone_id
+                    confirmed = _commands.confirm_command(
+                        conn,
+                        command.id,
+                        result_json=_dump({
+                            "milestone_id": args.milestone_id,
+                            "task_id": args.task_id,
+                            "changed": changed,
+                        }),
+                    )
+                    _leader.require_project_lease(conn, lease, project_id)
+                    out = {
+                        "milestone_id": args.milestone_id,
+                        "task_id": args.task_id,
+                        "changed": changed,
+                        "command_id": confirmed.id,
+                        "state": confirmed.state,
+                        "replayed": False,
+                    }
+        except _CoreError as exc:
+            raise _core_error(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def milestone_unassign(args: argparse.Namespace) -> int:
+    """milestone-unassign: remove a task's milestone assignment under Leader lease."""
+    if not args.idempotency_key.strip():
+        raise TeamctlError("idempotency_key must not be blank")
+    _require_m304_core()
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = _resolve_scoped_project_id(store, getattr(args, "project_id", None))
+    lease = store.acquire_lease("milestone-unassign", 60)
+    try:
+        conn = store._connect()
+        try:
+            with _storage.transaction(conn):
+                _leader.require_project_lease(conn, lease, project_id)
+                _domain.get_project(conn, project_id)
+                submission = _commands.submit_command(
+                    conn,
+                    idempotency_key=args.idempotency_key,
+                    kind="project.milestone.unassign",
+                    payload_json=_dump({
+                        "project_id": project_id,
+                        "milestone_id": args.milestone_id,
+                        "task_id": args.task_id,
+                    }),
+                    evidence_json=_dump({
+                        "project_id": project_id,
+                    }),
+                )
+                command = submission.command
+                if submission.reused:
+                    if command.state != "confirmed":
+                        raise TeamctlError(
+                            f"idempotency key {args.idempotency_key!r} belongs to non-confirmed command {command.id} (state={command.state})"
+                        )
+                    stored = json.loads(command.result_json or "{}")
+                    out = {
+                        "milestone_id": args.milestone_id,
+                        "task_id": args.task_id,
+                        "changed": bool(stored.get("changed", False)),
+                        "command_id": command.id,
+                        "state": command.state,
+                        "replayed": True,
+                    }
+                else:
+                    _commands.claim_command(conn, command.id)
+                    changed = _milestones.unassign_task(
+                        conn, project_id, args.milestone_id, args.task_id
+                    )
+                    confirmed = _commands.confirm_command(
+                        conn,
+                        command.id,
+                        result_json=_dump({
+                            "milestone_id": args.milestone_id,
+                            "task_id": args.task_id,
+                            "changed": changed,
+                        }),
+                    )
+                    _leader.require_project_lease(conn, lease, project_id)
+                    out = {
+                        "milestone_id": args.milestone_id,
+                        "task_id": args.task_id,
+                        "changed": changed,
+                        "command_id": confirmed.id,
+                        "state": confirmed.state,
+                        "replayed": False,
+                    }
+        except _CoreError as exc:
+            raise _core_error(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
     return 0
 
 
@@ -8894,6 +9551,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--label",
         help="explicit full pane label (defaults to auto-derived '<role> · <task>')",
     )
+    launch_parser.add_argument(
+        "--milestone",
+        default=None,
+        metavar="MILESTONE_ID",
+        help="assign the newly created Task to an existing project milestone atomically before splitting a pane",
+    )
     launch_parser.set_defaults(handler=launch)
 
     providers_probe_parser = commands.add_parser(
@@ -9217,8 +9880,72 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH_OR_GLOB")
     create_parser.add_argument("--depends-on", action="append", default=[],
         metavar="TASK_ID")
+    create_parser.add_argument("--milestone-id", default=None,
+        metavar="MILESTONE_ID")
     create_parser.add_argument("--idempotency-key", required=True)
     create_parser.set_defaults(handler=create_task)
+
+    ready_parser = commands.add_parser("task-ready")
+    add_cwd(ready_parser)
+    ready_parser.add_argument("--project-id",
+        help="must match this root's Project row")
+    ready_parser.add_argument("--task-id", required=True)
+    ready_parser.add_argument("--expected-version", required=True, type=int)
+    ready_parser.add_argument("--idempotency-key", required=True)
+    ready_parser.set_defaults(handler=task_ready)
+
+    ms_list_parser = commands.add_parser("milestone-list")
+    add_cwd(ms_list_parser)
+    ms_list_parser.add_argument("--project-id",
+        help="defaults to this root's Project row")
+    ms_list_parser.add_argument("--format", choices=("json", "table"), default="json")
+    ms_list_parser.add_argument("--filter", dest="task_filter",
+        choices=("all", "not-done", "done", "unassigned"), default="all")
+    ms_list_parser.add_argument("--hide-cancelled", action="store_true")
+    ms_list_parser.set_defaults(handler=milestone_list)
+
+    ms_create_parser = commands.add_parser("milestone-create")
+    add_cwd(ms_create_parser)
+    ms_create_parser.add_argument("--project-id",
+        help="must match this root's Project row")
+    ms_create_parser.add_argument("--title", required=True)
+    ms_create_parser.add_argument("--description", default="")
+    ms_create_parser.add_argument("--status",
+        choices=("planned", "active", "blocked", "completed"), default="planned")
+    ms_create_parser.add_argument("--position", type=int, default=0)
+    ms_create_parser.add_argument("--idempotency-key", required=True)
+    ms_create_parser.set_defaults(handler=milestone_create)
+
+    ms_update_parser = commands.add_parser("milestone-update")
+    add_cwd(ms_update_parser)
+    ms_update_parser.add_argument("--project-id",
+        help="must match this root's Project row")
+    ms_update_parser.add_argument("--milestone-id", required=True)
+    ms_update_parser.add_argument("--title", default=None)
+    ms_update_parser.add_argument("--description", default=None)
+    ms_update_parser.add_argument("--status",
+        choices=("planned", "active", "blocked", "completed"), default=None)
+    ms_update_parser.add_argument("--position", type=int, default=None)
+    ms_update_parser.add_argument("--idempotency-key", required=True)
+    ms_update_parser.set_defaults(handler=milestone_update)
+
+    ms_assign_parser = commands.add_parser("milestone-assign")
+    add_cwd(ms_assign_parser)
+    ms_assign_parser.add_argument("--project-id",
+        help="must match this root's Project row")
+    ms_assign_parser.add_argument("--milestone-id", required=True)
+    ms_assign_parser.add_argument("--task-id", required=True)
+    ms_assign_parser.add_argument("--idempotency-key", required=True)
+    ms_assign_parser.set_defaults(handler=milestone_assign)
+
+    ms_unassign_parser = commands.add_parser("milestone-unassign")
+    add_cwd(ms_unassign_parser)
+    ms_unassign_parser.add_argument("--project-id",
+        help="must match this root's Project row")
+    ms_unassign_parser.add_argument("--milestone-id", required=True)
+    ms_unassign_parser.add_argument("--task-id", required=True)
+    ms_unassign_parser.add_argument("--idempotency-key", required=True)
+    ms_unassign_parser.set_defaults(handler=milestone_unassign)
 
     edit_parser = commands.add_parser("edit-task", aliases=["task-edit"])
     add_cwd(edit_parser)

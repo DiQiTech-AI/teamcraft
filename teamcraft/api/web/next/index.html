@@ -6,13 +6,13 @@
   <meta name="referrer" content="no-referrer">
   <title>TeamCraft · 项目运行台</title>
   <link rel="icon" type="image/png" href="logo.png">
-  <link rel="stylesheet" href="style.css?v=20261224d">
+  <link rel="stylesheet" href="style.css?v=20261225a">
   <link rel="stylesheet" href="relationships.css?v=20261224b">
   <link rel="stylesheet" href="topology.css?v=20261224b">
   <script src="relationships.js?v=20261224c" defer></script>
   <script src="topology.js?v=20261224c" defer></script>
   <script src="config.js?v=20261224c" defer></script>
-  <script src="app.js?v=20261224c" defer></script>
+  <script src="app.js?v=20261225a" defer></script>
 </head>
 <body>
   <aside class="sidebar" id="sidebar">
@@ -56,7 +56,14 @@
           </svg>
           <span class="nav-label">成员</span>
         </button>
-        <button type="button" data-view="milestones" title="里程碑与依赖">
+        <button type="button" data-view="milestones" title="里程碑">
+          <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 2.5v11"></path>
+            <path d="M3.5 3.2h8.2l-1.7 2.8 1.7 2.8H3.5"></path>
+          </svg>
+          <span class="nav-label">里程碑</span>
+        </button>
+        <button type="button" data-view="dependencies" title="任务依赖">
           <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="3.5" cy="4" r="1.5"></circle>
             <circle cx="3.5" cy="12" r="1.5"></circle>
@@ -64,7 +71,7 @@
             <path d="M5 4h2.5a2 2 0 0 1 2 2v2a2 2 0 0 0 1.5 0"></path>
             <path d="M5 12h2.5a2 2 0 0 0 2-2V8"></path>
           </svg>
-          <span class="nav-label">里程碑与依赖</span>
+          <span class="nav-label">任务依赖</span>
         </button>
       </div>
 

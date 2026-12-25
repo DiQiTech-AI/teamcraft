@@ -6,8 +6,8 @@ const I18N = {
   zh: {
     docTitle: "TeamCraft · 项目运行台",
     navAria: "运行台导航",
-    pages: {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本", config:"配置中心", prices:"模型费用"},
-    nav: {overview:"总览", agents:"成员", milestones:"里程碑与依赖", events:"事件与通知", usage:"用量与成本", config:"配置中心", prices:"模型费用"},
+    pages: {overview:"项目总览", agents:"成员与运行参数", milestones:"里程碑", dependencies:"任务依赖", events:"事件与通知", usage:"用量与成本", config:"配置中心", prices:"模型费用"},
+    nav: {overview:"总览", agents:"成员", milestones:"里程碑", dependencies:"任务依赖", events:"事件与通知", usage:"用量与成本", config:"配置中心", prices:"模型费用"},
     "shell.project": "项目",
     "shell.refresh": "刷新",
     "shell.access": "连接设置",
@@ -38,6 +38,7 @@ const I18N = {
     "toast.presetReset": "角色预设已恢复默认",
     "toast.reconciled": "人工接管已提交",
     "toast.milestoneSaved": "里程碑已保存",
+    "toast.taskUnassigned": "已解除任务里程碑归属",
     "toast.tokenCleared": "已清除本地会话令牌",
     "signal.waitingConnect": "等待连接",
     "signal.waitingSync": "等待同步",
@@ -183,8 +184,9 @@ const I18N = {
     "member.field.attemptId": "执行 ID",
     "member.field.sessionId": "会话 ID",
     "task.field.status": "状态",
+    "task.field.milestone": "所属里程碑",
     "task.field.owner": "负责人",
-    "task.field.unassigned": "未分配",
+    "task.field.unassigned": "暂无负责人",
     "task.field.upstream": "前置任务",
     "task.field.blockingPath": "阻塞路径",
     "task.field.taskId": "任务 ID",
@@ -263,6 +265,17 @@ const I18N = {
     "overview.attention.clear": "当前没有阻塞任务或异常通知",
     "overview.card.milestone": "当前里程碑",
     "overview.action.viewPlan": "查看计划",
+    "overview.milestones.title": "项目里程碑",
+    "overview.milestones.stagesDone": "{done} / {total} 阶段完成",
+    "overview.milestones.viewAll": "查看全部 →",
+    "overview.milestones.empty": "尚未建立项目里程碑，可在里程碑页面规划交付阶段。",
+    "overview.milestones.gotoMilestones": "前往里程碑",
+    "overview.milestones.activePill": "进行中 {count}",
+    "overview.milestones.blockedPill": "阻塞 {count}",
+    "overview.milestones.plannedPill": "计划中 {count}",
+    "overview.milestones.unassignedPill": "未归属 {count}",
+    "overview.milestones.effectiveLabel": "{done} / {total} 项有效任务完成",
+    "overview.milestones.noEffective": "暂无有效任务（—）",
     "overview.card.attention": "需要关注",
     "overview.card.members": "成员运行状态",
     "overview.action.viewMembers": "查看成员",
@@ -272,25 +285,98 @@ const I18N = {
     "events.col.task": "关联任务",
     "editor.assignLabel": "选择要归入本阶段的任务",
     "editor.titleLabel": "里程碑名称",
+    "editor.descriptionLabel": "阶段描述（支持多行）",
+    "editor.descriptionPlaceholder": "填写阶段目标、范围或退出条件…",
     "editor.statusLabel": "阶段状态",
+    "editor.positionLabel": "排序位置（非负整数）",
     "editor.save": "保存",
-    "editor.modal.assign": "关联任务",
+    "editor.modal.assign": "归属任务",
     "editor.modal.edit": "编辑里程碑",
     "editor.modal.new": "新建里程碑",
+    "editor.invalidTitle": "里程碑名称不能为空。",
+    "editor.titleTooLong": "里程碑名称超过 512 字节上限。",
+    "editor.descTooLong": "阶段描述超过 4096 字节上限。",
+    "editor.invalidPosition": "排序位置必须为非负整数。",
+    "editor.noChanges": "未修改任何字段。",
+    "editor.assignEmpty": "项目中的所有任务均已归属至本里程碑，暂无可归属任务。",
+    "editor.assignMoveHint": "该任务当前归属于「{from}」，保存后将改派至「{to}」。",
     "plans.accepted": "{done}/{total} 已验收",
     "plans.edit": "编辑",
-    "plans.assign": "关联任务",
+    "plans.assign": "归属任务",
+    "plans.action.unassign": "解除归属",
+    "plans.col.completion": "完成情况",
     "plans.col.task": "任务",
-    "plans.col.status": "状态",
-    "plans.col.upstreamStage": "前置任务 / 阶段",
-    "plans.col.stage": "阶段",
+    "plans.col.status": "实际状态",
+    "plans.col.upstreamStage": "前置依赖",
+    "plans.col.stage": "里程碑",
     "plans.col.owner": "负责人",
-    "plans.col.dependsOn": "依赖于",
-    "plans.unarchived": "未归档",
-    "plans.empty": "尚未建立里程碑，可先创建阶段，再关联现有任务。",
+    "plans.col.dependsOn": "上游依赖",
+    "plans.col.actions": "操作",
+    "plans.unarchived": "未归属里程碑",
+    "plans.empty": "尚未建立里程碑，可先创建阶段，再归属现有任务。",
     "plans.card.milestones": "项目里程碑",
     "plans.action.new": "新建里程碑",
     "plans.card.tasks": "任务与依赖",
+    "plans.summary.totalStages": "共 {count} 个阶段",
+    "plans.summary.completed": "已完成 {count}",
+    "plans.summary.active": "进行中 {count}",
+    "plans.summary.planned": "计划中 {count}",
+    "plans.summary.blocked": "阻塞 {count}",
+    "plans.summary.unassignedActive": "未归属活跃任务 {count}",
+    "plans.progress.effective": "已完成 {done} / {total} 项有效任务",
+    "plans.progress.noEffective": "暂无有效任务",
+    "plans.filter.all": "全部",
+    "plans.filter.notDone": "未完成",
+    "plans.filter.done": "已完成",
+    "plans.filter.hideCancelled": "隐藏已取消",
+    "plans.breakdown.done": "已完成",
+    "plans.breakdown.in_progress": "进行中",
+    "plans.breakdown.pending": "待开始",
+    "plans.breakdown.attention": "需处理",
+    "plans.breakdown.cancelled": "已取消",
+    "plans.stage.tasksSummary": "查看任务（{shown} / {total}）",
+    "plans.stage.tasksSummaryAll": "查看任务（{total}）",
+    "plans.stage.completedWarning": "阶段已标记完成，但仍有 {remaining} 项有效任务未完成",
+    "plans.stage.depBlockedBadge": "等待上游",
+    "plans.empty.stageNoTasks": "该里程碑尚未归属任务。",
+    "plans.empty.allCancelled": "该阶段所有任务均已取消（取消勾选「隐藏已取消」可查看）。",
+    "plans.empty.filterMismatch": "当前筛选条件下无匹配任务。",
+    "plans.unassigned.title": "未归属里程碑的任务",
+    "plans.unassigned.viewInDeps": "在任务依赖中查看 →",
+    "plans.unassigned.empty": "当前没有未归属里程碑的任务。",
+    "plans.unassigned.emptyHidden": "未归属任务均已取消（取消勾选「隐藏已取消」可查看）。",
+    "deps.summary.effective": "有效任务",
+    "deps.summary.effectiveSub": "共 {total} 项（已取消 {cancelled}）",
+    "deps.summary.withDeps": "存在依赖",
+    "deps.summary.withDepsSub": "含前置或下游关系",
+    "deps.summary.blocked": "受上游阻塞",
+    "deps.summary.blockedSub": "前置任务尚未完成",
+    "deps.summary.ready": "可推进 / 未阻塞",
+    "deps.summary.readySub": "前置依赖已全部满足",
+    "deps.summary.unassigned": "未归属里程碑",
+    "deps.summary.unassignedSub": "活跃且未关联阶段",
+    "deps.graph.title": "任务依赖关系图",
+    "deps.graph.aria": "项目任务依赖关系有向无环图",
+    "deps.graph.empty": "当前项目暂无任务依赖边；当任务配置前置依赖后将自动展示拓扑图。",
+    "deps.graph.legendMet": "依赖已满足",
+    "deps.graph.legendWait": "等待前置完成",
+    "deps.table.title": "全部任务与依赖明细",
+    "deps.filter.all": "全部",
+    "deps.filter.notDone": "未完成",
+    "deps.filter.done": "已完成",
+    "deps.filter.depBlocked": "受上游阻塞",
+    "deps.filter.unassigned": "未归属里程碑",
+    "deps.filter.searchPlaceholder": "搜索任务、里程碑、负责人或状态…",
+    "deps.filter.searchAria": "筛选任务依赖列表",
+    "deps.filter.count": "显示 {shown} / {total} 项任务",
+    "deps.col.upstream": "上游依赖",
+    "deps.col.downstream": "下游解锁",
+    "deps.dep.met": "已满足",
+    "deps.dep.wait": "未完成",
+    "deps.empty.noTasks": "当前项目尚无任务。",
+    "deps.empty.allCancelled": "所有任务均已取消（取消勾选「隐藏已取消」可查看）。",
+    "deps.empty.noUnassigned": "当前不存在未归属里程碑的任务。",
+    "deps.empty.filterMismatch": "当前筛选条件下没有匹配的任务。",
     "activity.filterPlaceholder": "筛选类型、任务或通知状态",
     "activity.filterAria": "筛选事件与通知",
     "activity.col.recipient": "接收成员",
@@ -444,8 +530,8 @@ const I18N = {
   en: {
     docTitle: "TeamCraft · Project Console",
     navAria: "Console navigation",
-    pages: {overview:"Project Overview", agents:"Members & Runtime", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost", config:"Configuration Center", prices:"Model Prices"},
-    nav: {overview:"Overview", agents:"Members", milestones:"Milestones & Dependencies", events:"Events & Notifications", usage:"Usage & Cost", config:"Config Center", prices:"Model Prices"},
+    pages: {overview:"Project Overview", agents:"Members & Runtime", milestones:"Milestones", dependencies:"Dependencies", events:"Events & Notifications", usage:"Usage & Cost", config:"Configuration Center", prices:"Model Prices"},
+    nav: {overview:"Overview", agents:"Members", milestones:"Milestones", dependencies:"Dependencies", events:"Events & Notifications", usage:"Usage & Cost", config:"Config Center", prices:"Model Prices"},
     "shell.project": "Project",
     "shell.refresh": "Refresh",
     "shell.access": "Connection",
@@ -476,6 +562,7 @@ const I18N = {
     "toast.presetReset": "Role preset reset to default",
     "toast.reconciled": "Human reconcile submitted",
     "toast.milestoneSaved": "Milestone saved",
+    "toast.taskUnassigned": "Task unassigned from milestone",
     "toast.tokenCleared": "Local session token cleared",
     "signal.waitingConnect": "Waiting to connect",
     "signal.waitingSync": "Waiting to sync",
@@ -621,8 +708,9 @@ const I18N = {
     "member.field.attemptId": "Attempt ID",
     "member.field.sessionId": "Session ID",
     "task.field.status": "Status",
+    "task.field.milestone": "Milestone",
     "task.field.owner": "Owner",
-    "task.field.unassigned": "Unassigned",
+    "task.field.unassigned": "No owner",
     "task.field.upstream": "Dependencies",
     "task.field.blockingPath": "Blocking Path",
     "task.field.taskId": "Task ID",
@@ -701,6 +789,17 @@ const I18N = {
     "overview.attention.clear": "No blocked tasks or alert notifications",
     "overview.card.milestone": "Current Milestone",
     "overview.action.viewPlan": "View Plan",
+    "overview.milestones.title": "Project Milestones",
+    "overview.milestones.stagesDone": "{done} / {total} stages completed",
+    "overview.milestones.viewAll": "View All →",
+    "overview.milestones.empty": "No project milestones yet. Plan delivery stages on the Milestones page.",
+    "overview.milestones.gotoMilestones": "Go to Milestones",
+    "overview.milestones.activePill": "Active {count}",
+    "overview.milestones.blockedPill": "Blocked {count}",
+    "overview.milestones.plannedPill": "Planned {count}",
+    "overview.milestones.unassignedPill": "Unassigned {count}",
+    "overview.milestones.effectiveLabel": "{done} / {total} effective tasks done",
+    "overview.milestones.noEffective": "No effective tasks (—)",
     "overview.card.attention": "Needs Attention",
     "overview.card.members": "Member Runtime Status",
     "overview.action.viewMembers": "View Members",
@@ -710,25 +809,98 @@ const I18N = {
     "events.col.task": "Task",
     "editor.assignLabel": "Select task to assign to this stage",
     "editor.titleLabel": "Milestone Name",
+    "editor.descriptionLabel": "Description (multi-line supported)",
+    "editor.descriptionPlaceholder": "Describe stage goals, scope, or exit criteria...",
     "editor.statusLabel": "Stage Status",
+    "editor.positionLabel": "Sort Position (non-negative integer)",
     "editor.save": "Save",
-    "editor.modal.assign": "Link Task",
+    "editor.modal.assign": "Assign Task",
     "editor.modal.edit": "Edit Milestone",
     "editor.modal.new": "New Milestone",
+    "editor.invalidTitle": "Milestone name is required.",
+    "editor.titleTooLong": "Milestone name exceeds the 512-byte limit.",
+    "editor.descTooLong": "Description exceeds the 4096-byte limit.",
+    "editor.invalidPosition": "Position must be a non-negative integer.",
+    "editor.noChanges": "No fields were changed.",
+    "editor.assignEmpty": "All project tasks are already assigned to this milestone.",
+    "editor.assignMoveHint": "Currently assigned to '{from}'. Saving will move it to '{to}'.",
     "plans.accepted": "{done}/{total} accepted",
     "plans.edit": "Edit",
-    "plans.assign": "Link Task",
+    "plans.assign": "Assign Task",
+    "plans.action.unassign": "Unassign",
+    "plans.col.completion": "Completion",
     "plans.col.task": "Task",
     "plans.col.status": "Status",
-    "plans.col.upstreamStage": "Dependencies / Stage",
-    "plans.col.stage": "Stage",
+    "plans.col.upstreamStage": "Dependencies",
+    "plans.col.stage": "Milestone",
     "plans.col.owner": "Owner",
     "plans.col.dependsOn": "Depends On",
-    "plans.unarchived": "Unassigned",
-    "plans.empty": "No milestones yet. Create a stage first, then link existing tasks.",
+    "plans.col.actions": "Actions",
+    "plans.unarchived": "No milestone",
+    "plans.empty": "No milestones yet. Create a stage first, then assign existing tasks.",
     "plans.card.milestones": "Project Milestones",
     "plans.action.new": "New Milestone",
     "plans.card.tasks": "Tasks & Dependencies",
+    "plans.summary.totalStages": "{count} stages",
+    "plans.summary.completed": "Completed {count}",
+    "plans.summary.active": "Active {count}",
+    "plans.summary.planned": "Planned {count}",
+    "plans.summary.blocked": "Blocked {count}",
+    "plans.summary.unassignedActive": "Unassigned active {count}",
+    "plans.progress.effective": "{done} / {total} effective tasks done",
+    "plans.progress.noEffective": "No effective tasks",
+    "plans.filter.all": "All",
+    "plans.filter.notDone": "Not done",
+    "plans.filter.done": "Done",
+    "plans.filter.hideCancelled": "Hide cancelled",
+    "plans.breakdown.done": "Done",
+    "plans.breakdown.in_progress": "In progress",
+    "plans.breakdown.pending": "Pending",
+    "plans.breakdown.attention": "Needs attention",
+    "plans.breakdown.cancelled": "Cancelled",
+    "plans.stage.tasksSummary": "Tasks ({shown} / {total})",
+    "plans.stage.tasksSummaryAll": "Tasks ({total})",
+    "plans.stage.completedWarning": "Stage marked completed with {remaining} effective tasks remaining",
+    "plans.stage.depBlockedBadge": "Waiting upstream",
+    "plans.empty.stageNoTasks": "No tasks assigned to this milestone yet.",
+    "plans.empty.allCancelled": "All tasks in this stage are cancelled (uncheck 'Hide cancelled' to view).",
+    "plans.empty.filterMismatch": "No tasks match the current filter.",
+    "plans.unassigned.title": "Tasks Without Milestone",
+    "plans.unassigned.viewInDeps": "Inspect in Dependencies →",
+    "plans.unassigned.empty": "All tasks are assigned to a milestone.",
+    "plans.unassigned.emptyHidden": "All unassigned tasks are cancelled (uncheck 'Hide cancelled' to view).",
+    "deps.summary.effective": "Effective Tasks",
+    "deps.summary.effectiveSub": "{total} total ({cancelled} cancelled)",
+    "deps.summary.withDeps": "With Dependencies",
+    "deps.summary.withDepsSub": "Has upstream or downstream links",
+    "deps.summary.blocked": "Dep Blocked",
+    "deps.summary.blockedSub": "Upstream task not done",
+    "deps.summary.ready": "Unblocked",
+    "deps.summary.readySub": "All upstream dependencies met",
+    "deps.summary.unassigned": "No Milestone",
+    "deps.summary.unassignedSub": "Active and unassigned to stage",
+    "deps.graph.title": "Task Dependency Graph",
+    "deps.graph.aria": "Project task dependency directed acyclic graph",
+    "deps.graph.empty": "No task dependency edges yet. Edges appear automatically once tasks declare upstream dependencies.",
+    "deps.graph.legendMet": "Dependency met",
+    "deps.graph.legendWait": "Waiting upstream",
+    "deps.table.title": "All Tasks & Dependencies",
+    "deps.filter.all": "All",
+    "deps.filter.notDone": "Not done",
+    "deps.filter.done": "Done",
+    "deps.filter.depBlocked": "Blocked by upstream",
+    "deps.filter.unassigned": "No milestone",
+    "deps.filter.searchPlaceholder": "Filter by task, milestone, owner, or status...",
+    "deps.filter.searchAria": "Filter task dependencies",
+    "deps.filter.count": "Showing {shown} of {total} tasks",
+    "deps.col.upstream": "Upstream",
+    "deps.col.downstream": "Downstream",
+    "deps.dep.met": "Met",
+    "deps.dep.wait": "Pending",
+    "deps.empty.noTasks": "No tasks in this project yet.",
+    "deps.empty.allCancelled": "All tasks are cancelled (uncheck 'Hide cancelled' to view).",
+    "deps.empty.noUnassigned": "No unassigned tasks right now.",
+    "deps.empty.filterMismatch": "No tasks match the current filter.",
     "activity.filterPlaceholder": "Filter event kind, task, or wake state",
     "activity.filterAria": "Filter events and notifications",
     "activity.col.recipient": "Recipient",
@@ -1343,12 +1515,24 @@ function membersPanel(members) {
   return wrap;
 }
 function taskDetails(task) {
-  const owners = data.members.filter(m=>m.task_id===task.id).map(m=>m.name);
-  const upstream = task.depends_on.map(id=>data.tasks.get(id)?.title || id);
-  modal(task.title, fields([[t("task.field.status"),labelOf(task.status) || task.status],[t("task.field.owner"),owners.join(t("common.listSep")) || t("task.field.unassigned")],
-    [t("task.field.upstream"),upstream.join(t("common.listSep")) || t("common.none")],[t("task.field.blockingPath"),task.blocking_path.map(x=>x.title).join(" ← ") || t("common.none")],
-    [t("task.field.taskId"),task.id]]));
-  if (task.status==="needs_human") $("detail-body").append(reconcileForm(task));
+  if (!task) return;
+  const full = data?.tasks?.get(task.id) || task;
+  const owners = (full.assignees && full.assignees.length)
+    ? full.assignees.map(a => a.name).filter(Boolean)
+    : data.members.filter(m => m.task_id === full.id).map(m => m.name);
+  const deps = Array.isArray(full.depends_on) ? full.depends_on : [];
+  const upstream = deps.map(id => data.tasks.get(id)?.title || id);
+  const blocking = Array.isArray(full.blocking_path) ? full.blocking_path : [];
+  const assignedStage = (data.stages || []).find(stage => (stage.tasks || []).some(item => item.id === full.id));
+  modal(full.title || full.id, fields([
+    [t("task.field.status"), labelOf(full.status) || full.status],
+    [t("task.field.milestone"), assignedStage ? assignedStage.title : t("plans.unarchived")],
+    [t("task.field.owner"), owners.join(t("common.listSep")) || t("task.field.unassigned")],
+    [t("task.field.upstream"), upstream.join(t("common.listSep")) || t("common.none")],
+    [t("task.field.blockingPath"), blocking.map(x => x.title).join(" ← ") || t("common.none")],
+    [t("task.field.taskId"), full.id]
+  ]));
+  if (full.status === "needs_human") $("detail-body").append(reconcileForm(full));
 }
 const RECONCILE_RESOLUTIONS=["ready","blocked","failed"];
 function reconcileForm(task) {
@@ -1606,9 +1790,236 @@ function overview() {
 
   return [
     metrics,
+    milestoneOverviewStrip(),
     overviewGrid,
     card(t("overview.card.members"), membersPanel(data.members), button(t("overview.action.viewMembers"), () => navigate("agents")))
   ];
+}
+const SVG_NS = ["http", "://www.w3.org/2000/svg"].join("");
+const MAX_MILESTONE_TITLE_BYTES = 512;
+const MAX_MILESTONE_DESC_BYTES = 4096;
+const milestoneUiStateByProject = new Map();
+const depUiStateByProject = new Map();
+
+function getMilestoneUiState() {
+  const key = project || "__default__";
+  let st = milestoneUiStateByProject.get(key);
+  if (!st) {
+    st = { filter: "all", hideCancelled: true, expanded: new Map() };
+    milestoneUiStateByProject.set(key, st);
+  }
+  return st;
+}
+function getDepUiState() {
+  const key = project || "__default__";
+  let st = depUiStateByProject.get(key);
+  if (!st) {
+    st = { filter: "all", hideCancelled: true, query: "" };
+    depUiStateByProject.set(key, st);
+  }
+  return st;
+}
+function utf8ByteLength(str) {
+  return new TextEncoder().encode(String(str || "")).length;
+}
+function taskBucket(statusVal) {
+  if (statusVal === "done") return "done";
+  if (statusVal === "running" || statusVal === "verifying" || statusVal === "ready_to_merge") return "in_progress";
+  if (statusVal === "pending" || statusVal === "ready" || statusVal === "draft") return "pending";
+  if (statusVal === "blocked" || statusVal === "failed" || statusVal === "needs_human") return "attention";
+  if (statusVal === "cancelled") return "cancelled";
+  return "attention";
+}
+function computeTaskBreakdown(taskList) {
+  const counts = {
+    total: 0,
+    done: 0,
+    in_progress: 0,
+    pending: 0,
+    attention: 0,
+    cancelled: 0,
+    effective_total: 0,
+    remaining: 0
+  };
+  for (const item of (taskList || [])) {
+    counts.total += 1;
+    const bucket = taskBucket(item.status);
+    counts[bucket] += 1;
+  }
+  counts.effective_total = counts.total - counts.cancelled;
+  counts.remaining = counts.effective_total - counts.done;
+  return counts;
+}
+function normalizeBreakdown(raw, fallbackTasks) {
+  if (raw && typeof raw.effective_total === "number" && typeof raw.done === "number") {
+    return raw;
+  }
+  return computeTaskBreakdown(fallbackTasks);
+}
+function isTaskDependencyBlocked(taskItem, taskMap) {
+  if (!taskItem || !Array.isArray(taskItem.depends_on) || !taskItem.depends_on.length) return false;
+  for (const depId of taskItem.depends_on) {
+    const dep = taskMap.get(depId);
+    if (!dep || dep.status !== "done") return true;
+  }
+  return false;
+}
+function buildMilestoneModel() {
+  const stages = Array.isArray(data?.stages) ? data.stages : [];
+  const assignmentMap = new Map();
+  const taskById = new Map();
+  for (const node of (data?.nodes || [])) {
+    taskById.set(node.id, node);
+  }
+  for (const stage of stages) {
+    for (const item of (stage.tasks || [])) {
+      assignmentMap.set(item.id, stage);
+      if (!taskById.has(item.id)) taskById.set(item.id, item);
+    }
+  }
+  const allTasks = Array.from(taskById.values());
+  const enrichedStages = stages.map(stage => {
+    const stageTasks = Array.isArray(stage.tasks) ? stage.tasks : [];
+    return {
+      stage,
+      tasks: stageTasks,
+      breakdown: normalizeBreakdown(stage.task_breakdown, stageTasks)
+    };
+  });
+  const unassignedTasks = Array.isArray(data?.unassignedTasks)
+    ? data.unassignedTasks
+    : allTasks.filter(item => !assignmentMap.has(item.id));
+  const rawSummary = data?.milestoneSummary;
+  let summary;
+  if (rawSummary && rawSummary.milestone_counts && rawSummary.task_breakdown) {
+    summary = rawSummary;
+  } else {
+    const mc = { total: stages.length, planned: 0, active: 0, blocked: 0, completed: 0 };
+    for (const stage of stages) {
+      if (Object.prototype.hasOwnProperty.call(mc, stage.status)) mc[stage.status] += 1;
+    }
+    const unassignedActive = unassignedTasks.filter(
+      item => item.status !== "done" && item.status !== "cancelled"
+    ).length;
+    summary = {
+      milestone_counts: mc,
+      task_breakdown: computeTaskBreakdown(allTasks),
+      unassigned_count: unassignedTasks.length,
+      unassigned_active_count: unassignedActive
+    };
+  }
+  return { stages: enrichedStages, assignmentMap, unassignedTasks, summary, allTasks, taskById };
+}
+function formatProgressPct(done, effectiveTotal) {
+  if (!effectiveTotal || effectiveTotal <= 0) return "—";
+  return Math.round((done / effectiveTotal) * 100) + "%";
+}
+function bucketGlyph(bucket) {
+  if (bucket === "done") return "✓";
+  if (bucket === "in_progress") return "◐";
+  if (bucket === "pending") return "○";
+  if (bucket === "attention") return "!";
+  return "—";
+}
+function bucketTone(bucket) {
+  if (bucket === "done") return "ok";
+  if (bucket === "in_progress") return "working";
+  if (bucket === "pending") return "idle";
+  if (bucket === "attention") return "warn";
+  return "muted";
+}
+function bucketIndicator(statusVal) {
+  const bucket = taskBucket(statusVal);
+  const label = bucketGlyph(bucket) + " " + t("plans.breakdown." + bucket);
+  return el("span", label, "bucket-pill bucket-" + bucket + " " + bucketTone(bucket));
+}
+function taskOwnersText(taskItem) {
+  const full = data?.tasks?.get(taskItem.id) || taskItem;
+  const assignees = Array.isArray(full.assignees) && full.assignees.length
+    ? full.assignees.map(a => a.name).filter(Boolean)
+    : (Array.isArray(taskItem.assignees) && taskItem.assignees.length
+      ? taskItem.assignees.map(a => a.name).filter(Boolean)
+      : (data?.members || []).filter(m => m.task_id === taskItem.id).map(m => m.name));
+  return assignees.length ? assignees.join(t("common.listSep")) : t("task.field.unassigned");
+}
+function resolveFullTask(taskItem) {
+  return data?.tasks?.get(taskItem.id) || taskItem;
+}
+function openDependenciesWithFilter(nextFilter) {
+  const depState = getDepUiState();
+  depState.filter = nextFilter || "all";
+  navigate("dependencies");
+}
+async function unassignMilestoneTask(stageId, taskId, triggerBtn) {
+  if (triggerBtn) triggerBtn.disabled = true;
+  const path = "/projects/" + enc(project) + "/milestones/" + enc(stageId) + "/tasks/" + enc(taskId);
+  try {
+    await api(path, {
+      method: "DELETE",
+      headers: {
+        "X-CSRF-Token": sessionStorage.getItem("tc.token") || "",
+        "Idempotency-Key": crypto.randomUUID()
+      }
+    });
+    await refresh();
+    showToast(t("toast.taskUnassigned"), "ok");
+  } catch (err) {
+    error(err.message);
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+function milestoneOverviewStrip() {
+  const model = buildMilestoneModel();
+  const mc = model.summary.milestone_counts;
+  const bd = model.summary.task_breakdown;
+  const strip = el("section", null, "card milestone-strip");
+  const head = el("div", null, "milestone-strip-head");
+  const titleGroup = el("div", null, "milestone-strip-title");
+  titleGroup.append(
+    el("h2", t("overview.milestones.title")),
+    el("span", t("overview.milestones.stagesDone", {done: mc.completed, total: mc.total}), "muted")
+  );
+  head.append(titleGroup, button(t("overview.milestones.viewAll"), () => navigate("milestones"), "ghost"));
+  strip.append(head);
+
+  const body = el("div", null, "milestone-strip-body");
+  if (!mc.total) {
+    const emptyRow = el("div", null, "milestone-strip-empty");
+    emptyRow.append(
+      el("span", t("overview.milestones.empty"), "muted"),
+      button(t("overview.milestones.gotoMilestones"), () => navigate("milestones"))
+    );
+    body.append(emptyRow);
+    strip.append(body);
+    return strip;
+  }
+
+  const progRow = el("div", null, "milestone-strip-progress");
+  const bar = el("progress");
+  bar.max = bd.effective_total > 0 ? bd.effective_total : 1;
+  bar.value = bd.effective_total > 0 ? bd.done : 0;
+  const pct = formatProgressPct(bd.done, bd.effective_total);
+  const labelText = bd.effective_total > 0
+    ? t("overview.milestones.effectiveLabel", {done: bd.done, total: bd.effective_total}) + " · " + pct
+    : t("overview.milestones.noEffective");
+  progRow.append(bar, el("strong", pct, "milestone-pct"), el("span", labelText, "muted"));
+
+  const pills = el("div", null, "milestone-strip-pills");
+  pills.append(
+    el("span", t("overview.milestones.activePill", {count: mc.active}), "tag working"),
+    el("span", t("overview.milestones.blockedPill", {count: mc.blocked}), "tag " + (mc.blocked > 0 ? "warn" : "idle")),
+    el("span", t("overview.milestones.plannedPill", {count: mc.planned}), "tag idle")
+  );
+  const unassignedBtn = button(
+    t("overview.milestones.unassignedPill", {count: model.summary.unassigned_active_count}),
+    () => openDependenciesWithFilter("unassigned"),
+    "pill-btn" + (model.summary.unassigned_active_count > 0 ? " warn" : "")
+  );
+  pills.append(unassignedBtn);
+
+  body.append(progRow, pills);
+  strip.append(body);
+  return strip;
 }
 function eventsTable(events) {
   return table([t("events.col.time"),t("events.col.event"),t("events.col.task")],events.map(x=>[
@@ -1617,61 +2028,786 @@ function eventsTable(events) {
   ]));
 }
 function editor(stage, assignment=false) {
-  const form=el("form");
-  const title=el("input"); title.required=true; title.value=stage?.title || "";
-  const state=el("select");
-  for (const v of ["planned","active","blocked","completed"]) state.append(new Option(labelOf(v),v));
-  state.value=stage?.status || "planned";
-  const tasks=el("select");
-  for (const task of data.nodes) tasks.append(new Option(task.title,task.id));
-  const input=(label,node)=>{const l=el("label",label);l.append(node);form.append(l);};
-  if (assignment) input(t("editor.assignLabel"),tasks);
-  else {input(t("editor.titleLabel"),title);input(t("editor.statusLabel"),state);}
-  const submit=el("button",t("editor.save"));
-  const message=el("p",null,"bad");
-  form.append(submit,message);
-  let previousBody, key;
-  const path="/projects/"+enc(project)+"/milestones"+(stage?"/"+enc(stage.id):"")+(assignment?"/tasks":"");
-  form.onsubmit=async ev=>{
-    ev.preventDefault();
-    const body=JSON.stringify(assignment?{task_id:tasks.value}:{title:title.value.trim(),status:state.value});
-    if (body!==previousBody) {key=crypto.randomUUID(); previousBody=body;}
-    submit.disabled=true;
-    try {
-      await api(path,{method:stage&&!assignment?"PATCH":"POST",body,headers:{
-        "Content-Type":"application/json","X-CSRF-Token":sessionStorage.getItem("tc.token"),"Idempotency-Key":key
-      }});
-      $("detail").close(); await refresh();
-      showToast(t("toast.milestoneSaved"), "ok");
-    } catch (err) {message.textContent=err.message;} finally {submit.disabled=false;}
+  const form = el("form", null, "milestone-editor-form");
+  const model = buildMilestoneModel();
+  const message = el("p", "", "bad");
+  const submit = el("button", t("editor.save"));
+  submit.type = "submit";
+  let previousBody = "";
+  let key = "";
+  const path = "/projects/" + enc(project) + "/milestones" + (stage ? "/" + enc(stage.id) : "") + (assignment ? "/tasks" : "");
+
+  if (assignment) {
+    const currentIds = new Set((stage?.tasks || []).map(item => item.id));
+    const candidates = model.allTasks.filter(item => !currentIds.has(item.id));
+    const tasksSelect = el("select");
+    const moveHint = el("p", "", "muted editor-hint");
+    for (const item of candidates) {
+      const currentStage = model.assignmentMap.get(item.id);
+      const stageLabel = currentStage ? currentStage.title : t("plans.unarchived");
+      const statusText = labelOf(item.status) || item.status;
+      tasksSelect.append(new Option(item.title + " · " + statusText + " · " + stageLabel, item.id));
+    }
+    const updateMoveHint = () => {
+      const selectedId = tasksSelect.value;
+      const fromStage = selectedId ? model.assignmentMap.get(selectedId) : null;
+      if (fromStage && stage && fromStage.id !== stage.id) {
+        moveHint.textContent = t("editor.assignMoveHint", {from: fromStage.title, to: stage.title});
+        moveHint.className = "warn editor-hint";
+        moveHint.hidden = false;
+      } else {
+        moveHint.textContent = "";
+        moveHint.hidden = true;
+      }
+    };
+    if (!candidates.length) {
+      form.append(el("p", t("editor.assignEmpty"), "empty"));
+      submit.disabled = true;
+    } else {
+      tasksSelect.selectedIndex = 0;
+      tasksSelect.onchange = updateMoveHint;
+      const lbl = el("label", t("editor.assignLabel"));
+      lbl.append(tasksSelect);
+      form.append(lbl, moveHint);
+      updateMoveHint();
+    }
+    form.append(submit, message);
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      if (!candidates.length || !tasksSelect.value) return;
+      const body = JSON.stringify({task_id: tasksSelect.value});
+      if (body !== previousBody) { key = crypto.randomUUID(); previousBody = body; }
+      submit.disabled = true;
+      message.textContent = "";
+      try {
+        await api(path, {
+          method: "POST",
+          body,
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": sessionStorage.getItem("tc.token") || "",
+            "Idempotency-Key": key
+          }
+        });
+        $("detail").close();
+        await refresh();
+        showToast(t("toast.milestoneSaved"), "ok");
+      } catch (err) {
+        message.textContent = err.message;
+        submit.disabled = false;
+      }
+    };
+    modal(t("editor.modal.assign"), form);
+    return;
+  }
+
+  const initial = {
+    title: stage?.title ?? "",
+    description: stage?.description ?? "",
+    status: stage?.status ?? "planned",
+    position: typeof stage?.position === "number" ? stage.position : 0
   };
-  modal(assignment?t("editor.modal.assign"):stage?t("editor.modal.edit"):t("editor.modal.new"),form);
+
+  // Title <input> MUST remain the first <input> inside #detail for E2E compatibility.
+  const titleInput = el("input");
+  titleInput.type = "text";
+  titleInput.required = true;
+  titleInput.value = initial.title;
+
+  const descInput = el("textarea");
+  descInput.rows = 4;
+  descInput.placeholder = t("editor.descriptionPlaceholder");
+  descInput.value = initial.description;
+
+  const stateSelect = el("select");
+  for (const v of ["planned", "active", "blocked", "completed"]) {
+    stateSelect.append(new Option(labelOf(v), v));
+  }
+  stateSelect.value = initial.status;
+
+  const posInput = el("input");
+  posInput.type = "number";
+  posInput.min = "0";
+  posInput.step = "1";
+  posInput.value = String(initial.position);
+
+  const addField = (labelText, node) => {
+    const l = el("label", labelText);
+    l.append(node);
+    form.append(l);
+  };
+  addField(t("editor.titleLabel"), titleInput);
+  addField(t("editor.descriptionLabel"), descInput);
+  addField(t("editor.statusLabel"), stateSelect);
+  addField(t("editor.positionLabel"), posInput);
+
+  const parsePosition = raw => {
+    const trimmed = String(raw ?? "").trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const num = Number(trimmed);
+    if (!Number.isSafeInteger(num) || num < 0) return null;
+    return num;
+  };
+
+  const computePatch = () => {
+    const nextTitle = titleInput.value.trim();
+    const nextDesc = descInput.value;
+    const nextStatus = stateSelect.value;
+    const nextPos = parsePosition(posInput.value);
+    if (!stage) {
+      return {
+        validPos: nextPos !== null,
+        payload: { title: nextTitle, description: nextDesc, status: nextStatus, position: nextPos ?? 0 },
+        hasChanges: true
+      };
+    }
+    const diff = {};
+    if (nextTitle !== initial.title) diff.title = nextTitle;
+    if (nextDesc !== initial.description) diff.description = nextDesc;
+    if (nextStatus !== initial.status) diff.status = nextStatus;
+    if (nextPos !== initial.position) diff.position = nextPos;
+    return {
+      validPos: nextPos !== null,
+      payload: diff,
+      hasChanges: Object.keys(diff).length > 0
+    };
+  };
+
+  const syncSaveState = () => {
+    if (!stage) return;
+    const res = computePatch();
+    submit.disabled = !res.hasChanges;
+  };
+  titleInput.oninput = syncSaveState;
+  descInput.oninput = syncSaveState;
+  stateSelect.onchange = syncSaveState;
+  posInput.oninput = syncSaveState;
+  if (stage) syncSaveState();
+
+  form.append(submit, message);
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    const nextTitle = titleInput.value.trim();
+    const nextDesc = descInput.value;
+    if (!nextTitle) {
+      message.textContent = t("editor.invalidTitle");
+      return;
+    }
+    if (utf8ByteLength(nextTitle) > MAX_MILESTONE_TITLE_BYTES) {
+      message.textContent = t("editor.titleTooLong");
+      return;
+    }
+    if (utf8ByteLength(nextDesc) > MAX_MILESTONE_DESC_BYTES) {
+      message.textContent = t("editor.descTooLong");
+      return;
+    }
+    const res = computePatch();
+    if (!res.validPos) {
+      message.textContent = t("editor.invalidPosition");
+      return;
+    }
+    if (stage && !res.hasChanges) {
+      message.textContent = t("editor.noChanges");
+      return;
+    }
+    const body = JSON.stringify(res.payload);
+    if (body !== previousBody) { key = crypto.randomUUID(); previousBody = body; }
+    submit.disabled = true;
+    message.textContent = "";
+    try {
+      await api(path, {
+        method: stage ? "PATCH" : "POST",
+        body,
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": sessionStorage.getItem("tc.token") || "",
+          "Idempotency-Key": key
+        }
+      });
+      $("detail").close();
+      await refresh();
+      showToast(t("toast.milestoneSaved"), "ok");
+    } catch (err) {
+      message.textContent = err.message;
+      submit.disabled = false;
+    }
+  };
+  modal(stage ? t("editor.modal.edit") : t("editor.modal.new"), form);
+}
+function renderDependencyChips(depIds, model, showSatisfaction) {
+  const ids = Array.isArray(depIds) ? depIds : [];
+  if (!ids.length) return el("span", t("common.none"), "muted");
+  const wrap = el("div", null, "dep-chip-list");
+  for (const depId of ids) {
+    const depTask = model.taskById.get(depId);
+    const depStage = model.assignmentMap.get(depId);
+    const met = Boolean(depTask && depTask.status === "done");
+    const labelParts = [depTask?.title || depId];
+    if (depStage) labelParts.push(depStage.title);
+    const prefix = showSatisfaction ? (met ? "✓ " : "! ") : "";
+    const chipCls = "dep-chip" + (showSatisfaction ? (met ? " met" : " wait") : "");
+    if (depTask) {
+      const btn = button(prefix + labelParts.join(" · "), () => taskDetails(resolveFullTask(depTask)), chipCls);
+      if (showSatisfaction) {
+        btn.setAttribute("title", met ? t("deps.dep.met") : t("deps.dep.wait"));
+      }
+      wrap.append(btn);
+    } else {
+      wrap.append(el("span", prefix + labelParts.join(" · "), chipCls));
+    }
+  }
+  return wrap;
 }
 function plans() {
-  const list=el("div");
-  const assigned=new Map();
-  for (const m of data.stages) for (const task of m.tasks) assigned.set(task.id,m.title);
-  for (const m of data.stages) {
-    const item=el("section",null,"stage");
-    const line=el("div",null,"row");
-    const progress=el("progress"); progress.max=m.task_counts.total || 1;progress.value=m.task_counts.done;
-    line.append(el("h3",m.title),status(m.status),progress,el("small",t("plans.accepted",{done: m.task_counts.done,total: m.task_counts.total})));
-    item.append(line);
-    if (m.description) item.append(el("p",m.description));
-    const controls=el("div",null,"row");
-    controls.append(button(t("plans.edit"),()=>editor(m)),button(t("plans.assign"),()=>editor(m,true)));
-    item.append(controls);
-    if (m.tasks.length) item.append(table([t("plans.col.task"),t("plans.col.status"),t("plans.col.upstreamStage")],m.tasks.map(row=>[
-      button(row.title,()=>taskDetails(data.tasks.get(row.id)),"link"),status(row.status),
-      row.depends_on.map(id=>(data.tasks.get(id)?.title||id)+" · "+(assigned.get(id)||t("plans.unarchived"))).join(t("common.listSep")) || t("common.none")
-    ])));
-    list.append(item);
+  const model = buildMilestoneModel();
+  const uiState = getMilestoneUiState();
+  const mc = model.summary.milestone_counts;
+  const bd = model.summary.task_breakdown;
+
+  // 1. Project Milestone Summary Card
+  const summaryBody = el("div", null, "milestone-summary-body");
+  const stagePills = el("div", null, "milestone-summary-pills");
+  stagePills.append(
+    el("span", t("plans.summary.totalStages", {count: mc.total}), "tag idle"),
+    el("span", t("plans.summary.completed", {count: mc.completed}), "tag ok"),
+    el("span", t("plans.summary.active", {count: mc.active}), "tag working"),
+    el("span", t("plans.summary.planned", {count: mc.planned}), "tag idle"),
+    el("span", t("plans.summary.blocked", {count: mc.blocked}), "tag " + (mc.blocked > 0 ? "warn" : "idle"))
+  );
+  const unassignedBadge = button(
+    t("plans.summary.unassignedActive", {count: model.summary.unassigned_active_count}),
+    () => openDependenciesWithFilter("unassigned"),
+    "pill-btn" + (model.summary.unassigned_active_count > 0 ? " warn" : "")
+  );
+  stagePills.append(unassignedBadge);
+
+  const progRow = el("div", null, "milestone-progress-row");
+  const totalBar = el("progress");
+  totalBar.max = bd.effective_total > 0 ? bd.effective_total : 1;
+  totalBar.value = bd.effective_total > 0 ? bd.done : 0;
+  const pctText = formatProgressPct(bd.done, bd.effective_total);
+  const progLabel = bd.effective_total > 0
+    ? t("plans.progress.effective", {done: bd.done, total: bd.effective_total})
+    : t("plans.progress.noEffective");
+  progRow.append(totalBar, el("strong", pctText, "milestone-pct"), el("span", progLabel, "muted"));
+
+  summaryBody.append(stagePills, progRow);
+  const summaryCard = card(
+    t("plans.card.milestones"),
+    summaryBody,
+    button(t("plans.action.new"), () => editor())
+  );
+  summaryCard.classList.add("milestone-summary-card");
+
+  // 2. Stage Task Filter & Options Bar
+  const filterBarCard = el("div", null, "card");
+  const filterBar = el("div", null, "filter-bar milestone-filter-bar");
+  const filterControls = el("div", null, "filter-controls");
+  const seg = el("div", null, "segmented-toggle");
+  for (const [key, labelKey] of [
+    ["all", "plans.filter.all"],
+    ["notDone", "plans.filter.notDone"],
+    ["done", "plans.filter.done"]
+  ]) {
+    const b = button(t(labelKey), () => {
+      uiState.filter = key;
+      paint();
+    });
+    b.setAttribute("aria-pressed", uiState.filter === key ? "true" : "false");
+    seg.append(b);
   }
-  if (!list.childElementCount) list.append(el("p",t("plans.empty"),"empty"));
-  const rows=data.nodes.map(row=>[button(row.title,()=>taskDetails(row),"link"), assigned.get(row.id)||t("plans.unarchived"),
-    row.assignees.map(a=>a.name).join(t("common.listSep")) || t("task.field.unassigned"),status(row.status),
-    row.depends_on.map(id=>data.tasks.get(id)?.title||id).join(t("common.listSep"))||t("common.none")]);
-  return [card(t("plans.card.milestones"),list,button(t("plans.action.new"),()=>editor())),card(t("plans.card.tasks"),table([t("plans.col.task"),t("plans.col.stage"),t("plans.col.owner"),t("plans.col.status"),t("plans.col.dependsOn")],rows))];
+  const hideLabel = el("label", null, "checkbox-toggle");
+  const hideBox = el("input");
+  hideBox.type = "checkbox";
+  hideBox.checked = Boolean(uiState.hideCancelled);
+  hideBox.onchange = () => {
+    uiState.hideCancelled = hideBox.checked;
+    paint();
+  };
+  hideLabel.append(hideBox, el("span", t("plans.filter.hideCancelled")));
+  filterControls.append(seg, hideLabel);
+  filterBar.append(filterControls);
+  filterBarCard.append(filterBar);
+
+  // 3. Milestone Stage Cards
+  const stagesWrap = el("div", null, "stages-list");
+  for (const entry of model.stages) {
+    const m = entry.stage;
+    const sbd = entry.breakdown;
+    const item = el("section", null, "stage card");
+    item.dataset.milestoneId = m.id;
+
+    const head = el("div", null, "stage-head");
+    const headLeft = el("div", null, "stage-head-left");
+    const posStr = "#" + String(typeof m.position === "number" ? m.position : 0);
+    headLeft.append(el("span", posStr, "stage-pos"), el("h3", m.title), status(m.status));
+    if (m.status === "completed" && sbd.remaining > 0) {
+      headLeft.append(
+        el("span", t("plans.stage.completedWarning", {remaining: sbd.remaining}), "tag warn")
+      );
+    }
+
+    // button[0] MUST be Edit and button[1] MUST be Assign Task inside section.stage.
+    const controls = el("div", null, "stage-actions");
+    controls.append(
+      button(t("plans.edit"), () => editor(m), "ghost"),
+      button(t("plans.assign"), () => editor(m, true), "ghost")
+    );
+    head.append(headLeft, controls);
+    item.append(head);
+
+    if (m.description) {
+      item.append(el("p", m.description, "stage-desc"));
+    }
+
+    const stageProg = el("div", null, "stage-progress-row");
+    const progress = el("progress");
+    progress.max = sbd.effective_total > 0 ? sbd.effective_total : 1;
+    progress.value = sbd.effective_total > 0 ? sbd.done : 0;
+    const stagePct = formatProgressPct(sbd.done, sbd.effective_total);
+    const countLabel = sbd.effective_total > 0
+      ? sbd.done + " / " + sbd.effective_total + " (" + stagePct + ")"
+      : "0 / 0 (" + stagePct + ")";
+    stageProg.append(progress, el("span", countLabel, "stage-count-label"));
+    item.append(stageProg);
+
+    const breakdownBar = el("div", null, "stage-breakdown");
+    for (const bKey of ["done", "in_progress", "pending", "attention", "cancelled"]) {
+      const countVal = sbd[bKey] || 0;
+      const pill = el(
+        "span",
+        bucketGlyph(bKey) + " " + countVal + " " + t("plans.breakdown." + bKey),
+        "breakdown-pill bucket-" + bKey + (countVal === 0 ? " zero" : "")
+      );
+      breakdownBar.append(pill);
+    }
+    item.append(breakdownBar);
+
+    const visibleTasks = entry.tasks.filter(row => {
+      if (uiState.hideCancelled && row.status === "cancelled") return false;
+      if (uiState.filter === "done") return row.status === "done";
+      if (uiState.filter === "notDone") return row.status !== "done" && row.status !== "cancelled";
+      return true;
+    });
+
+    const details = el("details", null, "stage-tasks");
+    const defaultOpen = m.status === "active" || m.status === "blocked";
+    details.open = uiState.expanded.has(m.id) ? Boolean(uiState.expanded.get(m.id)) : defaultOpen;
+    details.ontoggle = () => {
+      uiState.expanded.set(m.id, details.open);
+    };
+    const summaryText = visibleTasks.length === entry.tasks.length
+      ? t("plans.stage.tasksSummaryAll", {total: entry.tasks.length})
+      : t("plans.stage.tasksSummary", {shown: visibleTasks.length, total: entry.tasks.length});
+    details.append(el("summary", summaryText));
+
+    if (!visibleTasks.length) {
+      const emptyMsg = !entry.tasks.length
+        ? t("plans.empty.stageNoTasks")
+        : (uiState.hideCancelled && sbd.effective_total === 0 && sbd.cancelled > 0)
+          ? t("plans.empty.allCancelled")
+          : t("plans.empty.filterMismatch");
+      details.append(el("p", emptyMsg, "empty stage-empty"));
+    } else {
+      const taskRows = visibleTasks.map(row => {
+        const full = resolveFullTask(row);
+        const statusCell = el("div", null, "row");
+        statusCell.append(status(row.status));
+        if (row.status !== "done" && row.status !== "cancelled" && isTaskDependencyBlocked(full, model.taskById)) {
+          statusCell.append(el("span", t("plans.stage.depBlockedBadge"), "tag warn"));
+        }
+        const unassignBtn = button(
+          t("plans.action.unassign"),
+          () => unassignMilestoneTask(m.id, row.id, unassignBtn),
+          "ghost small-btn"
+        );
+        return [
+          bucketIndicator(row.status),
+          button(row.title, () => taskDetails(full), "link"),
+          statusCell,
+          taskOwnersText(row),
+          renderDependencyChips(full.depends_on, model, true),
+          unassignBtn
+        ];
+      });
+      details.append(table([
+        t("plans.col.completion"),
+        t("plans.col.task"),
+        t("plans.col.status"),
+        t("plans.col.owner"),
+        t("plans.col.upstreamStage"),
+        t("plans.col.actions")
+      ], taskRows));
+    }
+    item.append(details);
+    stagesWrap.append(item);
+  }
+  if (!stagesWrap.childElementCount) {
+    stagesWrap.append(card(t("plans.card.milestones"), emptyState(t("plans.empty"))));
+  }
+
+  // 4. Compact Unassigned Tasks Card
+  const visibleUnassigned = model.unassignedTasks.filter(row => {
+    if (uiState.hideCancelled && row.status === "cancelled") return false;
+    return true;
+  });
+  let unassignedBody;
+  if (!visibleUnassigned.length) {
+    const emptyMsg = model.unassignedTasks.length > 0 && uiState.hideCancelled
+      ? t("plans.unassigned.emptyHidden")
+      : t("plans.unassigned.empty");
+    unassignedBody = emptyState(emptyMsg);
+  } else {
+    unassignedBody = table([
+      t("plans.col.completion"),
+      t("plans.col.task"),
+      t("plans.col.status"),
+      t("plans.col.owner"),
+      t("plans.col.upstreamStage")
+    ], visibleUnassigned.map(row => {
+      const full = resolveFullTask(row);
+      return [
+        bucketIndicator(row.status),
+        button(row.title, () => taskDetails(full), "link"),
+        status(row.status),
+        taskOwnersText(row),
+        renderDependencyChips(full.depends_on, model, true)
+      ];
+    }));
+  }
+  const unassignedCard = card(
+    t("plans.unassigned.title"),
+    unassignedBody,
+    button(t("plans.unassigned.viewInDeps"), () => openDependenciesWithFilter("unassigned"), "ghost")
+  );
+
+  return [summaryCard, filterBarCard, stagesWrap, unassignedCard];
+}
+function svgEl(tag, attrs, text) {
+  const n = document.createElementNS(SVG_NS, tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v != null) n.setAttribute(k, String(v));
+    }
+  }
+  if (text != null) n.textContent = String(text);
+  return n;
+}
+function clipText(str, maxChars) {
+  const s = String(str || "");
+  return s.length > maxChars ? s.slice(0, maxChars - 1) + "…" : s;
+}
+function renderDependencyGraphCard(model, hideCancelled) {
+  const visibleNodes = model.allTasks.filter(item => !(hideCancelled && item.status === "cancelled"));
+  const visibleMap = new Map(visibleNodes.map(item => [item.id, item]));
+  const edges = [];
+  const connectedIds = new Set();
+  for (const item of visibleNodes) {
+    for (const upId of (item.depends_on || [])) {
+      if (visibleMap.has(upId) && upId !== item.id) {
+        edges.push({ from: upId, to: item.id, met: visibleMap.get(upId).status === "done" });
+        connectedIds.add(upId);
+        connectedIds.add(item.id);
+      }
+    }
+  }
+  if (!edges.length) {
+    return card(t("deps.graph.title"), emptyState(t("deps.graph.empty")));
+  }
+
+  const graphNodes = visibleNodes.filter(item => connectedIds.has(item.id));
+  const upstreamById = new Map();
+  for (const item of graphNodes) upstreamById.set(item.id, []);
+  for (const edge of edges) upstreamById.get(edge.to).push(edge.from);
+
+  // Compute topological depth layers with defensive cycle guard.
+  const depthMemo = new Map();
+  const visiting = new Set();
+  const computeDepth = id => {
+    if (depthMemo.has(id)) return depthMemo.get(id);
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    let maxParent = -1;
+    for (const upId of (upstreamById.get(id) || [])) {
+      const d = computeDepth(upId);
+      if (d > maxParent) maxParent = d;
+    }
+    visiting.delete(id);
+    const depth = maxParent + 1;
+    depthMemo.set(id, depth);
+    return depth;
+  };
+  for (const item of graphNodes) computeDepth(item.id);
+
+  const columns = new Map();
+  let maxDepth = 0;
+  for (const item of graphNodes) {
+    const d = depthMemo.get(item.id) || 0;
+    if (d > maxDepth) maxDepth = d;
+    if (!columns.has(d)) columns.set(d, []);
+    columns.get(d).push(item);
+  }
+
+  const NODE_W = 216;
+  const NODE_H = 68;
+  const COL_GAP = 64;
+  const ROW_GAP = 18;
+  const PAD = 24;
+
+  let maxRows = 1;
+  for (const col of columns.values()) {
+    if (col.length > maxRows) maxRows = col.length;
+  }
+  const svgW = PAD * 2 + (maxDepth + 1) * NODE_W + maxDepth * COL_GAP;
+  const svgH = PAD * 2 + maxRows * NODE_H + (maxRows - 1) * ROW_GAP;
+
+  const pos = new Map();
+  for (let colIdx = 0; colIdx <= maxDepth; colIdx++) {
+    const col = columns.get(colIdx) || [];
+    const colH = col.length * NODE_H + Math.max(0, col.length - 1) * ROW_GAP;
+    const startY = PAD + Math.floor((svgH - PAD * 2 - colH) / 2);
+    const x = PAD + colIdx * (NODE_W + COL_GAP);
+    col.forEach((item, rowIdx) => {
+      pos.set(item.id, { x, y: startY + rowIdx * (NODE_H + ROW_GAP) });
+    });
+  }
+
+  const svg = svgEl("svg", {
+    class: "dep-graph-svg",
+    viewBox: "0 0 " + svgW + " " + svgH,
+    width: svgW,
+    height: svgH,
+    role: "img",
+    "aria-label": t("deps.graph.aria")
+  });
+
+  const defs = svgEl("defs");
+  for (const [id, cls] of [["dep-arrow-met", "dep-arrow-met"], ["dep-arrow-wait", "dep-arrow-wait"]]) {
+    const marker = svgEl("marker", {
+      id,
+      viewBox: "0 0 10 10",
+      refX: "8.5",
+      refY: "5",
+      markerWidth: "6",
+      markerHeight: "6",
+      orient: "auto-start-reverse"
+    });
+    marker.append(svgEl("path", { d: "M 0 1 L 10 5 L 0 9 z", class: cls }));
+    defs.append(marker);
+  }
+  svg.append(defs);
+
+  const edgeLayer = svgEl("g", { class: "dep-edges" });
+  for (const edge of edges) {
+    const fromP = pos.get(edge.from);
+    const toP = pos.get(edge.to);
+    if (!fromP || !toP) continue;
+    const x1 = fromP.x + NODE_W;
+    const y1 = fromP.y + NODE_H / 2;
+    const x2 = toP.x - 2;
+    const y2 = toP.y + NODE_H / 2;
+    const dx = Math.max(28, Math.abs(x2 - x1) * 0.45);
+    const dPath = "M " + x1 + " " + y1 + " C " + (x1 + dx) + " " + y1 + ", " + (x2 - dx) + " " + y2 + ", " + x2 + " " + y2;
+    edgeLayer.append(svgEl("path", {
+      d: dPath,
+      class: "dep-edge " + (edge.met ? "dep-edge-met" : "dep-edge-wait"),
+      "marker-end": "url(#" + (edge.met ? "dep-arrow-met" : "dep-arrow-wait") + ")"
+    }));
+  }
+  svg.append(edgeLayer);
+
+  const nodeLayer = svgEl("g", { class: "dep-nodes" });
+  for (const item of graphNodes) {
+    const p = pos.get(item.id);
+    if (!p) continue;
+    const bucket = taskBucket(item.status);
+    const stageObj = model.assignmentMap.get(item.id);
+    const g = svgEl("g", {
+      class: "dep-node dep-bucket-" + bucket,
+      transform: "translate(" + p.x + "," + p.y + ")",
+      tabindex: "0",
+      role: "button",
+      "data-task-id": item.id
+    });
+    g.append(
+      svgEl("rect", { class: "dep-node-bg", x: 0, y: 0, width: NODE_W, height: NODE_H, rx: 8 }),
+      svgEl("rect", { class: "dep-node-bar", x: 0, y: 0, width: 4, height: NODE_H, rx: 2 }),
+      svgEl("text", { class: "dep-node-title", x: 14, y: 26 }, clipText(item.title, 22)),
+      svgEl("circle", { class: "dep-node-dot", cx: 18, cy: 48, r: 4 }),
+      svgEl("text", { class: "dep-node-meta", x: 28, y: 52 }, clipText(
+        (labelOf(item.status) || item.status) + " · " + (stageObj ? stageObj.title : t("plans.unarchived")),
+        24
+      ))
+    );
+    const openTask = () => taskDetails(resolveFullTask(item));
+    g.addEventListener("click", openTask);
+    g.addEventListener("keydown", ev => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openTask();
+      }
+    });
+    nodeLayer.append(g);
+  }
+  svg.append(nodeLayer);
+
+  const body = el("div", null, "dep-graph-body");
+  const legend = el("div", null, "dep-graph-legend");
+  legend.append(
+    el("span", "━━▸ " + t("deps.graph.legendMet"), "dep-legend-item met"),
+    el("span", "━━▸ " + t("deps.graph.legendWait"), "dep-legend-item wait"),
+    el("span", bucketGlyph("done") + " " + t("plans.breakdown.done"), "dep-legend-item done"),
+    el("span", bucketGlyph("in_progress") + " " + t("plans.breakdown.in_progress"), "dep-legend-item in_progress"),
+    el("span", bucketGlyph("attention") + " " + t("plans.breakdown.attention"), "dep-legend-item attention")
+  );
+  const scrollWrap = el("div", null, "dep-graph-scroll");
+  scrollWrap.append(svg);
+  body.append(legend, scrollWrap);
+  return card(t("deps.graph.title"), body);
+}
+function dependenciesView() {
+  const model = buildMilestoneModel();
+  const uiState = getDepUiState();
+  const bd = model.summary.task_breakdown;
+
+  let withDepsCount = 0;
+  let depBlockedCount = 0;
+  let readyUnblockedCount = 0;
+  for (const item of model.allTasks) {
+    const hasDeps = (item.depends_on && item.depends_on.length > 0) || (item.required_by && item.required_by.length > 0);
+    if (hasDeps) withDepsCount += 1;
+    if (item.status !== "done" && item.status !== "cancelled") {
+      if (isTaskDependencyBlocked(item, model.taskById)) depBlockedCount += 1;
+      else readyUnblockedCount += 1;
+    }
+  }
+
+  // 1. Dependency Summary Bar
+  const summaryBar = el("div", null, "metrics dep-metrics");
+  for (const [label, value, sub, tone] of [
+    [t("deps.summary.effective"), String(bd.effective_total), t("deps.summary.effectiveSub", {total: bd.total, cancelled: bd.cancelled}), " accent"],
+    [t("deps.summary.withDeps"), String(withDepsCount), t("deps.summary.withDepsSub"), ""],
+    [t("deps.summary.blocked"), String(depBlockedCount), t("deps.summary.blockedSub"), depBlockedCount > 0 ? " metric-warn" : " metric-ok"],
+    [t("deps.summary.ready"), String(readyUnblockedCount), t("deps.summary.readySub"), " metric-ok"],
+    [t("deps.summary.unassigned"), String(model.summary.unassigned_active_count), t("deps.summary.unassignedSub"), model.summary.unassigned_active_count > 0 ? " metric-warn" : ""]
+  ]) {
+    const box = el("div", null, "metric" + tone);
+    box.append(el("span", label), el("strong", value), el("small", sub));
+    summaryBar.append(box);
+  }
+
+  // 2. Visual Dependency Graph Card
+  const graphCard = renderDependencyGraphCard(model, uiState.hideCancelled);
+
+  // 3. All Tasks & Dependencies Table Card
+  const tableWrap = el("div");
+  const bar = el("div", null, "filter-bar");
+  const controls = el("div", null, "filter-controls");
+  const seg = el("div", null, "segmented-toggle");
+  const filterBtns = [];
+  for (const [key, labelKey] of [
+    ["all", "deps.filter.all"],
+    ["notDone", "deps.filter.notDone"],
+    ["done", "deps.filter.done"],
+    ["depBlocked", "deps.filter.depBlocked"],
+    ["unassigned", "deps.filter.unassigned"]
+  ]) {
+    const b = button(t(labelKey), () => {
+      uiState.filter = key;
+      applyDepFilter();
+    });
+    b.dataset.depFilter = key;
+    filterBtns.push(b);
+    seg.append(b);
+  }
+  const hideLabel = el("label", null, "checkbox-toggle");
+  const hideBox = el("input");
+  hideBox.type = "checkbox";
+  hideBox.checked = Boolean(uiState.hideCancelled);
+  hideBox.onchange = () => {
+    uiState.hideCancelled = hideBox.checked;
+    paint();
+  };
+  hideLabel.append(hideBox, el("span", t("plans.filter.hideCancelled")));
+
+  const search = el("input", null, "filter-input");
+  search.type = "search";
+  search.value = uiState.query || "";
+  search.placeholder = t("deps.filter.searchPlaceholder");
+  search.setAttribute("aria-label", t("deps.filter.searchAria"));
+
+  const countSpan = el("span", "", "filter-count");
+  controls.append(seg, hideLabel, search);
+  bar.append(controls, countSpan);
+
+  const tableSlot = el("div");
+
+  function applyDepFilter() {
+    for (const b of filterBtns) {
+      b.setAttribute("aria-pressed", b.dataset.depFilter === uiState.filter ? "true" : "false");
+    }
+    const q = (uiState.query || "").trim().toLowerCase();
+    const filtered = model.allTasks.filter(item => {
+      if (uiState.hideCancelled && item.status === "cancelled") return false;
+      if (uiState.filter === "notDone" && (item.status === "done" || item.status === "cancelled")) return false;
+      if (uiState.filter === "done" && item.status !== "done") return false;
+      if (uiState.filter === "depBlocked") {
+        if (item.status === "done" || item.status === "cancelled") return false;
+        if (!isTaskDependencyBlocked(item, model.taskById)) return false;
+      }
+      if (uiState.filter === "unassigned" && model.assignmentMap.has(item.id)) return false;
+      if (q) {
+        const stageTitle = model.assignmentMap.get(item.id)?.title || t("plans.unarchived");
+        const hay = [
+          item.title,
+          item.status,
+          labelOf(item.status),
+          stageTitle,
+          taskOwnersText(item)
+        ].filter(Boolean).join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    countSpan.textContent = t("deps.filter.count", {shown: filtered.length, total: model.allTasks.length});
+
+    let emptyMsg = t("deps.empty.filterMismatch");
+    if (!model.allTasks.length) emptyMsg = t("deps.empty.noTasks");
+    else if (uiState.hideCancelled && bd.effective_total === 0 && bd.cancelled > 0) emptyMsg = t("deps.empty.allCancelled");
+    else if (uiState.filter === "unassigned" && !model.unassignedTasks.length) emptyMsg = t("deps.empty.noUnassigned");
+
+    const rows = filtered.map(row => {
+      const stageObj = model.assignmentMap.get(row.id);
+      return [
+        bucketIndicator(row.status),
+        button(row.title, () => taskDetails(resolveFullTask(row)), "link"),
+        stageObj ? el("span", stageObj.title) : el("span", t("plans.unarchived"), "muted"),
+        taskOwnersText(row),
+        status(row.status),
+        renderDependencyChips(row.depends_on, model, true),
+        renderDependencyChips(row.required_by, model, false)
+      ];
+    });
+    tableSlot.replaceChildren(table([
+      t("plans.col.completion"),
+      t("plans.col.task"),
+      t("plans.col.stage"),
+      t("plans.col.owner"),
+      t("plans.col.status"),
+      t("deps.col.upstream"),
+      t("deps.col.downstream")
+    ], rows, emptyMsg));
+  }
+
+  search.oninput = () => {
+    uiState.query = search.value;
+    applyDepFilter();
+  };
+  applyDepFilter();
+  tableWrap.append(bar, tableSlot);
+  const tableCard = card(t("deps.table.title"), tableWrap);
+
+  return [summaryBar, graphCard, tableCard];
 }
 function activity() {
   const bar=el("div",null,"card");
@@ -2485,6 +3621,7 @@ function paint() {
       window.teamRelationships(data.members, {nodes: data.nodes}, t)
     ],
     milestones:plans,
+    dependencies:dependenciesView,
     events:activity,
     usage:usageView,
     config:()=>configCenterView(configTab),
@@ -2537,7 +3674,18 @@ async function refresh() {
         if (fallbackUsage) usage = fallbackUsage;
       }
     }
-    data={snapshot,members,nodes,stages:plan.items,events:events.items,wakes,usage,tasks:new Map(nodes.map(item=>[item.id,item]))};
+    data={
+      snapshot,
+      members,
+      nodes,
+      stages:Array.isArray(plan?.items)?plan.items:[],
+      milestoneSummary:plan?.summary || null,
+      unassignedTasks:Array.isArray(plan?.unassigned_tasks)?plan.unassigned_tasks:null,
+      events:events.items,
+      wakes,
+      usage,
+      tasks:new Map(nodes.map(item=>[item.id,item]))
+    };
     emptyProjectsShown=false;
     if (view==="prices" && !modelPrices && !modelPricesLoading) loadModelPrices();
     if (view==="config") {

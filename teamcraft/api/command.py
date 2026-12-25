@@ -246,6 +246,7 @@ KIND_APPROVAL_DECISION = "verification.approval"
 KIND_MILESTONE_CREATE = "project.milestone.create"
 KIND_MILESTONE_UPDATE = "project.milestone.update"
 KIND_MILESTONE_ASSIGN = "project.milestone.assign"
+KIND_MILESTONE_UNASSIGN = "project.milestone.unassign"
 
 #: Holder id for the short-lived lease the approval-tier routes acquire
 #: through the normal Leader protocol (never steals a live lease).
@@ -2211,6 +2212,45 @@ class CommandService:
             confirmed = commands_core.confirm_command(conn, command.id, result_json=_dump({"milestone_id": milestone_id, "task_id": task_id}))
             return 200, {"milestone_id": milestone_id, "task_id": task_id, "command": _command_dto(confirmed), "replayed": False}, False
 
+    def unassign_milestone_task(self, project_id: str, milestone_id: str, task_id: str,
+                                key: str) -> tuple[int, dict[str, Any], bool]:
+        project_id = _entity_id(project_id, "project_id")
+        milestone_id = _entity_id(milestone_id, "milestone_id")
+        task_id = _entity_id(task_id, "task_id")
+        with self._write() as conn:
+            domain.get_project(conn, project_id)
+            domain.get_task(conn, task_id)
+            submission = self._submit(
+                conn,
+                kind=KIND_MILESTONE_UNASSIGN,
+                idempotency_key=key,
+                payload={"project_id": project_id, "milestone_id": milestone_id, "task_id": task_id},
+                evidence={"project_id": project_id},
+            )
+            command, stored, replayed = self._replay_or_reuse(submission)
+            if replayed:
+                return 200, {
+                    "milestone_id": milestone_id,
+                    "task_id": task_id,
+                    "changed": bool(stored.get("changed", False)),
+                    "command": _command_dto(command),
+                    "replayed": True,
+                }, True
+            commands_core.claim_command(conn, command.id)
+            changed = milestones.unassign_task(conn, project_id, milestone_id, task_id)
+            confirmed = commands_core.confirm_command(
+                conn,
+                command.id,
+                result_json=_dump({"milestone_id": milestone_id, "task_id": task_id, "changed": changed}),
+            )
+            return 200, {
+                "milestone_id": milestone_id,
+                "task_id": task_id,
+                "changed": changed,
+                "command": _command_dto(confirmed),
+                "replayed": False,
+            }, False
+
 
 # ---------------------------------------------------------------------------
 # Router
@@ -2440,6 +2480,10 @@ def build_command_router(
     @router.post("/projects/{project_id}/milestones/{milestone_id}/tasks")
     def assign_milestone_task(project_id: str, milestone_id: str, request: Request, payload: MilestoneAssignmentRequest) -> Any:
         return _respond(lambda: service.assign_milestone_task(project_id, milestone_id, payload, _idempotency_key(request)))
+
+    @router.delete("/projects/{project_id}/milestones/{milestone_id}/tasks/{task_id}")
+    def unassign_milestone_task(project_id: str, milestone_id: str, task_id: str, request: Request) -> Any:
+        return _respond(lambda: service.unassign_milestone_task(project_id, milestone_id, task_id, _idempotency_key(request)))
 
     # -- CEO / scheduler / approvals ----------------------------------------------
 

@@ -151,7 +151,8 @@ body {
 
 button,
 select,
-input {
+input,
+textarea {
   font: inherit;
   color: var(--ink);
   background: var(--surface-elevated);
@@ -161,7 +162,8 @@ input {
   transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
-input::placeholder {
+input::placeholder,
+textarea::placeholder {
   color: var(--muted);
 }
 
@@ -181,6 +183,8 @@ a:hover {
 button:focus-visible,
 select:focus-visible,
 input:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
 a:focus-visible {
   outline: none;
   border-color: var(--accent);
@@ -1715,4 +1719,499 @@ button.danger:disabled {
 tbody td .block > small.muted {
   display: block;
   margin-top: 0.2rem;
+}
+
+/* ==========================================================================
+ * Milestones, Overview Strip & Task Dependencies (DAG)
+ * ========================================================================== */
+
+.milestone-strip {
+  padding: 0.95rem 1.15rem;
+  display: grid;
+  gap: 0.7rem;
+}
+
+.milestone-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.milestone-strip-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.milestone-strip-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem 1.25rem;
+  flex-wrap: wrap;
+}
+
+.milestone-strip-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.milestone-strip-progress,
+.milestone-progress-row,
+.stage-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.milestone-strip-progress progress,
+.milestone-progress-row progress,
+.stage-progress-row progress {
+  width: 11rem;
+  height: 8px;
+  margin: 0;
+}
+
+.milestone-pct,
+.stage-count-label,
+.stage-pos {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.milestone-pct {
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+
+.milestone-strip-pills,
+.milestone-summary-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.milestone-summary-body {
+  padding: 0.9rem 1.15rem 1.1rem;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+}
+
+.pill-btn.warn {
+  color: var(--status-warn-fg);
+  background: var(--status-warn-bg);
+  border-color: var(--status-warn-border);
+}
+
+.pill-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.checkbox-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.checkbox-toggle input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.stages-list {
+  display: grid;
+  gap: 0.9rem;
+}
+
+section.stage.card {
+  padding: 1rem 1.15rem;
+  display: grid;
+  gap: 0.65rem;
+}
+
+.stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.stage-head-left {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.stage-pos {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.45rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.stage-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.stage-desc {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink-secondary);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.stage-count-label {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.stage-breakdown {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.breakdown-pill,
+.bucket-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.16rem 0.52rem;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.breakdown-pill.zero {
+  opacity: 0.52;
+}
+
+.breakdown-pill.bucket-done,
+.bucket-pill.bucket-done {
+  color: var(--status-ok-fg);
+  background: var(--status-ok-bg);
+  border-color: var(--status-ok-border);
+}
+
+.breakdown-pill.bucket-in_progress,
+.bucket-pill.bucket-in_progress {
+  color: var(--status-working-fg);
+  background: var(--status-working-bg);
+  border-color: var(--status-working-border);
+}
+
+.breakdown-pill.bucket-pending,
+.bucket-pill.bucket-pending {
+  color: var(--status-idle-fg);
+  background: var(--status-idle-bg);
+  border-color: var(--status-idle-border);
+}
+
+.breakdown-pill.bucket-attention,
+.bucket-pill.bucket-attention {
+  color: var(--status-warn-fg);
+  background: var(--status-warn-bg);
+  border-color: var(--status-warn-border);
+}
+
+.breakdown-pill.bucket-cancelled,
+.bucket-pill.bucket-cancelled {
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--border-subtle);
+  text-decoration: line-through;
+}
+
+.stage-tasks {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 0.6rem;
+}
+
+.stage-tasks > summary {
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  padding: 0.2rem 0.35rem;
+  border-radius: var(--radius-sm);
+  user-select: none;
+}
+
+.stage-tasks > summary:hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+
+.stage-tasks .scroll {
+  margin-top: 0.55rem;
+}
+
+.stage-empty {
+  padding: 0.9rem 0.5rem;
+}
+
+.small-btn {
+  padding: 0.24rem 0.52rem;
+  font-size: 0.76rem;
+}
+
+.milestone-editor-form {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.85rem;
+}
+
+.milestone-editor-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.milestone-editor-form input,
+.milestone-editor-form select,
+.milestone-editor-form textarea {
+  width: 100%;
+}
+
+.milestone-editor-form textarea {
+  resize: vertical;
+  min-height: 5.5rem;
+}
+
+.editor-hint {
+  font-size: 0.8rem;
+  margin: 0;
+}
+
+/* Task Dependencies Page */
+.dep-metrics {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.dep-graph-body {
+  padding: 0.85rem 1.15rem 1.15rem;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.dep-graph-legend {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.dep-legend-item.met {
+  color: var(--status-ok-fg);
+}
+
+.dep-legend-item.wait {
+  color: var(--status-warn-fg);
+}
+
+.dep-legend-item.done {
+  color: var(--status-ok-fg);
+}
+
+.dep-legend-item.in_progress {
+  color: var(--status-working-fg);
+}
+
+.dep-legend-item.attention {
+  color: var(--status-warn-fg);
+}
+
+.dep-graph-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+}
+
+.dep-graph-svg {
+  display: block;
+}
+
+.dep-edge {
+  fill: none;
+  stroke-width: 1.75;
+}
+
+.dep-edge-met {
+  stroke: var(--status-ok-fg);
+  opacity: 0.65;
+}
+
+.dep-edge-wait {
+  stroke: var(--status-warn-fg);
+  stroke-dasharray: 5 3;
+}
+
+.dep-arrow-met {
+  fill: var(--status-ok-fg);
+}
+
+.dep-arrow-wait {
+  fill: var(--status-warn-fg);
+}
+
+.dep-node {
+  cursor: pointer;
+}
+
+.dep-node:focus-visible .dep-node-bg {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.dep-node-bg {
+  fill: var(--surface-card);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  transition: stroke 0.14s ease, fill 0.14s ease;
+}
+
+.dep-node:hover .dep-node-bg {
+  stroke: var(--accent);
+  fill: var(--surface-hover);
+}
+
+.dep-node-bar,
+.dep-node-dot {
+  fill: var(--status-idle-fg);
+}
+
+.dep-bucket-done .dep-node-bar,
+.dep-bucket-done .dep-node-dot {
+  fill: var(--status-ok-fg);
+}
+
+.dep-bucket-in_progress .dep-node-bar,
+.dep-bucket-in_progress .dep-node-dot {
+  fill: var(--status-working-fg);
+}
+
+.dep-bucket-attention .dep-node-bar,
+.dep-bucket-attention .dep-node-dot {
+  fill: var(--status-warn-fg);
+}
+
+.dep-bucket-cancelled .dep-node-bar,
+.dep-bucket-cancelled .dep-node-dot {
+  fill: var(--muted);
+}
+
+.dep-node-title {
+  fill: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: var(--font-sans);
+}
+
+.dep-node-meta {
+  fill: var(--muted);
+  font-size: 11px;
+  font-family: var(--font-sans);
+}
+
+.dep-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.dep-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.45rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+}
+
+.dep-chip.met {
+  border-color: var(--status-ok-border);
+  color: var(--status-ok-fg);
+  background: var(--status-ok-bg);
+}
+
+.dep-chip.wait {
+  border-color: var(--status-warn-border);
+  color: var(--status-warn-fg);
+  background: var(--status-warn-bg);
+}
+
+@media (max-width: 1120px) {
+  .dep-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .dep-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
