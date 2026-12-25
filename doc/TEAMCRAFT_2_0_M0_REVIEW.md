@@ -3262,3 +3262,44 @@ CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind sc
 | 隔离临时项目实机 CLI 冒烟 | 12/12 步通过 |
 
 `CEO_PROTOCOL.md`（SHA-256 前缀 `256baa3f`）、`protocol.manifest.json`、`.agents/skills/teamcraft-ceo/SKILL.md`、`.agents/skills/teamcraft/SKILL.md`、经典控制台及 `tests/test_milestones_console.py` 均未修改。M2–M6 **34/34** 与既有未闭环项不变，本节不新增 GitHub Actions 结论。
+
+### 12.95 直接工作区受控结项、Next 成员状态与拓扑脉冲修复（2026-12-25）
+
+#### 一、Next 控制台与 CI
+
+`9370eae` 包含五项界面调整。
+
+1. `formatUsdAmount` 将 USD 金额四舍五入至两位小数，例如 `$30.2159` 显示为 `$30.22`。模型单价与底层 microunits 不变。
+2. 侧栏对调「用量与成本」与「事件与通知」。
+3. 实时拓扑仅在首页「总览」展示，「成员」页保留明细表与关系面板。
+4. Next 移除「经典控制台」跳转入口，经典控制台源码不变。
+5. 配置中心「成员与模型配置」仅展示和配置 `ceo/cto/dev/design/test/doc` 六个默认角色，过滤带下划线后缀的具体成员，并移除第二个页签的重复角色表。
+
+同一提交修复 `test_teamctl_milestones.py` 的 `sys.modules` 预注册、`app.js` 静态 `t()` 调用和 `taskDetails` 的 `needs_human` 对账行。
+
+`66f9847`、`527df03` 收窄 `teamcraft/api/web/next/style.css` 中 `@media (prefers-reduced-motion: reduce)` 下对 `*` 禁用动画的规则，恢复 macOS Reduce Motion 下工作与告警状态的 `.topo-pulse-ring` 脉冲。另为 `tests/test_teamctl_milestones.py` 补齐 `HERDR_SOCKET_PATH` mock，使测试可在未配置 Herdr 的 CI 环境运行。
+
+#### 二、直接工作区结项与成员状态（`1e24ef3`）
+
+`teamcraft/direct_acceptance.py` 仅依赖 Python 标准库，无需数据库 schema 迁移。该路径适用于 `workspace_mode=project_root` 的 `ship` 与 `scout` 任务，与 M4 worktree/PR/merge 通道严格互斥。
+
+| 命令 | 职责与约束 |
+|---|---|
+| `teamctl direct-status` | 只读预检结项条件 |
+| `teamctl worker-report-submit` | 提交 WorkerReport，复核与验收另行执行 |
+| `teamctl direct-review` | 独立复核，禁止自验，绑定 Git commit 并校验报告来源（`recorded`、`historical`、`reverified`） |
+| `teamctl direct-accept` | 在租约保护下通过幂等 CAS 将任务从 `verifying` 推进到 `done` |
+
+同步 45 个离线核心文件至 `.agents/skills/teamcraft/scripts/core/teamcraft/`，更新确定性清单 `.manifest.json`。
+
+`teamcraft/query.py` 的 `project_roster` 批量补充 `task_cancel_context`，未引入 N+1 查询。Next「成员」页扩为九列，独立的「成员状态」列显示生命周期阶段（lifecycle phase）。任务列保留真实终态，按 `historical_archive`、`abandoned` 分别显示弱化的「历史归档」「放弃执行」副标签，`None` 时不加标签。
+
+#### 三、独立核验与项目库实测
+
+| 范围 | 验证结果 |
+|---|---|
+| `9370eae` · `tester_ui_polish` | PASS 124/124，另通过 15 条真实 Chrome E2E |
+| `66f9847`、`527df03` · `tester_ci_pulse` | PASS 76/76。GitHub Actions run `51756452058` **4/4 全绿**（`package`、`ubuntu-latest 3.13`、`ubuntu-latest 3.10`、`macos-latest 3.13`） |
+| `1e24ef3` · `tester_direct_done` | PASS **648/648**（Core/M2/M4/CLI 353、STRICT_CORE 153、Web/E2E 142），0 跳过、0 `ResourceWarning`。`test_vendored_core_manifest.py` 8/8 通过 |
+
+本项目已将 5 个里程碑（pos 10/20/30/40/50）及待办依赖写入 `.teamcraft/teamcraft.db`。经 `direct-review` 与 `direct-accept`，19 个已验收任务转为 `done`。其中里程碑 30「项目里程碑工作流与控制台打磨（§12.94）」达到 **14/14（100%）**，里程碑 40 有 5 项 `done`。另有 55 条历史取消记录，47 条标注「历史归档」，8 条标注「放弃执行」，均保留取消终态。

@@ -8,6 +8,7 @@
 
 ### Added
 
+- §12.95（2026-12-25）`1e24ef3` 新增 `teamctl direct-status`、`direct-review`、`direct-accept` 与 `worker-report-submit`。`project_root` 下的 `ship` 和 `scout` 可经独立复核受控结项（`verifying → done`），与 M4 worktree/PR/merge 流程互斥，无需数据库迁移。
 - §12.94（2026-12-25）新增 `milestone-list`、`milestone-create`、`milestone-update`、`milestone-assign`、`milestone-unassign`、`task-ready` 和任务解绑 DELETE 接口。建任务可用 `--milestone-id`，普通 `launch` 可用 `--milestone`。
 - §12.93（2026-12-25）新增 `teamctl launch --task-kind scout`（须显式指定 `--read-only --delivery report_only`）、`complete --accept-report` 和仅限无占用 Attempt 的事务性 `task-cancel`。
 - §12.92（2026-12-25）新增 `teamctl launch --use-role-preset`，按角色合成四种 harness 的启动参数。默认不读取 `.teamcraft/role_presets.json`。开关与 `--route*`、`--scheduled-task-id` 互斥，五个保留云端默认组合仍须审批调度。
@@ -50,6 +51,8 @@
 
 ### Changed
 
+- §12.95（2026-12-25）`9370eae` 将 USD 金额四舍五入至两位小数，保留模型单价与底层精度。Next 对调「用量与成本」与「事件与通知」，移除经典控制台入口，实时拓扑仅保留在总览。配置中心仅展示六个默认角色，移除重复角色表。
+- §12.95（2026-12-25）`1e24ef3` 将 Next 成员表扩为九列，分列展示成员生命周期和任务状态。新增 `task_cancel_context`，以「历史归档」或「放弃执行」补充取消原因，保留任务终态。
 - §12.94（2026-12-25）Next 分设「里程碑」与「任务依赖」页，支持按阶段查看进度、编辑里程碑及点击依赖图节点查看任务。首页保留四张 KPI 卡并增加里程碑进度条。已取消任务不计入进度分母，经典控制台与原有 `task_counts` 四键保持不变。
 - §12.93（2026-12-25）Next 首页拓扑、列表和成员表为非终态的待确认、阻塞、待验收及失败状态提供动态告警与双语提示。详情分列生命周期、会话观测、任务与 Attempt 状态。
 - §12.92（2026-12-25）Next 关系面板直接调用翻译回调，移除按中文查找 DOM 的本地化逻辑，覆盖双语和成员切换。经典控制台未改动。
@@ -70,6 +73,7 @@
 
 ### Fixed
 
+- §12.95（2026-12-25）`9370eae` 修复里程碑测试的 `sys.modules` 预注册、`app.js` 静态 `t()` 调用及 `taskDetails` 的 `needs_human` 对账行。`66f9847`、`527df03` 恢复 macOS 减少动态效果模式下的工作与告警脉冲，补齐 CI 的 `HERDR_SOCKET_PATH` mock。
 - §12.93（2026-12-25）修复历史任务仍为 `verifying` 或 `running` 时终态成员误计为活跃的问题。`completed`、`released` 成员不再进入默认活跃拓扑或触发脉冲。
 - §12.92（2026-12-25）预设文件以 `O_NONBLOCK` 打开，避免 FIFO 阻塞。隔离 Skill 严格模式测试的父进程环境变量，统一回收 Web 测试后端的子进程、管道和读线程。
 - §12.91（2026-12-24）修复 `fields()` 将 DOM 节点转为字符串、部分测试命名空间缺少 `role` 时报错及抽屉动画在慢速 CI 中造成点击目标漂移的问题。
@@ -87,6 +91,7 @@
 
 ### Docs
 
+- §12.95（2026-12-25）登记独立核验 124/124 及 15 条真实 Chrome E2E、76/76 与 GitHub Actions run `51756452058` 4/4、直接结项核验 648/648 及 45 个离线核心文件同步结果。本项目 19 个任务转为 `done`，里程碑 30 达到 14/14，里程碑 40 完成 5 项。
 - §12.94（2026-12-25）新增[项目里程碑操作指南](doc/milestones.md)，登记 `90b1aa6` 独立只读核验 PASS（364 项测试、隔离 CLI 冒烟 12/12、离线安装清单 44/44 一致）。
 - §12.93（2026-12-25）登记 `b19b079` 独立核验 PASS 和 run `51731411175` 的 Linux 3/3 success（macOS 3.13 登记时为 `in_progress`）。本项目经授权备份后取消 53 条历史任务，保留 2 条身份信息不足的 `unknown` Attempt，CEO 任务未变。
 - §12.92（2026-12-25）登记 `aae2a9d` 实机预设启动与独立只读核验 PASS。run `51710234330` 登记时 Linux 3/3 success，macOS 3.13 queued。M2–M6 34/34 与既有未闭环项不变。
