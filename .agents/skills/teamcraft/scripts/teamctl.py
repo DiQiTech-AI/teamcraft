@@ -8539,6 +8539,74 @@ def wake_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_wake_dismiss(args: argparse.Namespace) -> int:
+    """wake-dismiss: auditably converge obsolete or explicit pending Wakes."""
+
+    if not callable(getattr(_wake, "dismiss_pending_wakes", None)):
+        raise TeamctlError(
+            "the resolved TeamCraft core does not support wake-dismiss"
+            " (missing: dismiss_pending_wakes); refresh the bundled core with"
+            " scripts/install.sh or reinstall the package"
+        )
+    if not args.actor.strip() or not args.reason.strip():
+        raise TeamctlError("actor and reason must not be blank")
+    store = StateStore(resolve_project_root(args.cwd))
+    project_id = store.ensure_project()
+    if args.dry_run:
+        conn = store._connect()
+        try:
+            result = _wake.dismiss_pending_wakes(
+                conn,
+                project_id,
+                None,
+                actor=args.actor,
+                reason=args.reason,
+                target_ceo_name=args.target,
+                mode=args.mode,
+                wake_ids=args.wake_ids,
+                through_seq=args.through_seq,
+                dry_run=True,
+            )
+        except _CoreError as exc:
+            raise TeamctlError(str(exc)) from exc
+        finally:
+            conn.close()
+    else:
+        lease = store.acquire_lease("wake-dismiss", args.lease_ttl_seconds)
+        try:
+            conn = store._connect()
+            try:
+                result = _wake.dismiss_pending_wakes(
+                    conn,
+                    project_id,
+                    lease,
+                    actor=args.actor,
+                    reason=args.reason,
+                    target_ceo_name=args.target,
+                    mode=args.mode,
+                    wake_ids=args.wake_ids,
+                    through_seq=args.through_seq,
+                    dry_run=False,
+                )
+            except _CoreError as exc:
+                raise TeamctlError(str(exc)) from exc
+            finally:
+                conn.close()
+        finally:
+            store.release_lease(lease)
+    print(json.dumps({
+        "project_id": result.project_id,
+        "target_ceo_name": result.target_ceo_name,
+        "mode": result.mode,
+        "dry_run": result.dry_run,
+        "dismissed_count": len(result.dismissed),
+        "dismissed": [item.__dict__ for item in result.dismissed],
+        "skipped_count": result.skipped_count,
+        "cursor": None if result.cursor is None else result.cursor.__dict__,
+    }, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 def wake_budget_set(args: argparse.Namespace) -> int:
     """wake-budget-set: durably configure the CEO wake budget (M5-03).
 
@@ -10250,6 +10318,21 @@ def build_parser() -> argparse.ArgumentParser:
                  "processed", "unknown", "blocked"))
     wake_status_parser.add_argument("--limit", type=int, default=100)
     wake_status_parser.set_defaults(handler=wake_status)
+
+    wake_dismiss_parser = commands.add_parser("wake-dismiss")
+    add_cwd(wake_dismiss_parser)
+    wake_dismiss_parser.add_argument("--actor", default="ceo")
+    wake_dismiss_parser.add_argument("--reason", required=True)
+    wake_dismiss_parser.add_argument("--target", default="ceo")
+    wake_dismiss_parser.add_argument("--mode", default="obsolete",
+        choices=("obsolete", "explicit"))
+    wake_dismiss_parser.add_argument("--wake-id", action="append",
+        dest="wake_ids", default=None)
+    wake_dismiss_parser.add_argument("--through-seq", type=int, default=None)
+    wake_dismiss_parser.add_argument("--dry-run", action="store_true")
+    wake_dismiss_parser.add_argument("--lease-ttl-seconds", type=int,
+        default=60)
+    wake_dismiss_parser.set_defaults(handler=cmd_wake_dismiss)
 
     wake_budget_set_parser = commands.add_parser("wake-budget-set")
     add_cwd(wake_budget_set_parser)

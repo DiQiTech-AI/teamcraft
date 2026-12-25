@@ -34,7 +34,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from . import ceo_initialization, commands, domain, escalation, events, leader, storage
 from .clock import Clock, SystemClock, require_utc
@@ -73,6 +73,29 @@ _IGNORED_EVENT_KINDS = frozenset({
     "usage.collection_requested",
     "usage.collection_finalized",
 })
+_CEO_SELF_ECHO_KINDS = frozenset({
+    "task.cancelled",
+    "task.policy_updated",
+    "direct.historical_report_attested",
+    "direct.historical_reverification",
+    "direct.review_recorded",
+    "direct.approval_recorded",
+    "direct.accepted",
+})
+_CEO_SELF_ECHO_RECORDED_BY_KINDS = frozenset({
+    "direct.historical_report_attested",
+    "direct.historical_reverification",
+    "direct.review_recorded",
+})
+_CEO_SELF_ECHO_APPROVER_FALLBACK_KINDS = frozenset({
+    "direct.approval_recorded",
+    "direct.accepted",
+})
+
+WAKE_DISMISSED_EVENT = "wake.dismissed"
+_DISMISS_DETAIL_PREFIX = "dismissed:"
+_DISMISS_MODES = frozenset({"obsolete", "explicit"})
+_NON_DISMISSIBLE_EVENT_PREFIXES = ("escalation.", "recovery.")
 
 _WAKE_COLUMNS = (
     "id, project_id, target_ceo_name, target_session_id, dedupe_key, window_start, "
@@ -140,6 +163,27 @@ class AdmissionResult:
     decision_digest: str | None = None
 
 
+@dataclass(frozen=True)
+class DismissedWake:
+    wake_id: str
+    first_seq: int
+    last_seq: int
+    event_count: int
+    basis: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class DismissResult:
+    project_id: str
+    target_ceo_name: str
+    mode: str
+    dry_run: bool
+    dismissed: tuple[DismissedWake, ...]
+    skipped_count: int
+    cursor: WakeCursor | None
+
+
 # ---------------------------------------------------------------------------
 # M5-03 wake budget (durable enforcement before external dispatch)
 # ---------------------------------------------------------------------------
@@ -201,7 +245,9 @@ def _consumed_in_window(conn: TeamCraftConnection, project_id: str,
     placeholders = ",".join("?" for _ in _CONSUMING_WAKE_STATES)
     row = conn.execute(
         "SELECT COUNT(*) FROM wakes WHERE project_id=? AND target_ceo_name=? "
-        f"AND state IN ({placeholders}) AND COALESCE(submitted_at, updated_at) >= ?",
+        f"AND state IN ({placeholders}) AND COALESCE(submitted_at, updated_at) >= ? "
+        "AND NOT (state = 'processed' AND submitted_at IS NULL "
+        "AND detail IS NOT NULL AND detail LIKE 'dismissed:%')",
         (project_id, target_ceo_name, *_CONSUMING_WAKE_STATES, floor_iso),
     ).fetchone()
     return int(row[0])
@@ -665,12 +711,44 @@ def _event_digest(previous_digest: str | None, event: events.Event) -> str:
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
-def _candidate(event: events.Event, window_seconds: int) -> tuple[str, int, str] | None:
+def _is_ceo_identity(value: object, target_ceo_name: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    trimmed = value.strip()
+    return trimmed == target_ceo_name or trimmed.startswith(f"{target_ceo_name}:")
+
+
+def _is_ceo_self_echo(
+    event: events.Event, payload: object, target_ceo_name: str,
+) -> bool:
+    if event.kind not in _CEO_SELF_ECHO_KINDS or not isinstance(payload, dict):
+        return False
+    if event.kind in _CEO_SELF_ECHO_RECORDED_BY_KINDS:
+        return (
+            _is_ceo_identity(payload.get("recorded_by"), target_ceo_name)
+            or _is_ceo_identity(payload.get("actor"), target_ceo_name)
+        )
+    actor = payload.get("actor")
+    if _is_ceo_identity(actor, target_ceo_name):
+        return True
+    if (
+        event.kind in _CEO_SELF_ECHO_APPROVER_FALLBACK_KINDS
+        and (actor is None or (isinstance(actor, str) and not actor.strip()))
+    ):
+        return _is_ceo_identity(payload.get("approver_identity"), target_ceo_name)
+    return False
+
+
+def _candidate(
+    event: events.Event, window_seconds: int, *, target_ceo_name: str = "ceo",
+) -> tuple[str, int, str] | None:
     if (event.project_id is None
             or event.kind.startswith(_IGNORED_EVENT_PREFIXES)
             or event.kind in _IGNORED_EVENT_KINDS):
         return None
     payload = json.loads(event.payload_json)
+    if _is_ceo_self_echo(event, payload, target_ceo_name):
+        return None
     priority = _event_priority(event, payload)
     key = _dedupe_key(event, payload)
     return key, priority, _window_start(event, window_seconds)
@@ -722,7 +800,9 @@ def ingest_events(
 
         page = events.events_after(conn, scanned_seq, limit=limit, project_id=project_id)
         for event in page:
-            candidate = _candidate(event, window_seconds)
+            candidate = _candidate(
+                event, window_seconds, target_ceo_name=target_ceo_name,
+            )
             if candidate is None:
                 continue
             dedupe_key, priority, bucket = candidate
@@ -1337,6 +1417,358 @@ def mark_processed(
         updated = conn.execute(f"SELECT {_WAKE_COLUMNS} FROM wakes WHERE id=?", (wake_id,)).fetchone()
         assert updated is not None
         return _row_wake(updated)
+
+
+def _wake_source_events(
+    conn: TeamCraftConnection, wake_id: str,
+) -> list[events.Event]:
+    rows = conn.execute(
+        "SELECT e.seq, e.event_id, e.kind, e.project_id, e.task_id, "
+        "e.attempt_id, e.payload_json, e.occurred_at "
+        "FROM wake_events we JOIN events e ON e.seq = we.event_seq "
+        "WHERE we.wake_id = ? ORDER BY e.seq ASC",
+        (wake_id,),
+    ).fetchall()
+    return [
+        events.Event(
+            seq=int(row[0]),
+            event_id=str(row[1]),
+            kind=str(row[2]),
+            project_id=None if row[3] is None else str(row[3]),
+            task_id=None if row[4] is None else str(row[4]),
+            attempt_id=None if row[5] is None else str(row[5]),
+            payload_json=str(row[6]),
+            occurred_at=str(row[7]),
+        )
+        for row in rows
+    ]
+
+
+def _classify_dismiss_candidates(
+    conn: TeamCraftConnection,
+    project_id: str,
+    target_ceo_name: str,
+    *,
+    mode: str,
+    normalized_wake_ids: list[str] | None,
+    through_seq: int | None,
+) -> tuple[list[tuple[Wake, str]], int]:
+    candidates: list[tuple[Wake, str]] = []
+    skipped_count = 0
+
+    if mode == "explicit":
+        assert normalized_wake_ids is not None
+        for wid in normalized_wake_ids:
+            row = conn.execute(
+                f"SELECT {_WAKE_COLUMNS} FROM wakes "
+                "WHERE id=? AND project_id=? AND target_ceo_name=?",
+                (wid, project_id, target_ceo_name),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Wake not found: {wid}")
+            item = _row_wake(row)
+            if item.state != "pending":
+                raise ValidationError(
+                    f"only pending Wakes can be dismissed; wake {wid} is {item.state}"
+                )
+            if through_seq is not None and item.last_seq > through_seq:
+                skipped_count += 1
+                continue
+            if item.priority >= 90:
+                raise ValidationError(
+                    f"cannot explicitly dismiss urgent Wake {wid} (priority {item.priority})"
+                )
+            source_events = _wake_source_events(conn, item.id)
+            for ev in source_events:
+                if ev.kind.startswith(_NON_DISMISSIBLE_EVENT_PREFIXES):
+                    raise ValidationError(
+                        f"cannot explicitly dismiss Wake {wid} containing {ev.kind}"
+                    )
+            candidates.append((item, "explicit"))
+        return candidates, skipped_count
+
+    # mode == "obsolete"
+    if normalized_wake_ids is not None and not normalized_wake_ids:
+        return [], 0
+    sql = (
+        f"SELECT {_WAKE_COLUMNS} FROM wakes "
+        "WHERE project_id=? AND target_ceo_name=? AND state='pending'"
+    )
+    params: list[Any] = [project_id, target_ceo_name]
+    if normalized_wake_ids is not None:
+        placeholders = ",".join("?" for _ in normalized_wake_ids)
+        sql += f" AND id IN ({placeholders})"
+        params.extend(normalized_wake_ids)
+    if through_seq is not None:
+        sql += " AND last_seq <= ?"
+        params.append(through_seq)
+    sql += " ORDER BY first_seq ASC, id ASC"
+    rows = conn.execute(sql, tuple(params)).fetchall()
+
+    task_status_cache: dict[str, str | None] = {}
+    for row in rows:
+        item = _row_wake(row)
+        source_events = _wake_source_events(conn, item.id)
+        if not source_events:
+            skipped_count += 1
+            continue
+        bases: set[str] = set()
+        eligible = True
+        for ev in source_events:
+            try:
+                payload = json.loads(ev.payload_json)
+            except (TypeError, ValueError):
+                payload = None
+            if _is_ceo_self_echo(ev, payload, target_ceo_name):
+                bases.add("ceo_self_echo")
+                continue
+            if (
+                item.priority < 80
+                and not ev.kind.startswith(_NON_DISMISSIBLE_EVENT_PREFIXES)
+                and ev.task_id is not None
+            ):
+                if ev.task_id not in task_status_cache:
+                    trow = conn.execute(
+                        "SELECT status FROM tasks WHERE id=? AND project_id=?",
+                        (ev.task_id, project_id),
+                    ).fetchone()
+                    task_status_cache[ev.task_id] = (
+                        None if trow is None else str(trow[0])
+                    )
+                if task_status_cache[ev.task_id] in ("done", "cancelled"):
+                    bases.add("terminal_task")
+                    continue
+            eligible = False
+            break
+        if not eligible:
+            skipped_count += 1
+            continue
+        if bases == {"ceo_self_echo"}:
+            basis = "ceo_self_echo"
+        elif bases == {"terminal_task"}:
+            basis = "terminal_task"
+        else:
+            basis = "ceo_self_echo+terminal_task"
+        candidates.append((item, basis))
+    return candidates, skipped_count
+
+
+def dismiss_pending_wakes(
+    conn: TeamCraftConnection,
+    project_id: str,
+    lease: leader.Lease | None,
+    *,
+    actor: str,
+    reason: str,
+    target_ceo_name: str = "ceo",
+    mode: str = "obsolete",
+    wake_ids: Sequence[str] | None = None,
+    through_seq: int | None = None,
+    dry_run: bool = False,
+    clock: Clock | None = None,
+) -> DismissResult:
+    """Auditably converge obsolete or explicitly selected pending Wakes.
+
+    Zero schema migration: transitions eligible ``pending`` rows to
+    ``processed`` with ``submitted_at IS NULL`` and a ``dismissed:<reason>``
+    detail while appending a ``wake.dismissed`` audit event per row.  Budget
+    consumption in :func:`_consumed_in_window` excludes dismissed rows so
+    historical cleanup never consumes M5-03 wake allowance.
+    """
+    domain.require_head(conn)
+    if lease is not None:
+        if lease.scope != leader.project_scope(project_id):
+            raise leader.StaleLeaderError(
+                "lease scope does not match project",
+                scope=lease.scope,
+                epoch=lease.epoch,
+            )
+    elif not dry_run:
+        raise ValidationError("lease is required when dry_run is False")
+    target_ceo_name = _validate_target(target_ceo_name)
+    actor_clean = _config_audit_text(
+        actor, "actor", limit=_WAKE_CONFIG_ACTOR_MAX_BYTES,
+    )
+    reason_clean = _config_audit_text(
+        reason, "reason", limit=_WAKE_CONFIG_REASON_MAX_BYTES,
+    )
+    if mode not in _DISMISS_MODES:
+        raise ValidationError(
+            f"mode must be one of {', '.join(sorted(_DISMISS_MODES))}"
+        )
+    if through_seq is not None and (
+        isinstance(through_seq, bool)
+        or not isinstance(through_seq, int)
+        or through_seq <= 0
+    ):
+        raise ValidationError("through_seq must be a positive integer")
+    normalized_wake_ids: list[str] | None = None
+    if wake_ids is not None:
+        seen: set[str] = set()
+        normalized_wake_ids = []
+        for raw_id in wake_ids:
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                raise ValidationError("wake_ids must contain non-empty strings")
+            wid = raw_id.strip()
+            if wid not in seen:
+                seen.add(wid)
+                normalized_wake_ids.append(wid)
+    if mode == "explicit" and not normalized_wake_ids:
+        raise ValidationError("wake_ids must be non-empty when mode is 'explicit'")
+
+    detail_text = f"{_DISMISS_DETAIL_PREFIX}{reason_clean}"[:512]
+
+    if dry_run:
+        candidates, skipped_count = _classify_dismiss_candidates(
+            conn, project_id, target_ceo_name,
+            mode=mode,
+            normalized_wake_ids=normalized_wake_ids,
+            through_seq=through_seq,
+        )
+        dismissed = tuple(
+            DismissedWake(
+                wake_id=item.id,
+                first_seq=item.first_seq,
+                last_seq=item.last_seq,
+                event_count=item.event_count,
+                basis=basis,
+                detail=detail_text,
+            )
+            for item, basis in candidates
+        )
+        cursor = get_cursor(conn, project_id, target_ceo_name)
+        return DismissResult(
+            project_id=project_id,
+            target_ceo_name=target_ceo_name,
+            mode=mode,
+            dry_run=True,
+            dismissed=dismissed,
+            skipped_count=skipped_count,
+            cursor=cursor,
+        )
+
+    def _apply() -> DismissResult:
+        assert lease is not None
+        leader.require_project_lease(conn, lease, project_id, clock=clock)
+        ceo_initialization.require_initialized(conn, project_id)
+        candidates, skipped_count = _classify_dismiss_candidates(
+            conn, project_id, target_ceo_name,
+            mode=mode,
+            normalized_wake_ids=normalized_wake_ids,
+            through_seq=through_seq,
+        )
+        now = _iso(_now(clock))
+        dismissed_list: list[DismissedWake] = []
+        for item, basis in candidates:
+            audit_payload = {
+                "version": 1,
+                "wake_id": item.id,
+                "target_ceo_name": target_ceo_name,
+                "actor": actor_clean,
+                "reason": reason_clean,
+                "mode": mode,
+                "basis": basis,
+                "first_seq": item.first_seq,
+                "last_seq": item.last_seq,
+                "event_count": item.event_count,
+                "event_digest": item.event_digest,
+                "state_before": "pending",
+                "state_after": "processed",
+            }
+            events.append_event(
+                conn,
+                WAKE_DISMISSED_EVENT,
+                project_id=project_id,
+                payload_json=json.dumps(
+                    audit_payload,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                clock=clock,
+            )
+            # Atomic transition pending -> processed within this transaction
+            # without altering the v12 trigger or setting submitted_at.
+            changed = conn.execute(
+                "UPDATE wakes SET state='unknown', updated_at=? "
+                "WHERE id=? AND state='pending'",
+                (now, item.id),
+            ).rowcount
+            if changed != 1:
+                raise storage.StorageError(
+                    f"Wake dismiss lost its pending-state compare-and-swap for {item.id}"
+                )
+            conn.execute(
+                "UPDATE wakes SET state='submitted', updated_at=? "
+                "WHERE id=? AND state='unknown'",
+                (now, item.id),
+            )
+            conn.execute(
+                "UPDATE wakes SET state='acknowledged', updated_at=? "
+                "WHERE id=? AND state='submitted'",
+                (now, item.id),
+            )
+            conn.execute(
+                "UPDATE wakes SET state='processed', processed_at=?, updated_at=?, detail=? "
+                "WHERE id=? AND state='acknowledged'",
+                (now, now, detail_text, item.id),
+            )
+            dismissed_list.append(
+                DismissedWake(
+                    wake_id=item.id,
+                    first_seq=item.first_seq,
+                    last_seq=item.last_seq,
+                    event_count=item.event_count,
+                    basis=basis,
+                    detail=detail_text,
+                )
+            )
+
+        cursor_row = conn.execute(
+            f"SELECT {_CURSOR_COLUMNS} FROM wake_cursors "
+            "WHERE project_id=? AND target_ceo_name=?",
+            (project_id, target_ceo_name),
+        ).fetchone()
+        if cursor_row is not None and dismissed_list:
+            max_dismissed_last_seq = max(d.last_seq for d in dismissed_list)
+            blocking = conn.execute(
+                "SELECT 1 FROM wakes WHERE project_id=? AND target_ceo_name=? "
+                "AND state <> 'processed' AND first_seq <= ? LIMIT 1",
+                (project_id, target_ceo_name, max_dismissed_last_seq),
+            ).fetchone()
+            if blocking is None:
+                scanned_seq = int(cursor_row[3])
+                old_ack = int(cursor_row[4])
+                old_proc = int(cursor_row[5])
+                target_seq = min(max_dismissed_last_seq, scanned_seq)
+                new_proc = max(old_proc, target_seq)
+                new_ack = max(old_ack, new_proc)
+                if new_proc != old_proc or new_ack != old_ack:
+                    conn.execute(
+                        "UPDATE wake_cursors SET acknowledged_seq=?, processed_seq=?, updated_at=? "
+                        "WHERE project_id=? AND target_ceo_name=?",
+                        (new_ack, new_proc, now, project_id, target_ceo_name),
+                    )
+            cursor_row = conn.execute(
+                f"SELECT {_CURSOR_COLUMNS} FROM wake_cursors "
+                "WHERE project_id=? AND target_ceo_name=?",
+                (project_id, target_ceo_name),
+            ).fetchone()
+        cursor = None if cursor_row is None else _row_cursor(cursor_row)
+        return DismissResult(
+            project_id=project_id,
+            target_ceo_name=target_ceo_name,
+            mode=mode,
+            dry_run=False,
+            dismissed=tuple(dismissed_list),
+            skipped_count=skipped_count,
+            cursor=cursor,
+        )
+
+    if conn.in_transaction:
+        return _apply()
+    with transaction(conn):
+        return _apply()
 
 
 #: M3-04: default horizon after which an unconsumed manual CEO request is
