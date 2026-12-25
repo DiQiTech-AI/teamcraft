@@ -20,12 +20,14 @@
 - **§12.92 CI（2026-12-25）** `aae2a9d` 的 run `51710234330` 登记时 Linux 3/3 success，macOS 3.13 queued。独立只读核验 Skill 153/153、Core/CLI/Web/Chrome E2E 313/313（0 跳过、0 `ResourceWarning`），详见验收摘要 §2.9。
 - **成员状态与收尾（§12.93）** Next 将 `completed`、`released` 成员排除在活跃统计和默认拓扑外。非终态成员待确认、阻塞、待验收或失败时，首页显示动态告警与双语提示。CLI 新增 `launch --task-kind scout`、`complete --accept-report` 和 `task-cancel`，保留 M4-04 与 `UNKNOWN` 门禁。
 - **本项目历史清理** 授权备份后，白名单 55 条中取消 53 条，清理时 `verifying` 归零。另 2 条 `released` 成员的 Attempt 为 `unknown`，因身份信息不足原样保留。CEO 任务未变。
-- **最新 CI（2026-12-25）** `d06659f` 的 run `51712770667` 成功。`b19b079` 的 run `51731411175` 登记时 Linux 3/3 success，macOS 3.13 为 `in_progress`。独立只读核验 PASS，Skill 153/153、9 模块 210/210（0 跳过、0 `ResourceWarning`），详见验收摘要 §2.10。
+- **§12.93 CI（2026-12-25）** `d06659f` 的 run `51712770667` 成功。`b19b079` 的 run `51731411175` 登记时 Linux 3/3 success，macOS 3.13 为 `in_progress`。独立只读核验 PASS，Skill 153/153、9 模块 210/210（0 跳过、0 `ResourceWarning`），详见验收摘要 §2.10。
+- **项目里程碑（§12.94）** `90b1aa6` 已推送至 `origin/main`。[操作指南](doc/milestones.md)覆盖里程碑规划、建任务时绑定、启动、改派与解绑。Next 将「里程碑」与「任务依赖」分为两页，首页四张 KPI 卡下方新增进度条，进度分母剔除已取消任务。
+- **独立只读核验（§12.94）** Core/API/CLI 等 151/151、严格模式 Skill 153/153、Web 与真实无头 Chrome E2E 60/60，共 364 项通过。隔离项目 CLI 冒烟 12/12 通过，详见验收摘要 §2.11。
 
 ## 代码与测试规模（本机可复核）
 
 - 实现代码约 65k 行 Python（Python ≥ 3.10）：`teamcraft/` 核心包约 50k 行（含 `api/`），`teamctl` CLI 约 7.5k 行，`scripts/` 约 8k 行；不含测试与 Git 忽略的运行时 vendored 副本（`.agents/skills/teamcraft/scripts/core/`）。
-- 测试：纳入版本控制的 `tests/test*.py` 共 126 个文件、85,086 行，`.agents/skills/teamcraft/tests/` 下有 5 个 Skill 测试文件。
+- 测试：纳入版本控制的 `tests/test*.py` 共 130 个文件、86,379 行，`.agents/skills/teamcraft/tests/` 下有 5 个 Skill 测试文件。
 - 持久化：SQLite，schema v17（`teamcraft/storage.py` `SCHEMA_VERSION = 17`），默认库 `.teamcraft/teamcraft.db`；高于支持版本的库拒绝写入。
 - 历史全量回归（§12.86）：CI 每个测试腿核心 2548 项 OK（Ubuntu Python 3.10 / 3.13 各跳过 8 项，macOS Python 3.13 跳过 5 项），Skill 145/145、隔离安装器 smoke 145/145 均通过。此前本地 pytest 结果见 §12.66。此前快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
 

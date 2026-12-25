@@ -3223,3 +3223,42 @@ CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind sc
 §12.92 文档提交 `d06659f` 的 run `51712770667` 为 `success`。`b19b079` 的 run `51731411175` 登记时 Linux **3/3 success**，包括 `package`、`ubuntu-latest / Python 3.10 (M1-07 gate)` 和 `ubuntu-latest / Python 3.13 (baseline)`。`macos-latest / Python 3.13 (baseline)` 当时为 `in_progress`。
 
 经典控制台未改动，**M2–M6 34/34** 不变。**A5 BLOCKED**、**A7** 真实云端触发至 `needs_human` E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**，独立 provider 账单对账 **DEFERRED**。
+
+### 12.94 项目里程碑 CLI/API 工作流与 Next 里程碑、任务依赖分页（2026-12-25）
+
+提交 `90b1aa6`（`feat: add project milestones CLI/API workflow and split Next milestones & dependencies pages`）已推送至 `origin/main`，前一提交为 §12.93 文档同步 `3ee5098`。
+
+#### 一、任务归属与查询投影
+
+- `teamcraft/milestones.py` 新增 `project.milestone.task_unassigned` 事件折叠、`current_task_milestone()` 和 `unassign_task()`。未归属时解绑、向同一里程碑重复执行 `assign_task()` 均不写新事件。任务已改派时，按旧里程碑解绑抛出 `ConflictError`。
+- `teamcraft/query.py` 保留经典控制台和 `tests/test_milestones_console.py` 依赖的 `task_counts` 四键（`total`、`done`、`open`、`blocked`）。新增项目级 `summary`（`milestone_counts`、`task_breakdown`、`unassigned_count`、`unassigned_active_count`）及 `unassigned_tasks`。任务按确定顺序返回，同一事务内批量加载 `assignees`。
+- `_task_breakdown()` 将 10 种 `TASK_STATUSES` 分为待处理（`pending`、`ready`）、进行中（`running`、`verifying`、`ready_to_merge`）、已完成（`done`）、需关注（`blocked`、`needs_human`、`failed`）和已取消（`cancelled`）。有效总数为 `effective_total = total - cancelled`，剩余数为 `remaining = effective_total - done`。
+
+#### 二、Command API 与 CLI
+
+- `teamcraft/api/command.py` 新增 `KIND_MILESTONE_UNASSIGN = "project.milestone.unassign"` 和 `CommandService.unassign_milestone_task()`。接口 `DELETE /api/v1/projects/{project_id}/milestones/{milestone_id}/tasks/{task_id}` 校验 Origin/CSRF 与 `Idempotency-Key`，覆盖 409、422、404 错误路径。
+- 纯标准库 `teamctl.py` 的 `milestone-list` 严格只读打开数据库，支持 `--format json|table`、`--filter all|not-done|done|unassigned` 和 `--hide-cancelled`。`milestone-create`、`milestone-update`、`milestone-assign`、`milestone-unassign`、`task-ready` 在项目 Leader Lease 下按幂等键执行写事务。
+- `create-task`（别名 `task-create`）通过 `--milestone-id` 原子写入任务、依赖和归属。普通 `launch --milestone` 在 reserve 事务中完成校验和绑定，先于 `split_for_member`，与 `--scheduled-task-id` 互斥。[操作指南](milestones.md)列出 CTO 规划模板、CEO 落库与委派流程、CLI 示例和状态统计口径。
+
+#### 三、Next 运行台
+
+`teamcraft/api/web/next/` 下的 `index.html`、`app.js` 和 `style.css` 将侧栏入口拆为两页。
+
+- **里程碑（`milestones`）** 顶部展示项目汇总，支持阶段与任务筛选及 `hideCancelled` 开关。`section.stage` 卡片展示五组计数和 `done / effective_total` 进度，可展开 `<details>` 查看并解绑任务。未归属任务单列。编辑弹窗支持标题、多行描述、状态和排序位置，分配任务弹窗同步增强。
+- **任务依赖（`dependencies`）** 提供依赖汇总条，用 `createElementNS` 绘制内联 SVG 分层 DAG，点击节点打开 `taskDetails`。全部任务与依赖表支持搜索、隐藏已取消任务及 `all / notDone / done / depBlocked / unassigned` 筛选。
+- **概览** 保留原有四张 KPI 卡，在 `.metrics` 下方增加紧凑的项目里程碑进度条。
+
+#### 四、独立核验与范围
+
+独立只读 scout `tester_milestones`（OpenCode `razer/qwen4-35b-a3b`）核验结论为 **PASS**。三组 unittest 共 **364 项通过**，0 失败、0 错误、0 跳过、0 `ResourceWarning`。
+
+| 核验范围 | 结果 |
+| --- | --- |
+| `test_milestones_console`、`test_milestones_projection`、`test_api_milestones`、`test_teamctl_milestones`、`test_vendored_core_manifest`、`test_teamctl`、`test_member_lifecycle_close` | 151/151 OK |
+| bundled core 严格模式 Skill（`TEAMCRAFT_STRICT_CORE=1`） | 153/153 OK |
+| Web 与真实无头 Chrome E2E（`test_web_next_phase1` 至 `test_web_next_phase3`、`test_console_parallel`、`test_web_next_milestones`、`test_web_m306`） | 60/60 OK，另通过 `node --check app.js` |
+| 临时目录离线安装 `scripts/install.sh` | 121 个文件，bundled core 与 `.manifest.json` 44/44 一致。未初始化时 `milestone-list` 拒绝执行（`rc=1`） |
+| 递归 symtable/AST F821 检查 | 4 个修改的 Python 实现文件，0 未定义名称 |
+| 隔离临时项目实机 CLI 冒烟 | 12/12 步通过 |
+
+`CEO_PROTOCOL.md`（SHA-256 前缀 `256baa3f`）、`protocol.manifest.json`、`.agents/skills/teamcraft-ceo/SKILL.md`、`.agents/skills/teamcraft/SKILL.md`、经典控制台及 `tests/test_milestones_console.py` 均未修改。M2–M6 **34/34** 与既有未闭环项不变，本节不新增 GitHub Actions 结论。

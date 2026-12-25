@@ -8,6 +8,7 @@
 
 ### Added
 
+- §12.94（2026-12-25）新增 `milestone-list`、`milestone-create`、`milestone-update`、`milestone-assign`、`milestone-unassign`、`task-ready` 和任务解绑 DELETE 接口。建任务可用 `--milestone-id`，普通 `launch` 可用 `--milestone`。
 - §12.93（2026-12-25）新增 `teamctl launch --task-kind scout`（须显式指定 `--read-only --delivery report_only`）、`complete --accept-report` 和仅限无占用 Attempt 的事务性 `task-cancel`。
 - §12.92（2026-12-25）新增 `teamctl launch --use-role-preset`，按角色合成四种 harness 的启动参数。默认不读取 `.teamcraft/role_presets.json`。开关与 `--route*`、`--scheduled-task-id` 互斥，五个保留云端默认组合仍须审批调度。
 - §12.91（2026-12-24）Next 运行台新增实时 SVG 成员拓扑、活动流及三页签配置中心。项目级 `model-catalog` 和 `role-presets` 支持 GET 与受保护的 POST，只读模式不注册写路由。可编辑模型目录和六角色预设、对照运行态并管理费用。显式启动开关见 §12.92。
@@ -49,6 +50,7 @@
 
 ### Changed
 
+- §12.94（2026-12-25）Next 分设「里程碑」与「任务依赖」页，支持按阶段查看进度、编辑里程碑及点击依赖图节点查看任务。首页保留四张 KPI 卡并增加里程碑进度条。已取消任务不计入进度分母，经典控制台与原有 `task_counts` 四键保持不变。
 - §12.93（2026-12-25）Next 首页拓扑、列表和成员表为非终态的待确认、阻塞、待验收及失败状态提供动态告警与双语提示。详情分列生命周期、会话观测、任务与 Attempt 状态。
 - §12.92（2026-12-25）Next 关系面板直接调用翻译回调，移除按中文查找 DOM 的本地化逻辑，覆盖双语和成员切换。经典控制台未改动。
 - §12.91（2026-12-24）Next 采用分组侧栏、双主题、详情抽屉、成员筛选及角色与推理强度徽标，侧栏和 favicon 使用正式透明 Logo。统一 `ceo / cto / dev / design / test / doc` 短标识，兼容历史角色值。经典控制台未改动，保持向后兼容。
@@ -85,6 +87,7 @@
 
 ### Docs
 
+- §12.94（2026-12-25）新增[项目里程碑操作指南](doc/milestones.md)，登记 `90b1aa6` 独立只读核验 PASS（364 项测试、隔离 CLI 冒烟 12/12、离线安装清单 44/44 一致）。
 - §12.93（2026-12-25）登记 `b19b079` 独立核验 PASS 和 run `51731411175` 的 Linux 3/3 success（macOS 3.13 登记时为 `in_progress`）。本项目经授权备份后取消 53 条历史任务，保留 2 条身份信息不足的 `unknown` Attempt，CEO 任务未变。
 - §12.92（2026-12-25）登记 `aae2a9d` 实机预设启动与独立只读核验 PASS。run `51710234330` 登记时 Linux 3/3 success，macOS 3.13 queued。M2–M6 34/34 与既有未闭环项不变。
 - §12.91（2026-12-24）新增 [Web 运行台优化方案](doc/WEB_CONSOLE_OPTIMIZATION_PLAN.md)，登记 Phase 1–3、正式 Logo 和独立核验证据。GitHub Actions run `51571156600` @ `854eaea` 4/4 success。M2–M6 34/34 与既有未闭环项不变。
