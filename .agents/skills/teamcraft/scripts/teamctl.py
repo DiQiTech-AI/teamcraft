@@ -261,6 +261,11 @@ try:  # M6-03 sanitized diagnostics bundle; kept optional for a stale core.
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _diagnostics = None
 
+try:  # Phase 3 role presets; kept optional for a stale bundled core.
+    from teamcraft import role_presets as _role_presets  # noqa: E402
+except ImportError:  # pragma: no cover - only with a stale bundled core
+    _role_presets = None
+
 
 STATE_VERSION = 1
 RUNTIME_DIRECTORY_NAME = ".teamcraft"
@@ -2710,6 +2715,453 @@ def _route_modifier_requested(args: argparse.Namespace) -> bool:
     )
 
 
+ROLE_PRESET_ERR_INVALID = "role_preset_invalid"
+ROLE_PRESET_ERR_UNAVAILABLE = "role_preset_unavailable"
+ROLE_PRESET_ERR_UNSUPPORTED_ROLE = "role_preset_unsupported_role"
+ROLE_PRESET_ERR_KIND_CONFLICT = "role_preset_kind_conflict"
+ROLE_PRESET_ERR_ROUTING_CONFLICT = "role_preset_routing_conflict"
+ROLE_PRESET_ERR_ARGUMENT_CONFLICT = "role_preset_argument_conflict"
+ROLE_PRESET_ERR_EFFORT_UNSUPPORTED = "role_preset_effort_unsupported"
+ROLE_PRESET_ERR_PROVIDER_UNSUPPORTED = "role_preset_provider_unsupported"
+ROLE_PRESET_ERR_CLOUD_TASK_REQUIRED = (
+    "cloud_task_required: approve a Task and pass --scheduled-task-id"
+)
+
+_ROLE_PRESET_KEY_MAP: dict[str, str] = {
+    "ceo": "ceo",
+    "cto": "cto",
+    "developer": "dev",
+    "dev": "dev",
+    "designer": "design",
+    "design": "design",
+    "tester": "test",
+    "test": "test",
+    "doc": "doc",
+}
+_PRESET_MODEL_EFFORT_SUFFIXES: tuple[str, ...] = ("low", "medium", "high", "xhigh")
+_CLAUDE_SUPPORTED_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high"})
+_OPENCODE_MODEL_MAX_LENGTH = 200
+
+
+@dataclass(frozen=True)
+class _RolePresetLaunch:
+    """Resolved, validated launch parameters derived from a role preset."""
+
+    role_key: str
+    kind: str
+    provider: str
+    model: str
+    reasoning_effort: str | None
+    agent_args: tuple[str, ...]
+    opencode_model: str | None
+
+
+def _use_role_preset_requested(args: argparse.Namespace) -> bool:
+    return bool(getattr(args, "use_role_preset", False))
+
+
+def _role_preset_key(role: str | None) -> str:
+    """Map CLI or canonical role name onto the 6 supported role preset keys."""
+    if not isinstance(role, str) or not role:
+        raise TeamctlError(ROLE_PRESET_ERR_UNSUPPORTED_ROLE)
+    canonical = normalize_role(role)
+    key = _ROLE_PRESET_KEY_MAP.get(canonical)
+    if key is None:
+        raise TeamctlError(ROLE_PRESET_ERR_UNSUPPORTED_ROLE)
+    return key
+
+
+def _is_reserved_pair_ci(harness: str, provider: str) -> bool:
+    if _providers is None:
+        return False
+    return bool(_providers.is_reserved_pair(harness.lower(), provider.lower()))
+
+
+def _preset_model_effort_suffix(model: str | None) -> str | None:
+    if not isinstance(model, str) or not model:
+        return None
+    lowered = model.lower()
+    for suffix in _PRESET_MODEL_EFFORT_SUFFIXES:
+        if lowered.endswith("-" + suffix) and len(lowered) > len(suffix) + 1:
+            return suffix
+    return None
+
+
+def _validate_preset_identifier(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value or value.startswith("-"):
+        raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+    if _role_presets is not None and hasattr(_role_presets, "validate_safe_identifier"):
+        try:
+            return _role_presets.validate_safe_identifier(value, field)
+        except (_CoreError, ValueError, TypeError):
+            raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT) from None
+    if not _ROUTED_MODEL_RE.fullmatch(value) or "/" in value:
+        raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+    return value
+
+
+def _unquote_codex_config_value(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        return value[1:-1]
+    return value
+
+
+def _extract_flag_value(
+    tokens: Sequence[str], index: int, flag: str,
+) -> tuple[str, int]:
+    """Read ``--flag VALUE`` or ``--flag=VALUE``; reject missing or empty values."""
+    token = tokens[index]
+    if token == flag:
+        if index + 1 >= len(tokens):
+            raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+        value = tokens[index + 1]
+        if not value or value.startswith("-"):
+            raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+        return value, index + 2
+    prefix = flag + "="
+    if token.startswith(prefix):
+        value = token[len(prefix):]
+        if not value or value.startswith("-"):
+            raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+        return value, index + 1
+    raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+
+
+def _synthesize_role_preset_args(
+    *,
+    role: str,
+    harness: str,
+    provider: str,
+    model: str,
+    reasoning_effort: str | None,
+    user_args: Sequence[str] = (),
+    explicit_opencode_model: str | None = None,
+    standalone: bool = False,
+) -> _RolePresetLaunch:
+    """Pure parameter synthesis for the 4 supported harnesses.
+
+    This function validates CLI override precedence, argument conflicts,
+    identifier safety, and effort expressibility.  Cloud reservation and
+    native provider binding gates are enforced separately by
+    :func:`_resolve_role_preset_launch`.
+    """
+    canonical_role = normalize_role(role)
+    role_key = _role_preset_key(canonical_role)
+    tokens = [str(item) for item in (user_args or ())]
+
+    if harness == "opencode":
+        for tok in tokens:
+            key = tok.split("=", 1)[0]
+            if (
+                key in _OPENCODE_CONFLICTING_ARG_KEYS
+                or key in {"--effort", "--reasoning-effort"}
+                or (len(tok) > 2 and tok[0] == "-" and tok[1] != "-" and tok[:2] in {"-m", "-c", "-s"})
+            ):
+                raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+        if explicit_opencode_model is not None:
+            parts = explicit_opencode_model.split("/")
+            if len(parts) != 2:
+                raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+            final_provider = _validate_preset_identifier(parts[0], "opencode.provider")
+            final_model = _validate_preset_identifier(parts[1], "opencode.model")
+        else:
+            final_provider = _validate_preset_identifier(provider, "opencode.provider")
+            final_model = _validate_preset_identifier(model, "opencode.model")
+        combined = f"{final_provider}/{final_model}"
+        if len(combined) > _OPENCODE_MODEL_MAX_LENGTH:
+            raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+        if reasoning_effort is not None:
+            if _preset_model_effort_suffix(final_model) != reasoning_effort:
+                raise TeamctlError(ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+        built = launch_agent_args(canonical_role, "opencode", tokens)
+        if standalone and "--standalone" not in built:
+            built.append("--standalone")
+        return _RolePresetLaunch(
+            role_key=role_key,
+            kind="opencode",
+            provider=final_provider,
+            model=final_model,
+            reasoning_effort=reasoning_effort,
+            agent_args=tuple(built),
+            opencode_model=combined,
+        )
+
+    if explicit_opencode_model is not None:
+        raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+
+    if harness == "codex":
+        explicit_model: str | None = None
+        explicit_effort: str | None = None
+        passthrough: list[str] = []
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                passthrough.extend(tokens[i:])
+                break
+            if tok in {"-m", "--model"} or tok.startswith("--model="):
+                val, i = _extract_flag_value(tokens, i, "-m" if tok == "-m" else "--model")
+                if explicit_model is not None:
+                    raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+                explicit_model = _validate_preset_identifier(val, "codex.model")
+                continue
+            if tok.startswith("-m") and len(tok) > 2:
+                raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+            if tok in {"-c", "--config"} or tok.startswith("--config="):
+                if tok in {"-c", "--config"}:
+                    if i + 1 >= len(tokens) or not tokens[i + 1]:
+                        raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+                    cfg_val = tokens[i + 1]
+                    consumed = tokens[i:i + 2]
+                    i += 2
+                else:
+                    cfg_val = tok.split("=", 1)[1]
+                    if not cfg_val:
+                        raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+                    consumed = [tok]
+                    i += 1
+                cfg_key, eq, cfg_raw = cfg_val.partition("=")
+                cfg_key = cfg_key.strip()
+                if eq and cfg_key == "model":
+                    if explicit_model is not None:
+                        raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+                    explicit_model = _validate_preset_identifier(
+                        _unquote_codex_config_value(cfg_raw), "codex.model"
+                    )
+                    continue
+                if eq and cfg_key == "model_reasoning_effort":
+                    if explicit_effort is not None:
+                        raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+                    unquoted = _unquote_codex_config_value(cfg_raw)
+                    if unquoted not in _PRESET_MODEL_EFFORT_SUFFIXES:
+                        raise TeamctlError(ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+                    explicit_effort = unquoted
+                    continue
+                passthrough.extend(consumed)
+                continue
+            key = tok.split("=", 1)[0]
+            if key in {"--effort", "--reasoning-effort"}:
+                raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+            passthrough.append(tok)
+            i += 1
+
+        final_model = (
+            explicit_model
+            if explicit_model is not None
+            else _validate_preset_identifier(model, "codex.model")
+        )
+        final_effort = explicit_effort if explicit_effort is not None else reasoning_effort
+        if final_effort is not None and final_effort not in _PRESET_MODEL_EFFORT_SUFFIXES:
+            raise TeamctlError(ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+        built = launch_agent_args(canonical_role, "codex", passthrough)
+        built.extend(["-m", final_model])
+        if final_effort is not None:
+            built.extend(["-c", f'model_reasoning_effort="{final_effort}"'])
+        return _RolePresetLaunch(
+            role_key=role_key,
+            kind="codex",
+            provider=provider,
+            model=final_model,
+            reasoning_effort=final_effort,
+            agent_args=tuple(built),
+            opencode_model=None,
+        )
+
+    if harness == "agy":
+        explicit_model = None
+        passthrough = []
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                passthrough.extend(tokens[i:])
+                break
+            if tok == "--model" or tok.startswith("--model="):
+                val, i = _extract_flag_value(tokens, i, "--model")
+                if explicit_model is not None:
+                    raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+                explicit_model = _validate_preset_identifier(val, "agy.model")
+                continue
+            key = tok.split("=", 1)[0]
+            if key == "-m" or (tok.startswith("-m") and len(tok) > 2):
+                raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+            if key in {"--effort", "--reasoning-effort"}:
+                raise TeamctlError(ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+            passthrough.append(tok)
+            i += 1
+
+        final_model = (
+            explicit_model
+            if explicit_model is not None
+            else _validate_preset_identifier(model, "agy.model")
+        )
+        suffix_effort = _preset_model_effort_suffix(final_model)
+        if explicit_model is None:
+            if reasoning_effort is not None and suffix_effort != reasoning_effort:
+                raise TeamctlError(ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+            final_effort = reasoning_effort
+        else:
+            if reasoning_effort is not None and suffix_effort is None:
+                raise TeamctlError(ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+            final_effort = suffix_effort
+        built = launch_agent_args(canonical_role, "agy", passthrough)
+        built.extend(["--model", final_model])
+        return _RolePresetLaunch(
+            role_key=role_key,
+            kind="agy",
+            provider=provider,
+            model=final_model,
+            reasoning_effort=final_effort,
+            agent_args=tuple(built),
+            opencode_model=None,
+        )
+
+    if harness == "claude":
+        explicit_model = None
+        explicit_effort = None
+        passthrough = []
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                passthrough.extend(tokens[i:])
+                break
+            if tok == "--model" or tok.startswith("--model="):
+                val, i = _extract_flag_value(tokens, i, "--model")
+                if explicit_model is not None:
+                    raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+                explicit_model = _validate_preset_identifier(val, "claude.model")
+                continue
+            if tok == "--effort" or tok.startswith("--effort="):
+                val, i = _extract_flag_value(tokens, i, "--effort")
+                if explicit_effort is not None:
+                    raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+                if val not in _CLAUDE_SUPPORTED_EFFORTS:
+                    raise TeamctlError(ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+                explicit_effort = val
+                continue
+            key = tok.split("=", 1)[0]
+            if key in {"-m", "--reasoning-effort"} or (tok.startswith("-m") and len(tok) > 2):
+                raise TeamctlError(ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+            passthrough.append(tok)
+            i += 1
+
+        final_model = (
+            explicit_model
+            if explicit_model is not None
+            else _validate_preset_identifier(model, "claude.model")
+        )
+        final_effort = explicit_effort if explicit_effort is not None else reasoning_effort
+        if final_effort is not None and final_effort not in _CLAUDE_SUPPORTED_EFFORTS:
+            raise TeamctlError(ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+        built = launch_agent_args(canonical_role, "claude", passthrough)
+        built.extend(["--model", final_model])
+        if final_effort is not None:
+            built.extend(["--effort", final_effort])
+        return _RolePresetLaunch(
+            role_key=role_key,
+            kind="claude",
+            provider=provider,
+            model=final_model,
+            reasoning_effort=final_effort,
+            agent_args=tuple(built),
+            opencode_model=None,
+        )
+
+    raise TeamctlError(ROLE_PRESET_ERR_INVALID)
+
+
+def _enforce_role_preset_provider_gate(harness: str, provider: str) -> None:
+    if _is_reserved_pair_ci(harness, provider):
+        raise TeamctlError(ROLE_PRESET_ERR_CLOUD_TASK_REQUIRED)
+    if harness in {"codex", "agy", "claude"}:
+        raise TeamctlError(ROLE_PRESET_ERR_PROVIDER_UNSUPPORTED)
+
+
+def _resolve_role_preset_launch(
+    args: argparse.Namespace, root: Path,
+) -> _RolePresetLaunch:
+    """Read, validate, synthesize, and gate a ``--use-role-preset`` launch.
+
+    Runs strictly before member locks, database initialization, leases, or
+    Herdr calls.  Reads ``role_presets.json`` at most once per launch.
+    """
+    if (
+        getattr(args, "scheduled_task_id", None)
+        or _route_requested(args)
+        or _route_modifier_requested(args)
+    ):
+        raise TeamctlError(ROLE_PRESET_ERR_ROUTING_CONFLICT)
+
+    role_key = _role_preset_key(getattr(args, "role", None))
+
+    if (
+        _role_presets is None
+        or _providers is None
+        or not callable(getattr(_role_presets, "read_role_preset_state", None))
+        or not callable(getattr(_role_presets, "default_role_presets", None))
+    ):
+        raise TeamctlError(ROLE_PRESET_ERR_UNAVAILABLE)
+
+    try:
+        state = _role_presets.read_role_preset_state(root)
+        defaults = _role_presets.default_role_presets()
+    except (_CoreError, OSError, ValueError, TypeError, KeyError, RecursionError):
+        raise TeamctlError(ROLE_PRESET_ERR_INVALID) from None
+
+    if role_key not in defaults:
+        raise TeamctlError(ROLE_PRESET_ERR_UNSUPPORTED_ROLE)
+
+    raw_effective = state.roles.get(role_key, defaults[role_key])
+    try:
+        effective = _role_presets.validate_role_preset_entry(
+            raw_effective, role=role_key
+        )
+    except (_CoreError, ValueError, TypeError):
+        raise TeamctlError(ROLE_PRESET_ERR_INVALID) from None
+
+    preset_harness = effective["harness"]
+    preset_provider = effective["provider"]
+    preset_model = effective["model"]
+    preset_effort = effective["reasoning_effort"]
+
+    explicit_kind = getattr(args, "kind", None)
+    if explicit_kind is not None and explicit_kind != preset_harness:
+        raise TeamctlError(ROLE_PRESET_ERR_KIND_CONFLICT)
+
+    # Gate the preset's original pair first (prevents bypassing reserved pairs
+    # or native-harness provider constraints before CLI override merging).
+    _enforce_role_preset_provider_gate(preset_harness, preset_provider)
+
+    resolved = _synthesize_role_preset_args(
+        role=getattr(args, "role", ""),
+        harness=preset_harness,
+        provider=preset_provider,
+        model=preset_model,
+        reasoning_effort=preset_effort,
+        user_args=getattr(args, "agent_arg", None) or (),
+        explicit_opencode_model=getattr(args, "opencode_model", None),
+        standalone=False,
+    )
+
+    # Gate the final effective pair again after explicit CLI overrides.
+    _enforce_role_preset_provider_gate(resolved.kind, resolved.provider)
+    return resolved
+
+
+def _apply_role_preset_launch(
+    args: argparse.Namespace, resolved: _RolePresetLaunch,
+) -> argparse.Namespace:
+    """Return an independent Namespace with resolved preset fields applied."""
+    cloned = argparse.Namespace(**vars(args))
+    cloned.kind = resolved.kind
+    cloned.agent_arg = list(resolved.agent_args)
+    cloned.opencode_model = resolved.opencode_model
+    cloned._role_preset_resolved = resolved
+    return cloned
+
+
 def _validate_route_launch_args(args: argparse.Namespace) -> None:
     """Refuse route/override shapes before any project or Herdr side effect."""
 
@@ -3181,6 +3633,11 @@ def _apply_launch_delivery_policy(
 def _launch_operation(args: argparse.Namespace) -> int:
     if isinstance(getattr(args, "role", None), str):
         args.role = normalize_role(args.role)
+    if _use_role_preset_requested(args):
+        if getattr(args, "_role_preset_resolved", None) is None:
+            preset_root = resolve_project_root(getattr(args, "cwd", None))
+            resolved_preset = _resolve_role_preset_launch(args, preset_root)
+            args = _apply_role_preset_launch(args, resolved_preset)
     if getattr(args, "scheduled_task_id", None):
         return _scheduled_launch_operation(args)
     launch_delivery = _validate_launch_delivery(getattr(args, "delivery", None))
@@ -3257,6 +3714,19 @@ def _launch_operation(args: argparse.Namespace) -> int:
             agent_args = list(routed_args.agent_args)
             opencode_content = routed_args.opencode_config_content
         else:
+            preset_resolved = getattr(args, "_role_preset_resolved", None)
+            if (
+                preset_resolved is not None
+                and args.kind == "opencode"
+                and callable(getattr(store, "_connect", None))
+            ):
+                conn = store._connect()
+                try:
+                    project_id = _adapter.project_id_for_root(conn, str(root))
+                    if _probed_opencode_standalone(conn, project_id) and "--standalone" not in agent_args:
+                        agent_args = [*agent_args, "--standalone"]
+                finally:
+                    conn.close()
             opencode_content = (
                 opencode_config_content(root, args.role, model)
                 if args.kind == "opencode" else None
@@ -3322,6 +3792,8 @@ def _cloud_runtime_transports(harness: str) -> tuple[Any, ...]:
 
 def _scheduled_launch_operation(args: argparse.Namespace) -> int:
     """Resolve the approved target before preflight, then consume it under one lease."""
+    if _use_role_preset_requested(args):
+        raise TeamctlError(ROLE_PRESET_ERR_ROUTING_CONFLICT)
     if isinstance(getattr(args, "role", None), str):
         args.role = normalize_role(args.role)
     if not getattr(args, "route", False):
@@ -5203,6 +5675,9 @@ def _finish_member_operation(args: argparse.Namespace) -> int:
 def launch(args: argparse.Namespace) -> int:
     require_herdr()
     root = resolve_project_root(args.cwd)
+    if _use_role_preset_requested(args):
+        resolved = _resolve_role_preset_launch(args, root)
+        args = _apply_role_preset_launch(args, resolved)
     store = StateStore(root)
     if getattr(args, "scheduled_task_id", None):
         return _scheduled_launch_operation(args)
@@ -8226,6 +8701,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--opencode-model", metavar="PROVIDER/MODEL",
         help="set a pane-local OpenCode model",
     )
+    launch_parser.add_argument(
+        "--use-role-preset", action="store_true",
+        help="explicitly resolve harness and model defaults from .teamcraft/role_presets.json",
+    )
+    _orig_launch_option_tuples = launch_parser._get_option_tuples
+
+    def _launch_option_tuples_exact(option_string: str):
+        tuples = _orig_launch_option_tuples(option_string)
+        prefix = option_string.split("=", 1)[0]
+        return [
+            item for item in tuples
+            if item[1] != "--use-role-preset" or prefix == "--use-role-preset"
+        ]
+
+    launch_parser._get_option_tuples = _launch_option_tuples_exact  # type: ignore[method-assign]
     launch_parser.add_argument(
         "--route", action="store_true",
         help="opt in to catalog/probe based Harness/Provider/Model routing",

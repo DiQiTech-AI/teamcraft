@@ -3450,5 +3450,578 @@ class LaunchBriefTemplateDeliveryTests(unittest.TestCase):
                     conn.close()
 
 
+class RolePresetLaunchTests(unittest.TestCase):
+    """Phase 3 --use-role-preset contract tests covering CTO matrix P01-P13."""
+
+    def _make_root(self, *, with_profiles: bool = True) -> Path:
+        folder = tempfile.TemporaryDirectory(prefix="tc-preset-cli-")
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        if with_profiles:
+            prof_dir = root / ".opencode" / "agents"
+            prof_dir.mkdir(parents=True, exist_ok=True)
+            for name in (
+                "herdr-ceo.md", "herdr-cto.md", "herdr-developer.md",
+                "herdr-designer.md", "herdr-tester.md", "herdr-custom.md",
+            ):
+                (prof_dir / name).write_text("# profile\n", encoding="utf-8")
+        return root
+
+    def _setup_fake_herdr(self, root: Path):
+        from test_b3_cloud_transport import FakeHerdr, PollClock
+
+        fake = FakeHerdr()
+        timer = PollClock()
+
+        def _started() -> None:
+            for agent in fake.agents.values():
+                agent["interactive_ready"] = True
+                agent["agent_session"] = {
+                    "agent": agent.get("agent", "opencode"),
+                    "kind": "id",
+                    "source": "herdr:opencode",
+                    "value": "ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                }
+
+        fake.after["start"] = _started
+        for patch in (
+            mock.patch.object(TEAMCTL, "_herdr_adapter", return_value=fake),
+            mock.patch.object(TEAMCTL, "time", timer),
+            mock.patch.object(TEAMCTL, "require_herdr"),
+            mock.patch.object(TEAMCTL, "set_member_pane_label"),
+            mock.patch.object(TEAMCTL, "preflight_kind"),
+            mock.patch.object(TEAMCTL.StateStore, "require_ceo_initialized"),
+            mock.patch.object(TEAMCTL, "current_session_identity", return_value={"socket_path": "/fake"}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return fake
+
+    def test_p01_disabled_never_reads_presets_even_when_corrupt_or_symlink(self) -> None:
+        root = self._make_root()
+        tc_dir = root / ".teamcraft"
+        tc_dir.mkdir(parents=True, exist_ok=True)
+        (tc_dir / "role_presets.json").write_text("{broken json", encoding="utf-8")
+        self._setup_fake_herdr(root)
+
+        with mock.patch.object(
+            TEAMCTL._role_presets, "read_role_preset_state",
+            side_effect=AssertionError("must not read presets when flag is omitted"),
+        ):
+            # Missing --kind without --use-role-preset keeps historical error
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = TEAMCTL.main([
+                    "launch", "--role", "test", "--name", "qa_plain",
+                    "--read-only", "--task", "check", "--cwd", str(root),
+                ])
+            self.assertEqual(rc, 1)
+            self.assertIn("--kind is required", err.getvalue())
+
+            # Normal launch succeeds without touching corrupt role_presets.json
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = TEAMCTL.main([
+                    "launch", "--role", "test", "--kind", "opencode", "--name", "qa_ok",
+                    "--read-only", "--task", "check", "--cwd", str(root),
+                ])
+            self.assertEqual(rc, 0, err.getvalue())
+
+        # Exact flag spelling: --use-role is rejected with exit code 2; --read still abbreviates --read-only
+        parser = TEAMCTL.build_parser()
+        abbrev_ok = parser.parse_args([
+            "launch", "--role", "test", "--kind", "opencode",
+            "--name", "qa2", "--read", "--task", "t",
+        ])
+        self.assertTrue(abbrev_ok.read_only)
+        with self.assertRaises(SystemExit) as sysexit:
+            parser.parse_args([
+                "launch", "--role", "test", "--use-role",
+                "--name", "qa2", "--read-only", "--task", "t",
+            ])
+        self.assertEqual(sysexit.exception.code, 2)
+
+    def test_p02_p03_roles_kind_conflict_and_unavailable_core(self) -> None:
+        root = self._make_root()
+        # Write local opencode presets for all 6 roles so we can verify role_key resolution
+        tc_dir = root / ".teamcraft"
+        tc_dir.mkdir(parents=True, exist_ok=True)
+        doc = {
+            "schema_version": 1,
+            "roles": {
+                rk: {
+                    "harness": "opencode",
+                    "provider": "razer",
+                    "model": f"model-{rk}",
+                    "reasoning_effort": None,
+                }
+                for rk in ("ceo", "cto", "dev", "design", "test", "doc")
+            },
+        }
+        (tc_dir / "role_presets.json").write_text(json.dumps(doc), encoding="utf-8")
+
+        cases = (
+            ("ceo", "ceo"), ("cto", "cto"),
+            ("dev", "dev"), ("developer", "dev"),
+            ("design", "design"), ("designer", "design"),
+            ("test", "test"), ("tester", "test"),
+            ("doc", "doc"),
+        )
+        for cli_role, expected_key in cases:
+            args = TEAMCTL.build_parser().parse_args([
+                "launch", "--role", cli_role, "--use-role-preset",
+                "--name", "w1", "--read-only", "--task", "t", "--cwd", str(root),
+            ])
+            resolved = TEAMCTL._resolve_role_preset_launch(args, root)
+            self.assertEqual(resolved.role_key, expected_key)
+            self.assertEqual(resolved.opencode_model, f"razer/model-{expected_key}")
+
+        # custom rejected
+        custom_args = TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "custom", "--responsibility", "own x",
+            "--use-role-preset", "--name", "c1", "--read-only", "--task", "t",
+            "--cwd", str(root),
+        ])
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._resolve_role_preset_launch(custom_args, root)
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_UNSUPPORTED_ROLE)
+
+        # kind conflict rejected; matching kind accepted
+        conflict_args = TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "test", "--kind", "codex", "--use-role-preset",
+            "--name", "t1", "--read-only", "--task", "t", "--cwd", str(root),
+        ])
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._resolve_role_preset_launch(conflict_args, root)
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_KIND_CONFLICT)
+
+        matching_args = TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "test", "--kind", "opencode", "--use-role-preset",
+            "--name", "t1", "--read-only", "--task", "t", "--cwd", str(root),
+        ])
+        self.assertEqual(
+            TEAMCTL._resolve_role_preset_launch(matching_args, root).kind, "opencode"
+        )
+
+        # Missing core role_presets -> role_preset_unavailable
+        with mock.patch.object(TEAMCTL, "_role_presets", None):
+            with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                TEAMCTL._resolve_role_preset_launch(matching_args, root)
+            self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_UNAVAILABLE)
+
+    def test_p04_missing_file_defaults_and_sparse_cwd_override(self) -> None:
+        root = self._make_root()
+        args = TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "test", "--use-role-preset",
+            "--name", "qa1", "--read-only", "--task", "t", "--cwd", str(root),
+        ])
+        resolved = TEAMCTL._resolve_role_preset_launch(args, root)
+        self.assertEqual(resolved.kind, "opencode")
+        self.assertEqual(resolved.opencode_model, "razer/qwen4-35b-a3b")
+
+        # Sparse override for dev in --cwd while test still uses built-in default
+        tc_dir = root / ".teamcraft"
+        tc_dir.mkdir(parents=True, exist_ok=True)
+        (tc_dir / "role_presets.json").write_text(
+            json.dumps({
+                "schema_version": 1,
+                "roles": {
+                    "dev": {
+                        "harness": "opencode",
+                        "provider": "omlx",
+                        "model": "qwen-local",
+                        "reasoning_effort": None,
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        dev_args = TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "dev", "--use-role-preset",
+            "--name", "dev1", "--read-only", "--task", "t", "--cwd", str(root),
+        ])
+        self.assertEqual(
+            TEAMCTL._resolve_role_preset_launch(dev_args, root).opencode_model,
+            "omlx/qwen-local",
+        )
+        self.assertEqual(
+            TEAMCTL._resolve_role_preset_launch(args, root).opencode_model,
+            "razer/qwen4-35b-a3b",
+        )
+
+    def test_p05_invalid_files_fifo_symlink_oversize_fixed_error_no_leak(self) -> None:
+        import os
+
+        secret_marker = "sk-ant-api03-SUPERSECRETVALUE1234567890"
+        bad_cases = (
+            ("non_utf8", b"\xff\xfe\xfd"),
+            ("duplicate_key", b'{"schema_version":1,"schema_version":1,"roles":{}}'),
+            ("oversized", b'{"schema_version":1,"roles":{}}' + b" " * (65 * 1024)),
+            ("secret_json", json.dumps({"schema_version": 1, "roles": {}, "leak": secret_marker}).encode()),
+        )
+        for label, payload in bad_cases:
+            with self.subTest(case=label):
+                root = self._make_root()
+                tc_dir = root / ".teamcraft"
+                tc_dir.mkdir(parents=True, exist_ok=True)
+                (tc_dir / "role_presets.json").write_bytes(payload)
+                args = TEAMCTL.build_parser().parse_args([
+                    "launch", "--role", "test", "--use-role-preset",
+                    "--name", "qa1", "--read-only", "--task", "t", "--cwd", str(root),
+                ])
+                with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                    TEAMCTL._resolve_role_preset_launch(args, root)
+                self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_INVALID)
+                self.assertIsNone(ctx.exception.__cause__)
+                self.assertNotIn(str(root), str(ctx.exception))
+                self.assertNotIn(secret_marker, str(ctx.exception))
+
+        # Directory at role_presets.json
+        root_dir = self._make_root()
+        (root_dir / ".teamcraft" / "role_presets.json").mkdir(parents=True)
+        args = TEAMCTL.build_parser().parse_args([
+            "launch", "--role", "test", "--use-role-preset",
+            "--name", "qa1", "--read-only", "--task", "t", "--cwd", str(root_dir),
+        ])
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._resolve_role_preset_launch(args, root_dir)
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_INVALID)
+
+        # Symlink at role_presets.json
+        root_lnk = self._make_root()
+        (root_lnk / ".teamcraft").mkdir(parents=True)
+        target = root_lnk / "outside.json"
+        target.write_text('{"schema_version":1,"roles":{}}', encoding="utf-8")
+        (root_lnk / ".teamcraft" / "role_presets.json").symlink_to(target)
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._resolve_role_preset_launch(args, root_lnk)
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_INVALID)
+
+        # FIFO at role_presets.json (non-blocking)
+        if hasattr(os, "mkfifo"):
+            import time as _time
+
+            root_fifo = self._make_root()
+            (root_fifo / ".teamcraft").mkdir(parents=True)
+            os.mkfifo(root_fifo / ".teamcraft" / "role_presets.json")
+            t0 = _time.monotonic()
+            with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                TEAMCTL._resolve_role_preset_launch(args, root_fifo)
+            self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_INVALID)
+            self.assertLess(_time.monotonic() - t0, 2.0)
+
+    def test_p06_p07_p11_four_harness_synthesis_overrides_and_query_roundtrip(self) -> None:
+        from teamcraft import query as query_core
+
+        # 1. OpenCode (v1 vs v2+, effort suffix check)
+        oc_v1 = TEAMCTL._synthesize_role_preset_args(
+            role="test", harness="opencode", provider="razer",
+            model="qwen4-35b-a3b", reasoning_effort=None, standalone=False,
+        )
+        self.assertEqual(oc_v1.opencode_model, "razer/qwen4-35b-a3b")
+        self.assertEqual(oc_v1.agent_args, ("--auto",))
+        oc_v2 = TEAMCTL._synthesize_role_preset_args(
+            role="test", harness="opencode", provider="razer",
+            model="qwen4-35b-a3b", reasoning_effort=None, standalone=True,
+        )
+        self.assertEqual(oc_v2.agent_args, ("--auto", "--standalone"))
+
+        # OpenCode effort mismatch rejected; matching suffix accepted
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._synthesize_role_preset_args(
+                role="test", harness="opencode", provider="razer",
+                model="qwen4-35b-a3b", reasoning_effort="high",
+            )
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+        oc_suffix = TEAMCTL._synthesize_role_preset_args(
+            role="test", harness="opencode", provider="razer",
+            model="qwen4-35b-high", reasoning_effort="high",
+        )
+        self.assertEqual(oc_suffix.opencode_model, "razer/qwen4-35b-high")
+
+        # OpenCode explicit --opencode-model override & conflicting --agent-arg
+        oc_over = TEAMCTL._synthesize_role_preset_args(
+            role="test", harness="opencode", provider="razer",
+            model="qwen4-35b-a3b", reasoning_effort=None,
+            explicit_opencode_model="omlx/qwen-local",
+        )
+        self.assertEqual(oc_over.opencode_model, "omlx/qwen-local")
+        for bad_arg in (["--server", "http://x"], ["-m", "foo"], ["--model=foo"], ["-c"], ["-s", "1"], ["--effort", "high"]):
+            with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                TEAMCTL._synthesize_role_preset_args(
+                    role="test", harness="opencode", provider="razer",
+                    model="qwen4-35b-a3b", reasoning_effort=None,
+                    user_args=bad_arg,
+                )
+            self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+
+        # OpenCode > 200 chars combined rejected
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._synthesize_role_preset_args(
+                role="test", harness="opencode", provider="p" * 100,
+                model="m" * 101, reasoning_effort=None,
+            )
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+
+        # 2. Codex synthesis + override + duplicate rejection
+        cdx = TEAMCTL._synthesize_role_preset_args(
+            role="cto", harness="codex", provider="openai",
+            model="gpt-6.3-astra", reasoning_effort="medium",
+        )
+        self.assertEqual(
+            cdx.agent_args,
+            ("--no-daemon", "-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="medium"'),
+        )
+        cdx_over = TEAMCTL._synthesize_role_preset_args(
+            role="cto", harness="codex", provider="openai",
+            model="gpt-6.3-astra", reasoning_effort="medium",
+            user_args=["--model=gpt-6.4", "-c", 'model_reasoning_effort="high"'],
+        )
+        self.assertEqual(
+            cdx_over.agent_args,
+            ("--no-daemon", "-m", "gpt-6.4", "-c", 'model_reasoning_effort="high"'),
+        )
+        for bad_cdx in (
+            ["-m", "a", "--model", "b"],
+            ["-m"],
+            ["-mfoo"],
+            ["--effort", "high"],
+            ["-c", 'model="a"', "-m", "b"],
+        ):
+            with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                TEAMCTL._synthesize_role_preset_args(
+                    role="cto", harness="codex", provider="openai",
+                    model="gpt-6.3-astra", reasoning_effort="medium",
+                    user_args=bad_cdx,
+                )
+            self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_ARGUMENT_CONFLICT)
+
+        # 3. AGY synthesis + suffix validation + --effort rejection
+        agy = TEAMCTL._synthesize_role_preset_args(
+            role="dev", harness="agy", provider="google",
+            model="gemini-4-neon-high", reasoning_effort="high",
+        )
+        self.assertEqual(agy.agent_args, ("--model", "gemini-4-neon-high"))
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._synthesize_role_preset_args(
+                role="dev", harness="agy", provider="google",
+                model="gemini-4-neon-medium", reasoning_effort="high",
+            )
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._synthesize_role_preset_args(
+                role="dev", harness="agy", provider="google",
+                model="gemini-4-neon-high", reasoning_effort="high",
+                user_args=["--effort", "low"],
+            )
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+
+        # 4. Claude synthesis + effort allowlist
+        cld = TEAMCTL._synthesize_role_preset_args(
+            role="dev", harness="claude", provider="anthropic",
+            model="claude-example", reasoning_effort="high",
+        )
+        self.assertEqual(cld.agent_args, ("--model", "claude-example", "--effort", "high"))
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._synthesize_role_preset_args(
+                role="dev", harness="claude", provider="anthropic",
+                model="claude-example", reasoning_effort="xhigh",
+            )
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_EFFORT_UNSUPPORTED)
+
+        # P11: Query reverse-parsing round-trip for all 4 harnesses
+        oc_row = {
+            "opencode_config_content": json.dumps({"model": oc_v1.opencode_model}),
+            "agent_args_json": json.dumps(list(oc_v1.agent_args)),
+        }
+        self.assertEqual(
+            query_core._launch_models_with_source(oc_row),
+            ("razer/qwen4-35b-a3b", None, "unconfigured"),
+        )
+        cdx_row = {
+            "opencode_config_content": None,
+            "agent_args_json": json.dumps(list(cdx.agent_args)),
+        }
+        self.assertEqual(
+            query_core._launch_models_with_source(cdx_row),
+            ("gpt-6.3-astra", "medium", "explicit_arg"),
+        )
+        agy_row = {
+            "opencode_config_content": None,
+            "agent_args_json": json.dumps(list(agy.agent_args)),
+        }
+        self.assertEqual(
+            query_core._launch_models_with_source(agy_row),
+            ("gemini-4-neon-high", "high", "model_suffix"),
+        )
+        cld_row = {
+            "opencode_config_content": None,
+            "agent_args_json": json.dumps(list(cld.agent_args)),
+        }
+        self.assertEqual(
+            query_core._launch_models_with_source(cld_row),
+            ("claude-example", "high", "explicit_arg"),
+        )
+
+    def test_p08_routing_and_scheduled_mutual_exclusion(self) -> None:
+        root = self._make_root()
+        parser = TEAMCTL.build_parser()
+        conflict_argvs = (
+            ["launch", "--role", "test", "--use-role-preset", "--route", "--name", "a1", "--read-only", "--task", "t", "--cwd", str(root)],
+            ["launch", "--role", "test", "--use-role-preset", "--route-risk", "high", "--name", "a2", "--read-only", "--task", "t", "--cwd", str(root)],
+            ["launch", "--role", "test", "--use-role-preset", "--route-tag", "code", "--name", "a3", "--read-only", "--task", "t", "--cwd", str(root)],
+            ["launch", "--role", "test", "--use-role-preset", "--route-catalog", "/tmp/c.json", "--name", "a4", "--read-only", "--task", "t", "--cwd", str(root)],
+            ["launch", "--role", "test", "--use-role-preset", "--route-actor", "alice", "--name", "a5", "--read-only", "--task", "t", "--cwd", str(root)],
+            ["launch", "--role", "test", "--use-role-preset", "--route-override-reason", "why", "--name", "a6", "--read-only", "--task", "t", "--cwd", str(root)],
+            ["launch", "--role", "test", "--use-role-preset", "--scheduled-task-id", "task-1", "--name", "a7", "--cwd", str(root)],
+        )
+        for argv in conflict_argvs:
+            args = parser.parse_args(argv)
+            with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                TEAMCTL._resolve_role_preset_launch(args, root)
+            self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_ROUTING_CONFLICT)
+
+        # Direct _scheduled_launch_operation defensive check
+        sched_args = parser.parse_args([
+            "launch", "--role", "test", "--use-role-preset", "--route",
+            "--scheduled-task-id", "task-1", "--name", "a8", "--cwd", str(root),
+        ])
+        with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+            TEAMCTL._scheduled_launch_operation(sched_args)
+        self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_ROUTING_CONFLICT)
+
+    def test_p09_reserved_pairs_deepseek_and_forged_native_providers(self) -> None:
+        root = self._make_root()
+        parser = TEAMCTL.build_parser()
+
+        # Built-in defaults for ceo/cto/dev/design/doc are all reserved cloud pairs -> cloud_task_required
+        for role in ("ceo", "cto", "dev", "design", "doc"):
+            args = parser.parse_args([
+                "launch", "--role", role, "--use-role-preset",
+                "--name", f"m_{role}", "--read-only", "--task", "t", "--cwd", str(root),
+            ])
+            with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                TEAMCTL._resolve_role_preset_launch(args, root)
+            self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_CLOUD_TASK_REQUIRED)
+
+        # OpenCode explicit override to deepseek/ (including mixed case) -> cloud_task_required
+        for bad_model in ("deepseek/deepseek-flash", "DeepSeek/deepseek-flash"):
+            args = parser.parse_args([
+                "launch", "--role", "test", "--use-role-preset",
+                "--opencode-model", bad_model,
+                "--name", "qa_ds", "--read-only", "--task", "t", "--cwd", str(root),
+            ])
+            with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                TEAMCTL._resolve_role_preset_launch(args, root)
+            self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_CLOUD_TASK_REQUIRED)
+
+        # Forged native providers (codex/local, agy/local, claude/local) -> role_preset_provider_unsupported
+        tc_dir = root / ".teamcraft"
+        tc_dir.mkdir(parents=True, exist_ok=True)
+        for harness in ("codex", "agy", "claude"):
+            (tc_dir / "role_presets.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "roles": {
+                        "test": {
+                            "harness": harness,
+                            "provider": "local",
+                            "model": "some-model",
+                            "reasoning_effort": None,
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            args = parser.parse_args([
+                "launch", "--role", "test", "--use-role-preset",
+                "--name", f"forged_{harness}", "--read-only", "--task", "t", "--cwd", str(root),
+            ])
+            with self.assertRaises(TEAMCTL.TeamctlError) as ctx:
+                TEAMCTL._resolve_role_preset_launch(args, root)
+            self.assertEqual(str(ctx.exception), TEAMCTL.ROLE_PRESET_ERR_PROVIDER_UNSUPPORTED)
+
+    def test_p10_preset_failure_before_lock_db_or_herdr(self) -> None:
+        root = self._make_root()
+        tc_dir = root / ".teamcraft"
+        tc_dir.mkdir(parents=True, exist_ok=True)
+        (tc_dir / "role_presets.json").write_text("{corrupt", encoding="utf-8")
+        fake = self._setup_fake_herdr(root)
+
+        with mock.patch.object(
+            TEAMCTL, "StateStore", side_effect=AssertionError("StateStore must not be instantiated on preset failure")
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = TEAMCTL.main([
+                    "launch", "--role", "test", "--use-role-preset",
+                    "--name", "qa_fail", "--read-only", "--task", "t", "--cwd", str(root),
+                ])
+        self.assertEqual(rc, 1)
+        self.assertEqual(err.getvalue().strip(), f"teamctl: {TEAMCTL.ROLE_PRESET_ERR_INVALID}")
+        self.assertEqual(fake.effects, [])
+        self.assertFalse((tc_dir / "teamcraft.db").exists())
+
+    def test_p13_launch_with_preset_and_resume_preserves_original_config(self) -> None:
+        root = self._make_root()
+        fresh_start.initialize_project_root(str(root))
+        fake = self._setup_fake_herdr(root)
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = TEAMCTL.main([
+                "launch", "--role", "test", "--use-role-preset",
+                "--name", "qa_preset", "--read-only", "--task", "Run acceptance",
+                "--cwd", str(root),
+            ])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(fake.effects, ["split", "start", "prompt"])
+
+        conn = storage.connect(root / ".teamcraft" / "teamcraft.db")
+        try:
+            member = runtime_adapter.team_view(conn)["members"]["qa_preset"]
+            self.assertEqual(member["role"], "tester")
+            self.assertEqual(member["kind"], "opencode")
+            cfg = json.loads(member["opencode_config_content"])
+            self.assertEqual(cfg["model"], "razer/qwen4-35b-a3b")
+            self.assertEqual(cfg["agents"]["herdr-tester"]["model"], "razer/qwen4-35b-a3b")
+        finally:
+            conn.close()
+
+        # Mutate role_presets.json after launch; resume must NOT re-read or alter existing member
+        (root / ".teamcraft" / "role_presets.json").write_text(
+            json.dumps({
+                "schema_version": 1,
+                "roles": {
+                    "test": {
+                        "harness": "opencode",
+                        "provider": "omlx",
+                        "model": "qwen-updated",
+                        "reasoning_effort": None,
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            TEAMCTL._role_presets, "read_role_preset_state",
+            side_effect=AssertionError("resume must never read role_presets.json"),
+        ):
+            r_out, r_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(r_out), contextlib.redirect_stderr(r_err):
+                rc_resume = TEAMCTL.main(["resume", "qa_preset", "--cwd", str(root)])
+            self.assertEqual(rc_resume, 0, r_err.getvalue())
+
+        conn = storage.connect(root / ".teamcraft" / "teamcraft.db")
+        try:
+            member_after = runtime_adapter.team_view(conn)["members"]["qa_preset"]
+            self.assertEqual(
+                json.loads(member_after["opencode_config_content"])["model"],
+                "razer/qwen4-35b-a3b",
+            )
+        finally:
+            conn.close()
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

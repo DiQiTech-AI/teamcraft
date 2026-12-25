@@ -97,26 +97,48 @@ class Phase3StaticContractTests(unittest.TestCase):
         if node is None:
             self.skipTest("node unavailable")
         app_js = _read_next("app.js")
-        config_js = _read_next("config.js")
+        js_files = sorted(NEXT_DIR.glob("*.js"))
+        self.assertGreaterEqual(len(js_files), 4)
 
-        # Zero Chinese characters in config.js
-        self.assertIsNone(re.search(r"[\u4e00-\u9fff]", config_js))
-        # Zero `t` parameter/variable shadowing in config.js
-        self.assertIsNone(re.search(r"\bfunction\s+\w+\([^)]*\bt\b", config_js))
-        self.assertIsNone(re.search(r"\b(?:const|let|var)\s+t\s*=", config_js))
+        # localizeRelationshipsPanel DOM reverse-mapping must be completely removed
+        self.assertNotIn("localizeRelationshipsPanel", app_js)
 
-        # Node syntax check
-        for name in ("config.js", "app.js", "topology.js", "relationships.js"):
-            proc = subprocess.run(
-                [node, "--check", str(NEXT_DIR / name)],
-                capture_output=True, text=True, timeout=15,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-
-        # Extract I18N from app.js and verify zh/en key & placeholder symmetry
+        # Extract exact I18N dictionary block from app.js
         start = app_js.index("const I18N = {")
         end = app_js.index("function readStoredLang()", start)
         i18n_src = app_js[start:end]
+        app_runtime_only = app_js[:start] + app_js[end:]
+
+        # Check every Next .js file: syntax, dangerous sinks, zero runtime Chinese, zero `t` shadowing
+        for js_path in js_files:
+            name = js_path.name
+            raw_text = js_path.read_text(encoding="utf-8")
+            for sink in FORBIDDEN_SINKS:
+                self.assertNotIn(sink, raw_text, f"forbidden sink {sink!r} in {name}")
+            runtime_text = app_runtime_only if name == "app.js" else raw_text
+            self.assertIsNone(
+                re.search(r"[\u4e00-\u9fff]", runtime_text),
+                f"hardcoded Chinese character found in runtime code of {name}",
+            )
+            self.assertIsNone(
+                re.search(r"\bfunction\s+\w*\s*\([^)]*\bt\b", runtime_text),
+                f"function parameter shadows `t` in {name}",
+            )
+            self.assertIsNone(
+                re.search(r"\b(?:const|let|var)\s+t\s*=", runtime_text),
+                f"local variable shadows `t` in {name}",
+            )
+            self.assertIsNone(
+                re.search(r"(?:\([^()\n]*\bt\b[^()\n]*\)|\bt\b)\s*=>", runtime_text),
+                f"arrow parameter shadows `t` in {name}",
+            )
+            proc = subprocess.run(
+                [node, "--check", str(js_path)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"{name}: {proc.stderr}")
+
+        # Verify zh/en key & placeholder symmetry
         script = i18n_src + """
 const zhKeys = Object.keys(I18N.zh).sort();
 const enKeys = Object.keys(I18N.en).sort();
@@ -146,6 +168,108 @@ console.log("I18N_OK", zhKeys.length);
         proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("I18N_OK", proc.stdout)
+
+    def test_relationships_js_standalone_and_i18n_behavior(self) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node unavailable")
+        rel_src = _read_next("relationships.js")
+        app_js = _read_next("app.js")
+        start = app_js.index("const I18N = {")
+        end = app_js.index("function readStoredLang()", start)
+        i18n_src = app_js[start:end]
+
+        harness = i18n_src + """
+function makeEl(tag) {
+  const el = {
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    value: "",
+    attrs: {},
+    children: [],
+    listeners: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    append(...items) {
+      for (const it of items) {
+        this.children.push(it);
+        if (this.tagName === "SELECT" && this.children.length === 1 && !this.value) {
+          this.value = it.value;
+        }
+      }
+    },
+    replaceChildren(...items) { this.children = [...items]; },
+    addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+    dispatch(ev) { for (const fn of (this.listeners[ev] || [])) fn(); }
+  };
+  return el;
+}
+global.window = {};
+global.document = { createElement: makeEl };
+global.Option = function(text, value) { return { text, value }; };
+""" + rel_src + """
+function collectText(el) {
+  let out = [];
+  if (el.textContent) out.push(el.textContent);
+  for (const c of (el.children || [])) out.push(...collectText(c));
+  return out;
+}
+const members = [
+  { name: "ceo", role: "ceo", pane_id: "p0", from_pane_id: null, task_id: "t0", task_title: "Plan" },
+  { name: "dev1", role: "developer", pane_id: "p1", from_pane_id: "p0", task_id: "t1", task_title: "Build" },
+  { name: "dev2", role: "developer", pane_id: "p2", from_pane_id: "p0", task_id: "t1", task_title: "Build" },
+  { name: "solo", role: "tester", pane_id: "p3", from_pane_id: null, task_id: "t2", task_title: "Verify" }
+];
+const graph = {
+  nodes: [
+    { id: "t0", title: "Plan", status: "done", depends_on: [] },
+    { id: "t1", title: "Build", status: "active", depends_on: ["t0", "t_missing"] },
+    { id: "t2", title: "Verify", status: "queued", depends_on: [] }
+  ]
+};
+// 1. Standalone call without translate callback -> English fallback, no throw
+const standalonePanel = window.teamRelationships([], { nodes: [] });
+const standaloneText = collectText(standalonePanel).join(" | ");
+if (!standaloneText.includes("Relationships") || !standaloneText.includes("No registered members")) {
+  console.error("STANDALONE_FAIL", standaloneText); process.exit(10);
+}
+// 2. English translate callback with multi-owner separator & member switch
+const enT = k => I18N.en[k] ?? k;
+const enPanel = window.teamRelationships(members, graph, enT);
+const picker = enPanel.children[0].children[1];
+if (picker.attrs["aria-label"] !== I18N.en["relations.pickerAria"]) {
+  console.error("ARIA_FAIL", picker.attrs["aria-label"]); process.exit(11);
+}
+picker.value = "dev1";
+picker.dispatch("change");
+const enDevText = collectText(enPanel).join(" | ");
+if (!enDevText.includes("dev1, dev2") || !enDevText.includes(I18N.en["relations.spawnedPane"])
+    || !enDevText.includes(I18N.en["relations.depSatisfied"])
+    || !enDevText.includes(I18N.en["relations.upstreamTask"])) {
+  console.error("EN_RENDER_FAIL", enDevText); process.exit(12);
+}
+// Switch to solo -> empty links stays English
+picker.value = "solo";
+picker.dispatch("change");
+const enSoloText = collectText(enPanel).join(" | ");
+if (!enSoloText.includes(I18N.en["relations.emptyLinks"])) {
+  console.error("EN_SOLO_FAIL", enSoloText); process.exit(13);
+}
+// 3. Chinese translate callback
+const zhT = k => I18N.zh[k] ?? k;
+const zhPanel = window.teamRelationships(members, graph, zhT);
+const zhPicker = zhPanel.children[0].children[1];
+zhPicker.value = "dev1";
+zhPicker.dispatch("change");
+const zhDevText = collectText(zhPanel).join(" | ");
+if (!zhDevText.includes("dev1、dev2") || !zhDevText.includes(I18N.zh["relations.spawnedPane"])) {
+  console.error("ZH_RENDER_FAIL", zhDevText); process.exit(14);
+}
+console.log("REL_I18N_OK");
+"""
+        proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("REL_I18N_OK", proc.stdout)
 
 
 @m306.requires_e2e
@@ -323,6 +447,12 @@ class Phase3ChromeE2ETests(m306._E2EBase):
         self.page.wait(
             "__e2e.mainText().indexOf('Model Catalog & Role Presets') !== -1",
             what="EN language applied",
+        )
+        # 9. Verify Agents -> Relationships panel stays English (direct translate callback)
+        self.page.click_css('#nav button[data-view="agents"]')
+        self.page.wait(
+            "document.querySelector('.relation-panel h2')?.textContent === 'Member Relationships'",
+            what="Agents Relationships panel rendered in EN",
         )
         self.assert_no_page_errors()
 

@@ -249,10 +249,17 @@ class VerifyBundledCoreTests(unittest.TestCase):
         (self.source_root / "teamcraft" / "__init__.py").write_text(
             "INIT DRIFT\n", encoding="utf-8")
 
+    def _isolated_env(self, extra_env=None):
+        env = os.environ.copy()
+        env.pop("TEAMCRAFT_STRICT_CORE", None)
+        env.pop("TEAMCRAFT_DISABLE_CORE_CHECK", None)
+        env.update(extra_env or {})
+        return env
+
     def run_verify(self, extra_env=None):
         out, err = io.StringIO(), io.StringIO()
-        env = dict(extra_env or {})
-        with mock.patch.dict(os.environ, env, clear=False), \
+        env = self._isolated_env(extra_env)
+        with mock.patch.dict(os.environ, env, clear=True), \
                 redirect_stdout(out), redirect_stderr(err):
             teamctl._verify_bundled_core(self.core_dir)
         return out.getvalue(), err.getvalue()
@@ -279,8 +286,8 @@ class VerifyBundledCoreTests(unittest.TestCase):
     def test_strict_mode_fails_closed(self):
         self.make_stale()
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"TEAMCRAFT_STRICT_CORE": "1"},
-                             clear=False), \
+        env = self._isolated_env({"TEAMCRAFT_STRICT_CORE": "1"})
+        with mock.patch.dict(os.environ, env, clear=True), \
                 redirect_stdout(out), redirect_stderr(err):
             with self.assertRaises(SystemExit) as caught:
                 teamctl._verify_bundled_core(self.core_dir)
@@ -292,13 +299,9 @@ class VerifyBundledCoreTests(unittest.TestCase):
 
     def test_strict_mode_zero_does_not_fail(self):
         self.make_stale()
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"TEAMCRAFT_STRICT_CORE": "0"},
-                             clear=False), \
-                redirect_stdout(out), redirect_stderr(err):
-            teamctl._verify_bundled_core(self.core_dir)
-        self.assertEqual(out.getvalue(), "")
-        self.assertIn("WARNING", err.getvalue())
+        out, err = self.run_verify({"TEAMCRAFT_STRICT_CORE": "0"})
+        self.assertEqual(out, "")
+        self.assertIn("WARNING", err)
 
     def test_disable_switch_silences_the_check(self):
         self.make_stale()
@@ -328,8 +331,8 @@ class VerifyBundledCoreTests(unittest.TestCase):
         with mock.patch.object(teamctl, "_core_freshness_report",
                                side_effect=OSError("boom")):
             out, err = io.StringIO(), io.StringIO()
-            with mock.patch.dict(os.environ, {"TEAMCRAFT_STRICT_CORE": "1"},
-                                 clear=False), \
+            env = self._isolated_env({"TEAMCRAFT_STRICT_CORE": "1"})
+            with mock.patch.dict(os.environ, env, clear=True), \
                     redirect_stdout(out), redirect_stderr(err):
                 with self.assertRaises(SystemExit) as caught:
                     teamctl._verify_bundled_core(self.core_dir)

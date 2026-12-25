@@ -311,7 +311,11 @@ def _read_config_bytes(
     root_fd, tc_fd = opened
     file_fd: int | None = None
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
         try:
             file_fd = os.open(filename, flags, dir_fd=tc_fd)
         except FileNotFoundError:

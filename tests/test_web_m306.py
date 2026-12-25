@@ -888,6 +888,36 @@ class _Backend:
             probe.bind(("127.0.0.1", 0))
             return int(probe.getsockname()[1])
 
+    def _cleanup_proc(
+        self,
+        proc: subprocess.Popen[str] | None,
+        reader: threading.Thread | None,
+        *,
+        kill: bool = False,
+    ) -> None:
+        if proc is None:
+            return
+        try:
+            if kill or proc.poll() is None:
+                if kill:
+                    proc.kill()
+                else:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            if reader is not None and reader.is_alive():
+                reader.join(timeout=5)
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
     def start(self) -> None:
         last_error = "unknown"
         # Reuse the previous port when restarting: an already-open page has
@@ -900,15 +930,20 @@ class _Backend:
                     [sys.executable, "-B", "-m", "teamcraft.api",
                      "--project-root", self.root, "--port", str(port)],
                     cwd=str(REPO_ROOT),
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             except OSError as exc:
                 last_error = f"spawn failed on {port}: {exc}"
                 continue
 
-            def _drain() -> None:
-                assert proc.stderr is not None
-                for line in proc.stderr:
-                    self._stderr.append(line.rstrip())
+            def _drain(target_proc: subprocess.Popen[str] = proc) -> None:
+                stream = target_proc.stderr
+                if stream is None:
+                    return
+                try:
+                    for line in stream:
+                        self._stderr.append(line.rstrip())
+                except (OSError, ValueError):
+                    pass
 
             reader = threading.Thread(target=_drain, daemon=True)
             reader.start()
@@ -925,11 +960,7 @@ class _Backend:
                         + " | ".join(self._stderr[-5:]))
                     break
                 time.sleep(0.05)
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            self._cleanup_proc(proc, reader)
         raise RuntimeError(f"test API server failed to start: {last_error}")
 
     @staticmethod
@@ -939,23 +970,16 @@ class _Backend:
                     f"http://127.0.0.1:{port}/api/v1/health/live",
                     timeout=1.5) as response:
                 return response.status == 200
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return False
         except (urllib.error.URLError, OSError):
             return False
 
     def stop(self, *, kill: bool = False) -> None:
         proc, self._proc = self._proc, None
-        if proc is None:
-            return
-        if kill or proc.poll() is None:
-            if kill:
-                proc.kill()
-            else:
-                proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+        reader, self._reader = self._reader, None
+        self._cleanup_proc(proc, reader, kill=kill)
 
     def wait_up(self, *, timeout: float = 20.0) -> None:
         deadline = time.monotonic() + timeout
@@ -2828,3 +2852,73 @@ class M306LongAndHostileHtmlTests(_E2EBase):
                         "clipping is a clean byte prefix — no split "
                         "codepoints, no silent middle cut")
         self.assert_no_page_errors()
+
+
+class BackendSubprocessCleanupTests(unittest.TestCase):
+    """D04/D05: verify _Backend cleans up subprocesses, pipes, and reader threads."""
+
+    def test_stop_kill_already_exited_and_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tc-backend-cleanup-") as tmp:
+            for kill_flag in (False, True):
+                backend = _Backend(tmp)
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", "import sys, time; sys.stderr.write('hi\\n'); sys.stderr.flush(); time.sleep(30)"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                )
+
+                def _drain(target_proc: subprocess.Popen[str] = proc) -> None:
+                    assert target_proc.stderr is not None
+                    for line in target_proc.stderr:
+                        backend._stderr.append(line.rstrip())
+
+                reader = threading.Thread(target=_drain, daemon=True)
+                reader.start()
+                backend._proc = proc
+                backend._reader = reader
+
+                backend.stop(kill=kill_flag)
+                self.assertIsNone(backend._proc)
+                self.assertIsNone(backend._reader)
+                self.assertIsNotNone(proc.poll())
+                self.assertFalse(reader.is_alive())
+                self.assertTrue(proc.stderr.closed)
+                # Idempotent second call
+                backend.stop(kill=kill_flag)
+
+            # Already-exited process cleanup
+            backend_exited = _Backend(tmp)
+            exited = subprocess.Popen(
+                [sys.executable, "-c", "import sys; sys.stderr.write('done\\n')"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
+            exited.wait(timeout=5)
+            backend_exited._proc = exited
+            backend_exited.stop()
+            self.assertTrue(exited.stderr.closed)
+
+    def test_start_retry_cleans_up_failed_processes_without_leaking_pipes(self) -> None:
+        from unittest import mock as _mock
+
+        with tempfile.TemporaryDirectory(prefix="tc-backend-retry-") as tmp:
+            backend = _Backend(tmp)
+            spawned: list[subprocess.Popen[str]] = []
+            real_popen = subprocess.Popen
+
+            def _fake_popen(*_args, **kwargs):
+                self.assertEqual(kwargs.get("stdout"), subprocess.DEVNULL)
+                proc = real_popen(
+                    [sys.executable, "-c", "import sys; sys.stderr.write('boom\\n'); sys.exit(1)"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                )
+                spawned.append(proc)
+                return proc
+
+            with _mock.patch("subprocess.Popen", side_effect=_fake_popen):
+                with self.assertRaises(RuntimeError):
+                    backend.start()
+
+            self.assertGreaterEqual(len(spawned), 1)
+            for proc in spawned:
+                self.assertIsNotNone(proc.poll())
+                self.assertIsNotNone(proc.stderr)
+                self.assertTrue(proc.stderr.closed)

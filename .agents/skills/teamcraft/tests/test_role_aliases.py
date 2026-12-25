@@ -153,6 +153,40 @@ class TeamctlRoleAliasesTests(unittest.TestCase):
         self.assertEqual(query_core._normalize_role_key("tester"), "test")
         self.assertEqual(query_core._normalize_role_key("doc"), "doc")
 
+    def test_role_preset_key_mapping_and_exact_flag_spelling(self) -> None:
+        tc = self.teamctl
+        expected_keys = {
+            "ceo": "ceo",
+            "cto": "cto",
+            "dev": "dev",
+            "developer": "dev",
+            "design": "design",
+            "designer": "design",
+            "test": "test",
+            "tester": "test",
+            "doc": "doc",
+        }
+        for cli_role, preset_key in expected_keys.items():
+            self.assertEqual(tc._role_preset_key(cli_role), preset_key)
+        with self.assertRaises(tc.TeamctlError) as ctx:
+            tc._role_preset_key("custom")
+        self.assertEqual(str(ctx.exception), tc.ROLE_PRESET_ERR_UNSUPPORTED_ROLE)
+
+        parser = tc.build_parser()
+        parsed = parser.parse_args([
+            "launch", "--role", "test", "--use-role-preset",
+            "--name", "qa1", "--task", "check", "--read-only",
+        ])
+        self.assertTrue(parsed.use_role_preset)
+        self.assertIsNone(parsed.kind)
+
+        with self.assertRaises(SystemExit) as abbrev_ctx:
+            parser.parse_args([
+                "launch", "--role", "test", "--use-role",
+                "--name", "qa1", "--task", "check", "--read-only",
+            ])
+        self.assertEqual(abbrev_ctx.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

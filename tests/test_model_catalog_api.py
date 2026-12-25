@@ -990,6 +990,28 @@ class ModelCatalogApiTests(unittest.TestCase):
         self.assertEqual(m["configured_model_source"], "launch_config")
         self.assertEqual(m["locality"], "local")
 
+    def test_role_presets_and_catalog_fifo_rejected_without_blocking(self) -> None:
+        import os
+        import time
+
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("mkfifo unavailable on this platform")
+        with tempfile.TemporaryDirectory(prefix="tc-fifo-") as tmp:
+            tc_dir = Path(tmp) / ".teamcraft"
+            tc_dir.mkdir(parents=True, exist_ok=True)
+            for fname, reader in (
+                (role_presets.PRESETS_FILENAME, role_presets.read_role_preset_state),
+                (role_presets.CATALOG_FILENAME, role_presets.read_catalog_state),
+            ):
+                fifo_path = tc_dir / fname
+                os.mkfifo(fifo_path)
+                started = time.monotonic()
+                with self.assertRaises(ValidationError):
+                    reader(tmp)
+                elapsed = time.monotonic() - started
+                self.assertLess(elapsed, 2.0, f"{fname} FIFO read blocked for {elapsed:.2f}s")
+                fifo_path.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

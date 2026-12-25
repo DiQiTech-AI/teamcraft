@@ -23,13 +23,29 @@
     return row;
   }
 
+  const FALLBACK_LABELS = {
+    "relations.pickerAria": "View member relationships",
+    "relations.title": "Relationships",
+    "relations.emptyMembers": "No registered members yet.",
+    "relations.emptyLinks": "No recorded pane lineage or task dependencies for this member.",
+    "relations.spawnedPane": "Spawned pane",
+    "relations.unassigned": "Unassigned",
+    "relations.upstreamTask": "Upstream task",
+    "relations.depSatisfied": "Dependency satisfied",
+    "relations.depUpstream": "Depends on",
+    "common.listSep": ", "
+  };
+
   let previousMember;
-  window.teamRelationships = function teamRelationships(members, graph) {
+  window.teamRelationships = function teamRelationships(members, graph, translate) {
+    const tr = typeof translate === "function"
+      ? translate
+      : key => FALLBACK_LABELS[key] ?? key;
     const panel = node("section", "card relation-panel");
     const heading = node("div", "card-head");
     const picker = node("select", "relation-picker");
-    picker.setAttribute("aria-label", "查看成员关系");
-    heading.append(node("h2", "", "成员关系"), picker);
+    picker.setAttribute("aria-label", tr("relations.pickerAria"));
+    heading.append(node("h2", "", tr("relations.title")), picker);
     const diagram = node("ul", "relation-list");
     panel.append(heading, diagram);
     const tasks = new Map((graph?.nodes || []).map(task => [task.id, task]));
@@ -44,31 +60,34 @@
       diagram.replaceChildren();
       const focus = members.find(member => member.name === picker.value);
       if (!focus) {
-        diagram.append(node("li", "relation-empty", "暂无已登记的成员"));
+        diagram.append(node("li", "relation-empty", tr("relations.emptyMembers")));
         return;
       }
       for (const child of members) {
         if (!child.from_pane_id) continue;
         const parent = members.find(member => member.pane_id === child.from_pane_id);
         if (!parent || parent === child || (child !== focus && parent !== focus)) continue;
-        diagram.append(link(endpoint(parent.name, parent.role), "启动窗格",
+        diagram.append(link(endpoint(parent.name, parent.role), tr("relations.spawnedPane"),
                             endpoint(child.name, child.role), child.task_title));
       }
       const taskNode = task => {
         const owners = members.filter(member => member.task_id === task.id);
-        return endpoint(owners.map(member => member.name).join("、") || "未分配成员", task.title);
+        return endpoint(
+          owners.map(member => member.name).join(tr("common.listSep")) || tr("relations.unassigned"),
+          task.title
+        );
       };
       for (const task of tasks.values()) {
         for (const upstreamId of task.depends_on) {
           if (task.id !== focus.task_id && upstreamId !== focus.task_id) continue;
           const upstream = tasks.get(upstreamId);
-          const prereq = upstream ? taskNode(upstream) : endpoint("前置任务", upstreamId);
-          diagram.append(link(prereq, upstream?.status === "done" ? "已满足依赖" : "前置依赖",
+          const prereq = upstream ? taskNode(upstream) : endpoint(tr("relations.upstreamTask"), upstreamId);
+          diagram.append(link(prereq, upstream?.status === "done" ? tr("relations.depSatisfied") : tr("relations.depUpstream"),
                               taskNode(task), upstreamId + " → " + task.id));
         }
       }
       if (!diagram.children.length) {
-        diagram.append(node("li", "relation-empty", "当前记录中没有与这名成员关联的启动窗格或任务依赖。"));
+        diagram.append(node("li", "relation-empty", tr("relations.emptyLinks")));
       }
     }
     picker.addEventListener("change", () => {

@@ -1638,7 +1638,7 @@ function activity() {
 /* -- Usage & cost (Lane A5) -------------------------------------------------
  * All figures come from the durable ledger endpoint (/projects/{id}/usage):
  * exact vs estimated vs unavailable stay visibly distinct, NULL is always
- * "未上报（非 0）".  The avoided cloud cost exists only as an estimate over
+ * "unreported (not 0)".  The avoided cloud cost exists only as an estimate over
  * the effective price table. The panel omits missing estimates and only
  * shows a ratio when both sides are comparable.
  * Rendering stays createElement/textContent only (el/table helpers). */
@@ -1962,29 +1962,6 @@ function usageView() {
     card(t("usage.card.details") + (u.has_more || pageOffset > 0 ? t("usage.card.detailsMore") : ""),
       detailsBody),
     usageDataQualityCard(u.data_quality, u.estimates)];
-}
-function localizeRelationshipsPanel(panel) {
-  if (!panel || lang !== "en") return panel;
-  const relationKeys = [
-    "relations.title", "relations.emptyMembers", "relations.emptyLinks",
-    "relations.spawnedPane", "relations.unassigned", "relations.upstreamTask",
-    "relations.depSatisfied", "relations.depUpstream"
-  ];
-  const translateMap = Object.fromEntries(relationKeys.map(k => [I18N.zh[k], t(k)]));
-  const zhSep = I18N.zh["common.listSep"];
-  const applyPanel = () => {
-    const h2 = panel.querySelector("h2");
-    if (h2 && translateMap[h2.textContent]) h2.textContent = translateMap[h2.textContent];
-    const picker = panel.querySelector(".relation-picker");
-    if (picker) picker.setAttribute("aria-label", t("relations.pickerAria"));
-    panel.querySelectorAll(".relation-empty, .relation-direction, .relation-endpoint strong").forEach(node => {
-      if (translateMap[node.textContent]) node.textContent = translateMap[node.textContent];
-      else if (node.textContent.includes(zhSep)) node.textContent = node.textContent.replaceAll(zhSep, t("common.listSep"));
-    });
-  };
-  applyPanel();
-  panel.querySelector(".relation-picker")?.addEventListener("change", applyPanel);
-  return panel;
 }
 const MAX_RATE_MICROUNITS = 1000000000000n;
 const USD_DECIMAL_RE = /^\d+(?:\.\d{1,6})?$/;
@@ -2446,7 +2423,7 @@ function paint() {
         onSelectMember: memberDetails,
         state: topologyState
       })] : []),
-      localizeRelationshipsPanel(window.teamRelationships(data.members,{nodes:data.nodes}))
+      window.teamRelationships(data.members, {nodes: data.nodes}, t)
     ],
     milestones:plans,
     events:activity,
