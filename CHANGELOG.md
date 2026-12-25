@@ -8,7 +8,8 @@
 
 ### Added
 
-- §12.91（2026-12-24）Next 运行台新增实时 SVG 成员拓扑、活动流及三页签配置中心。项目级 `model-catalog` 和 `role-presets` 支持 GET 与受保护的 POST，只读模式不注册写路由。可编辑模型目录和六角色预设、对照运行态并管理费用。预设自动接入 `teamctl launch` 参数合成留待下一项。
+- §12.92（2026-12-25）新增 `teamctl launch --use-role-preset`，按角色合成四种 harness 的启动参数。默认不读取 `.teamcraft/role_presets.json`。开关与 `--route*`、`--scheduled-task-id` 互斥，五个保留云端默认组合仍须审批调度。
+- §12.91（2026-12-24）Next 运行台新增实时 SVG 成员拓扑、活动流及三页签配置中心。项目级 `model-catalog` 和 `role-presets` 支持 GET 与受保护的 POST，只读模式不注册写路由。可编辑模型目录和六角色预设、对照运行态并管理费用。显式启动开关见 §12.92。
 - §12.90（2026-12-23）`teamcraft/supervisor.py`（`teamcraft-console`）新增单锁原子 `restart`（支持 `--if-running`、停前 fail-closed 预检、配置持久化继承/旧态兼容及 `session-token` 保持），并新增 `tests/test_supervisor_restart.py`（17 项测试含真实回环集成）。
 - Task 2 前置（2026-12-23，§12.89）。`c1eefbe` 支持 `providers-probe --provider-name` 和显式启用的本地 scheduled transport，冻结本地选择且不写 `scheduler.cloud_reserved`。
 - §12.85（`0b6dc10`）新增 Claude 受控探测、云端启动与复查环境守卫及 Scheduled Transport 离线测试。版本门和云路由保持关闭。
@@ -47,6 +48,7 @@
 
 ### Changed
 
+- §12.92（2026-12-25）Next 关系面板直接调用翻译回调，移除按中文查找 DOM 的本地化逻辑，覆盖双语和成员切换。经典控制台未改动。
 - §12.91（2026-12-24）Next 采用分组侧栏、双主题、详情抽屉、成员筛选及角色与推理强度徽标，侧栏和 favicon 使用正式透明 Logo。统一 `ceo / cto / dev / design / test / doc` 短标识，兼容历史角色值。经典控制台未改动，保持向后兼容。
 - §12.87 同步 `teamcraft/providers.py` 与 bundled core 的版本证据注释（零运行逻辑改动），本机三态探针确认自动升级至 `2.1.355 (Claude Code)` 后仍按精确版本门 fail-closed 拒绝。
 - §12.86（`1410941` 及本轮补强）A4 D5-C 精确 pin Claude Code `2.1.348 (Claude Code)` 与 `2.1.353 (Claude Code)` 契约版本，持续强制 Skill/协议校验并 fail-closed 拒绝所有未列版本。`event_stream` 与 `prompt_ack` 保持 `unknown`。本轮补强区分双版本验证深度，并补齐前缀、通配符与额外后缀拒绝测试。
@@ -64,6 +66,7 @@
 
 ### Fixed
 
+- §12.92（2026-12-25）预设文件以 `O_NONBLOCK` 打开，避免 FIFO 阻塞。隔离 Skill 严格模式测试的父进程环境变量，统一回收 Web 测试后端的子进程、管道和读线程。
 - §12.91（2026-12-24）修复 `fields()` 将 DOM 节点转为字符串、部分测试命名空间缺少 `role` 时报错及抽屉动画在慢速 CI 中造成点击目标漂移的问题。
 - Task 1（`b7705f6`，2026-12-23）修复 §12.88 的启动恢复缺陷。`start_requested` / `start_ambiguous` 经核验确认启动后推进到 `agent_started`，使 Attempt 从 `starting` 进入 `active` 并写入 `started_at`，避免 complete 触发 `IllegalTransitionError`。
 - `53c7311` 为探针确认的 OpenCode v2+ 路由及调度启动加入 `--standalone`，避免共享后台忽略 pane 内配置导致本地任务误走云端，v1.x 保持原参数。
@@ -79,6 +82,7 @@
 
 ### Docs
 
+- §12.92（2026-12-25）登记 `aae2a9d` 实机预设启动与独立只读核验 PASS。run `51710234330` 登记时 Linux 3/3 success，macOS 3.13 queued。M2–M6 34/34 与既有未闭环项不变。
 - §12.91（2026-12-24）新增 [Web 运行台优化方案](doc/WEB_CONSOLE_OPTIMIZATION_PLAN.md)，登记 Phase 1–3、正式 Logo 和独立核验证据。GitHub Actions run `51571156600` @ `854eaea` 4/4 success。M2–M6 34/34 与既有未闭环项不变。
 - §12.90（2026-12-23）登记 `supervisor.restart` 实现（Codex `gpt-6.3-astra` `medium`）、独立只读 `tester_sup_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`）PASS（44/44 OK，0 跳过）、CEO 复跑 44/44 OK 及本机 `.git/hooks/post-merge` 实机重启验证；M2–M6 34/34 与既有 PENDING/BLOCKED/OPEN 边界不变。
 - §12.89（2026-12-23）登记方案 A 正式 TeamCraft transport 级 cloud-vs-mixed 对照，**单轮受控隔离通过（范围限定：§12.89，N=1、8 题、OpenCode v2.6.6 + DeepSeek Flash / Razer Qwen4-35B-A3B）**。全云臂（8 云）与混合臂（2 云、6 本地）各 8/8 PASS，16/16 `exact` 零偏差。答题耗时合计分别为 142.608s 和 157.997s。按 `openrouter-2026-12-18` 费率，云端估算支出从 $0.007108 降至 $0.000912（降低 87.17%）。独立只读 `tester_task2_audit` PASS。

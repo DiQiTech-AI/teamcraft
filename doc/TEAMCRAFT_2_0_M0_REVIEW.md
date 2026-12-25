@@ -3133,3 +3133,41 @@ Phase 2、3 的四项作业覆盖 Ubuntu Python 3.10（M1-07 gate）、Ubuntu �
 经典控制台（`teamcraft/api/web/{index.html,app.js,style.css}`）未改动，保持向后兼容。角色预设本期仅提供配置与运行态对照，自动接入 `teamctl launch` 参数合成已排入下一项实施。
 
 **M2–M6 34/34** 不变。**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立 provider 账单对账 **DEFERRED**。
+
+### 12.92 显式启用角色预设、FIFO 防阻塞与三项工程债清理（2026-12-25）
+
+#### 一、评审与实施
+
+只读 CTO `cto_preset_wiring3`（Codex `gpt-6.3-astra medium`）评审并冻结规格，识别出五个内置默认预设属于保留云端组合，以及打开 FIFO 可能在文件类型检查前阻塞的风险。开发成员 `dev_preset_cleanup`（`agy gemini-4-neon-medium`，实测 `--role dev` 归一化为 `developer`）在 `aae2a9d` 修改 10 个跟踪文件，另同步 Git 忽略的 bundled core 副本与 `.manifest.json` 两个文件。
+
+#### 二、启动参数与安全边界
+
+- **显式启用** `.agents/skills/teamcraft/scripts/teamctl.py` 为 `launch` 增加 `--use-role-preset`（`store_true`），要求完整拼写。默认关闭，未启用时不读取 `.teamcraft/role_presets.json`。缺少该属性的测试 `SimpleNamespace` 也按关闭处理。
+- **前置校验** 在获取成员锁、访问 DB、申请租约或调用 Herdr 前校验预设。开关与所有 `--route*` 参数及 `--scheduled-task-id` 互斥。九项错误使用固定正文，通过 `from None` 隐藏底层异常，避免泄露配置内容。
+- **云端门禁** 两次调用 `providers.is_reserved_pair()` 检查保留组合，并阻断原生 harness 伪造 provider。内置 `ceo/cto/dev/design/doc` 的默认组合经普通预设入口启动时返回 `cloud_task_required: approve a Task and pass --scheduled-task-id`。启动这些组合仍须审批 Task，再走既有 `--scheduled-task-id` 调度链路，不能同时传入预设开关。
+- **参数与回读** 四种 harness 的合成参数可由 `teamcraft/query.py` 反解析。`tests/test_teamctl.py` 与 `.agents/skills/teamcraft/tests/test_role_aliases.py` 覆盖 CTO 测试矩阵 P01–P13。
+- **文件读取** `teamcraft/role_presets.py` 只读打开时增加 `O_NONBLOCK`，保留目录 fd、`O_NOFOLLOW`、`fstat` 与 64 KiB 上限。`tests/test_model_catalog_api.py` 增加限时拒绝 FIFO 的测试。
+
+#### 三、三项工程债清理
+
+1. `.agents/skills/teamcraft/tests/test_vendored_core_staleness.py` 的 `run_verify` 与严格模式用例隔离父进程的 `TEAMCRAFT_STRICT_CORE` 和 `TEAMCRAFT_DISABLE_CORE_CHECK`，使告警路径可在严格模式套件内独立复验。
+2. `teamcraft/api/web/next/app.js` 将翻译回调 `t` 直接传给 `relationships.js` 的 `teamRelationships(members, graph, translate)`，移除按中文反查 DOM 的 `localizeRelationshipsPanel()`。`tests/test_web_next_phase3.py` 扩展静态、双语与成员切换测试。8 个 Next 资产检查未发现危险 sink、外链、运行时硬编码中文或 `t` 遮蔽。
+3. `tests/test_web_m306.py` 将 `_Backend` 未使用的 stdout 重定向至 `subprocess.DEVNULL`。统一的 `_cleanup_proc()` 在正常停止、强制停止、早退和端口重试时关闭全部管道并等待读线程结束。新增 `BackendSubprocessCleanupTests`，保留 `ResourceWarning` 告警。
+
+#### 四、实机自举与独立只读核验
+
+CEO 用 `teamctl launch --role test --use-role-preset --read-only ...` 启动 `tester_preset_cleanup`，未传 `--kind` 或 `--opencode-model`，实机解析为 `opencode / razer/qwen4-35b-a3b`。该独立只读测试成员判定 **PASS**。
+
+| 核验范围 | 结果 |
+| --- | --- |
+| JavaScript 与 Python 静态检查 | 全部 JS 通过 `node --check`，自校准 AST F821/F822 检查器扫描 197 个跟踪的 Python 文件，0 问题 |
+| Skill 与环境隔离 | `TEAMCRAFT_STRICT_CORE=1` 下 Skill 153/153 OK，`test_vendored_core_staleness.py` 29/29 OK |
+| `-W always::ResourceWarning` 下 15 个 Core/CLI/Web/Chrome E2E 模块 | 313/313 OK，0 skipped，0 `ResourceWarning` |
+| 同一告警设置下的 `tests/test_web_m306.py` | 23/23 OK，0 `ResourceWarning` |
+| bundled core | manifest 44/44 一致，`TEAMCRAFT_STRICT_CORE=1 teamctl --help` 退出码 0 |
+
+#### 五、GitHub Actions 与交付边界
+
+§12.91 文档提交 `12362d9` 的 run `51694029842` 为 `success`。`aae2a9d` 的 run `51710234330` 登记时 Linux **3/3 success**，包括 `package (ubuntu-latest, Python 3.13)`、`ubuntu-latest / Python 3.10 (M1-07 gate)` 和 `ubuntu-latest / Python 3.13 (baseline)`。`macos-latest / Python 3.13 (baseline)` 当时为 `queued`。
+
+经典控制台未改动，云端授权范围与 **M2–M6 34/34** 统计不变。**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立 provider 账单对账 **DEFERRED**。
