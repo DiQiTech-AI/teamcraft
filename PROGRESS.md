@@ -17,12 +17,15 @@
 - **Next 运行台（§12.91）** [三阶段方案](doc/WEB_CONSOLE_OPTIMIZATION_PLAN.md)已落地。双主题与成员筛选、实时 SVG 拓扑和活动流、三页签配置中心及正式 Logo 已合入。配置中心可编辑可选模型和六角色预设，对照成员运行态与推理强度。经典控制台未改动，保持向后兼容。
 - **Phase 3 CI（2026-12-24）** GitHub Actions run `51571156600` @ `854eaea` **4/4 success**。Phase 3 独立核验覆盖后端、Web 与实机 Chrome E2E 187/187（0 跳过）、Skill 152/152，详见验收摘要 §2.8。
 - **角色预设与工程债（§12.92）** `teamctl launch --use-role-preset` 显式读取项目预设，默认关闭。CEO 用 `--role test` 实机启动只读测试成员，自动选用 `opencode / razer/qwen4-35b-a3b`。五个保留云端默认组合仍须审批调度。同期修复 FIFO 阻塞风险、严格模式测试环境干扰、Next 关系面板翻译及测试子进程资源回收问题。
-- **最新 CI（2026-12-25）** `aae2a9d` 的 run `51710234330` 登记时 Linux 3/3 success，macOS 3.13 queued。独立只读核验 Skill 153/153、Core/CLI/Web/Chrome E2E 313/313（0 跳过、0 `ResourceWarning`），详见验收摘要 §2.9。
+- **§12.92 CI（2026-12-25）** `aae2a9d` 的 run `51710234330` 登记时 Linux 3/3 success，macOS 3.13 queued。独立只读核验 Skill 153/153、Core/CLI/Web/Chrome E2E 313/313（0 跳过、0 `ResourceWarning`），详见验收摘要 §2.9。
+- **成员状态与收尾（§12.93）** Next 将 `completed`、`released` 成员排除在活跃统计和默认拓扑外。非终态成员待确认、阻塞、待验收或失败时，首页显示动态告警与双语提示。CLI 新增 `launch --task-kind scout`、`complete --accept-report` 和 `task-cancel`，保留 M4-04 与 `UNKNOWN` 门禁。
+- **本项目历史清理** 授权备份后，白名单 55 条中取消 53 条，清理时 `verifying` 归零。另 2 条 `released` 成员的 Attempt 为 `unknown`，因身份信息不足原样保留。CEO 任务未变。
+- **最新 CI（2026-12-25）** `d06659f` 的 run `51712770667` 成功。`b19b079` 的 run `51731411175` 登记时 Linux 3/3 success，macOS 3.13 为 `in_progress`。独立只读核验 PASS，Skill 153/153、9 模块 210/210（0 跳过、0 `ResourceWarning`），详见验收摘要 §2.10。
 
 ## 代码与测试规模（本机可复核）
 
 - 实现代码约 65k 行 Python（Python ≥ 3.10）：`teamcraft/` 核心包约 50k 行（含 `api/`），`teamctl` CLI 约 7.5k 行，`scripts/` 约 8k 行；不含测试与 Git 忽略的运行时 vendored 副本（`.agents/skills/teamcraft/scripts/core/`）。
-- 测试：纳入版本控制的 `tests/test*.py` 共 125 个文件、83,277 行，`.agents/skills/teamcraft/tests/` 下有 5 个 Skill 测试文件。
+- 测试：纳入版本控制的 `tests/test*.py` 共 126 个文件、85,086 行，`.agents/skills/teamcraft/tests/` 下有 5 个 Skill 测试文件。
 - 持久化：SQLite，schema v17（`teamcraft/storage.py` `SCHEMA_VERSION = 17`），默认库 `.teamcraft/teamcraft.db`；高于支持版本的库拒绝写入。
 - 历史全量回归（§12.86）：CI 每个测试腿核心 2548 项 OK（Ubuntu Python 3.10 / 3.13 各跳过 8 项，macOS Python 3.13 跳过 5 项），Skill 145/145、隔离安装器 smoke 145/145 均通过。此前本地 pytest 结果见 §12.66。此前快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
 

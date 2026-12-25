@@ -3171,3 +3171,55 @@ CEO 用 `teamctl launch --role test --use-role-preset --read-only ...` 启动 `t
 §12.91 文档提交 `12362d9` 的 run `51694029842` 为 `success`。`aae2a9d` 的 run `51710234330` 登记时 Linux **3/3 success**，包括 `package (ubuntu-latest, Python 3.13)`、`ubuntu-latest / Python 3.10 (M1-07 gate)` 和 `ubuntu-latest / Python 3.13 (baseline)`。`macos-latest / Python 3.13 (baseline)` 当时为 `queued`。
 
 经典控制台未改动，云端授权范围与 **M2–M6 34/34** 统计不变。**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立 provider 账单对账 **DEFERRED**。
+
+### 12.93 成员终态判定、首页动态告警、CLI 收尾与历史任务清理（2026-12-25）
+
+只读 CTO `cto_member_lifecycle`（Codex `gpt-6.3-astra medium`）完成架构与安全评审，确定终态排除规则、CLI 收尾条件和历史任务清理规程。开发成员 `dev_member_lifecycle` 与 `dev_member_alert_ux`（`agy gemini-4-neon-medium`）实施变更。提交 `b19b079` 涉及 11 个跟踪文件，另同步 2 个由 Git 忽略的 bundled core 文件。
+
+#### 一、Next 成员活跃判定与告警
+
+`app.js` 与 `topology.js` 统一使用 `TERMINAL_MEMBER_PHASES`（`completed`、`released`）。`isMemberActive` 和 `memberLiveBucket` 优先排除终态成员。即使历史 `task_status` 仍为 `verifying` 或 `running`，这些成员也不会计入首页活跃 KPI、默认拓扑或活跃筛选。缺少 `phase` 的旧夹具沿用原回退逻辑。`latestState` 优先显示双语终态标签（已完成、已释放），`memberDetails` 分列生命周期 `phase`、会话观测、任务状态和 Attempt 状态。
+
+| 非终态成员状态 | 中文提示 |
+| --- | --- |
+| `needs_human` | 待确认 |
+| `blocked` | 已阻塞 |
+| `verifying` | 待验收确认 |
+| `failed` / `error` | 执行失败 |
+
+拓扑卡片用 `.topo-pulse-ring` 和高对比度双语提示条（`.topo-alert-pill`、`.topo-alert-text`）标明告警。呼吸边框只改变描边与透明度，不用 `transform` 移动点击区域。列表使用 `.topo-list-alert`，首页成员表使用 `.tag.attention-pulse` 和 `.member-alert-hint`。终态成员始终不脉冲。含 `config.js`、`topology.css` 和 `style.css` 在内的 8 个 Next 资产检查未发现危险 sink、外链、运行时硬编码中文或 `t` 遮蔽，双语键 428/428 对称。
+
+#### 二、CLI 收尾条件
+
+`teamcraft/runtime_adapter.py` 与 `.agents/skills/teamcraft/scripts/teamctl.py` 同步更新，保留 M4-04 完整交付门禁和 `UNKNOWN` 正式恢复门禁。
+
+- `teamctl launch --task-kind {ship,scout}` 默认为 `ship`。选择 `scout` 必须显式传入 `--read-only --delivery report_only`。调度启动拒绝覆盖任务类型。
+- `teamctl complete MEMBER --accept-report --verification-id ... --actor ... --reason ... --idempotency-key ...` 禁止与 `--force` 同用。成员须为 `completed`，任务须为处于 `verifying` 的 `scout`，最新 Attempt 须为 `finished`。通过检查后仅由 `verification.decide_approval(..., decision="accept")` 执行审批。
+- `teamctl task-cancel` 仅依赖标准库。存在 `created`、`starting`、`active` 或 `unknown` 的占用 Attempt 时拒绝取消。在 Leader lease 下处理幂等重放与冲突，在同一事务内记录 `task.cancel.applied` Command、以 CAS 执行 `user_cancel` 并写入 `task.cancelled` 审计事件。
+
+新增 `tests/test_member_lifecycle_close.py`（12 项），扩展 `tests/test_web_next_phase1.py`、`tests/test_web_next_phase2.py` 和 `tests/test_web_next_phase3.py`。
+
+#### 三、独立核验与实机证据
+
+CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind scout --delivery report_only ...` 实机启动独立只读成员 `tester_lifecycle_alert`（`razer/qwen4-35b-a3b`），核验结论为 **PASS**。
+
+| 核验范围 | 结果 |
+| --- | --- |
+| 静态检查 | `node --check` 全通过，自校准 AST F821 检查器检查 6 个修改的 Python 文件，0 问题 |
+| Skill 与 bundled core | `TEAMCRAFT_STRICT_CORE=1` 下 153/153 OK，manifest 44/44 逐字节一致 |
+| 9 模块联合测试，含实机 Chrome 52 成员场景与动态告警卡片 E2E | 210/210 OK，0 skipped，0 `ResourceWarning` |
+| Headless Chrome 深浅双主题实拍 | 默认活跃拓扑排除 `old_worker`（`completed`）。`needs_human`、`blocked`、`verifying`、`failed` 卡片脉冲环、呼吸边框与双语提示条无重叠，0 JS 异常，`hasObjBug=false` |
+
+#### 四、本项目历史任务清理
+
+经用户明确授权，清理前对 `.teamcraft/teamcraft.db` 执行 SQLite 在线备份，生成 `.teamcraft/teamcraft.db.bak.20261225-precleanup`（8.6 MB，`PRAGMA integrity_check = ok`）。冻结的白名单含 55 条独立历史任务，全程无裸 SQL 写入。
+
+- **取消 53 条**。46 条 `completed/verifying` 和 7 条 `released` 均无占用 Attempt。通过正式 `teamctl task-cancel` 转为 `cancelled`，记录原因及 `task.cancelled` 事件。清理后项目 `verifying` 计数为 0。
+- **保留 2 条**。`dev_task2_local_sched` 和 `cto_preset_wiring` 均为 `released`，Attempt 为 `unknown`。经 `recovery-request` 和 `recovery-reconcile` 核验，因终端或原生会话身份信息不完整，协议拒绝恢复。两条记录保持原状，Next 按 `phase="released"` 将其排除在活跃视图之外。
+- **排除 CEO 任务**。`67ea6b90-9c7f-43b6-bd0f-7efd1d67fb5b`（`wA:p2`）未列入白名单，核验仍为 `v2 / running / active`，无变更。
+
+#### 五、GitHub Actions 与范围
+
+§12.92 文档提交 `d06659f` 的 run `51712770667` 为 `success`。`b19b079` 的 run `51731411175` 登记时 Linux **3/3 success**，包括 `package`、`ubuntu-latest / Python 3.10 (M1-07 gate)` 和 `ubuntu-latest / Python 3.13 (baseline)`。`macos-latest / Python 3.13 (baseline)` 当时为 `in_progress`。
+
+经典控制台未改动，**M2–M6 34/34** 不变。**A5 BLOCKED**、**A7** 真实云端触发至 `needs_human` E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**，独立 provider 账单对账 **DEFERRED**。
