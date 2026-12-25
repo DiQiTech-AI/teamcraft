@@ -6,6 +6,7 @@
   const LOCALITY_OPTIONS = ["local", "cloud"];
   const ASSURANCE_OPTIONS = [0, 1, 2, 3];
   const EFFORT_OPTIONS = ["", "low", "medium", "high", "xhigh"];
+  const CANONICAL_DEFAULT_ROLES = new Set(["ceo", "cto", "dev", "design", "test", "doc"]);
   const MAX_COST_RANK = 9007199254740991;
 
   function normalizeModelForCompare(model, provider, harness) {
@@ -91,99 +92,18 @@
   }
 
   function renderMembersTab(ctx) {
-    const {
-      el, button, card, table, status, roleBadge, effortBadge,
-      latestState, translate, members, presetsState, onSelectMember, onReload
-    } = ctx;
-
-    const presetMap = new Map();
-    if (presetsState.data && Array.isArray(presetsState.data.items)) {
-      presetsState.data.items.forEach(item => presetMap.set(item.role, item));
-    }
-
-    const rows = (members || []).map(member => {
-      const nameCell = el("div", null, "config-member-cell");
-      nameCell.append(
-        roleBadge(member.role_key || member.role),
-        button(member.name, () => onSelectMember(member), "link")
-      );
-
-      const stateCell = el("div", null, "block");
-      const memberStateRow = el("div", null, "row");
-      memberStateRow.append(
-        el("small", translate("config.members.memberState"), "muted"),
-        el("span", latestState(member), "session-label")
-      );
-      const taskStateRow = el("div", null, "row");
-      taskStateRow.append(
-        el("small", translate("config.members.taskState"), "muted"),
-        status(member.task_status)
-      );
-      stateCell.append(memberStateRow, taskStateRow);
-
-      const modelCell = el("div", null, "block");
-      modelCell.append(el("code", member.configured_model || translate("common.unreported")));
-      if (member.configured_model_source) {
-        modelCell.append(
-          el("small", translate("config.members.modelSource." + member.configured_model_source), "muted")
-        );
-      }
-
-      const localityCell = member.locality === "local"
-        ? el("span", translate("config.locality.local"), "tag locality-local")
-        : member.locality === "cloud"
-          ? el("span", translate("config.locality.cloud"), "tag locality-cloud")
-          : el("span", translate("common.unreported"), "muted");
-
-      const effortCell = el("div", null, "block");
-      effortCell.append(effortBadge(member.reasoning_effort));
-      if (member.effort_source) {
-        effortCell.append(
-          el("small", translate("config.members.effortSource." + member.effort_source), "muted")
-        );
-      }
-
-      const reportedCell = el("div", null, "block");
-      reportedCell.append(el("code", member.reported_model || translate("common.unreported")));
-      if (hasModelDeviation(member)) {
-        reportedCell.append(el("span", translate("config.members.deviation"), "tag warn"));
-      }
-
-      const roleKey = member.role_key || "custom";
-      const cmp = compareWithPreset(member, presetMap.get(roleKey));
-      const cmpTone = cmp === "matches" ? "ok" : cmp === "differs" ? "warn" : "muted";
-      const cmpTag = el("span", translate("config.members.preset." + cmp), "tag " + cmpTone);
-
-      return [
-        nameCell,
-        stateCell,
-        el("code", member.kind || translate("common.unreported")),
-        modelCell,
-        el("code", member.provider || translate("common.unreported")),
-        localityCell,
-        effortCell,
-        reportedCell,
-        cmpTag
-      ];
-    });
-
-    const body = el("div", null, "block");
-    body.append(
-      el("p", translate("config.members.desc"), "muted"),
-      table([
-        translate("config.members.col.member"),
-        translate("config.members.col.status"),
-        translate("config.members.col.harness"),
-        translate("config.members.col.configuredModel"),
-        translate("config.members.col.provider"),
-        translate("config.members.col.locality"),
-        translate("config.members.col.effort"),
-        translate("config.members.col.reportedModel"),
-        translate("config.members.col.presetCompare")
-      ], rows, translate("config.members.empty"))
+    const { el, translate, presetsState } = ctx;
+    const nodes = [];
+    const readOnly = Boolean(
+      presetsState.data &&
+      presetsState.data.writable === false &&
+      presetsState.data.status !== "invalid"
     );
-    const reloadBtn = button(translate("config.action.reload"), onReload, "ghost");
-    return [card(translate("config.members.title"), body, reloadBtn)];
+    if (readOnly) {
+      nodes.push(el("p", translate("config.readonlyBanner"), "config-banner warn"));
+    }
+    nodes.push(renderPresetsSection(ctx));
+    return nodes;
   }
 
   function renderProbeCell(el, item, translate) {
@@ -655,7 +575,12 @@
       return card(translate("config.presets.title"), el("p", translate("config.loading"), "muted"), reloadBtn);
     }
     if (presetsState.error && !presetsState.data) {
-      return card(translate("config.presets.title"), el("p", presetsState.error, "bad"), reloadBtn);
+      const errBox = el("div", null, "block");
+      errBox.append(el("p", presetsState.error, "bad"));
+      if (presetsState.errorStatus === 404 || String(presetsState.error).startsWith("404")) {
+        errBox.append(el("p", translate("config.presets.staleBackendHint"), "config-banner warn"));
+      }
+      return card(translate("config.presets.title"), errBox, reloadBtn);
     }
 
     const body = el("div", null, "block");
@@ -703,7 +628,9 @@
 
     const drafts = presetsState.draft || (presetsState.draft = {});
     const isInvalid = data.status === "invalid";
-    const rows = (data.items || []).map(item => {
+    const rows = (data.items || [])
+      .filter(item => item && CANONICAL_DEFAULT_ROLES.has(item.role))
+      .map(item => {
       const role = item.role;
       const base = item.effective || item.default;
       const rowDraft = drafts[role] || {
@@ -847,7 +774,7 @@
       translate("config.presets.col.default"),
       translate("config.catalog.col.harness"),
       translate("config.catalog.col.provider"),
-      translate("config.catalog.col.model"),
+      translate("config.presets.col.model"),
       translate("config.presets.col.effort"),
       translate("config.catalog.col.actions")
     ], rows));
@@ -856,17 +783,17 @@
   }
 
   function renderModelsTab(ctx) {
-    const { el, translate, catalogState, presetsState } = ctx;
+    const { el, translate, catalogState } = ctx;
     const nodes = [];
-    const readOnly = (
-      (catalogState.data && catalogState.data.writable === false && catalogState.data.status !== "invalid") ||
-      (presetsState.data && presetsState.data.writable === false && presetsState.data.status !== "invalid")
+    const readOnly = Boolean(
+      catalogState.data &&
+      catalogState.data.writable === false &&
+      catalogState.data.status !== "invalid"
     );
     if (readOnly) {
       nodes.push(el("p", translate("config.readonlyBanner"), "config-banner warn"));
     }
     nodes.push(renderCatalogSection(ctx));
-    nodes.push(renderPresetsSection(ctx));
     return nodes;
   }
 

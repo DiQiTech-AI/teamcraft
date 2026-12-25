@@ -15,7 +15,6 @@ const I18N = {
     "shell.connect": "连接",
     "shell.forget": "清除令牌",
     "shell.tokenHint": "令牌保存在项目目录的 .teamcraft/api/session-token 文件中。",
-    "shell.classicLink": "经典控制台 ↗",
     "shell.close": "关闭",
     "shell.noProjects": "当前数据库尚无项目。",
     "shell.subtitle": "运行台",
@@ -433,8 +432,8 @@ const I18N = {
     "prices.editor.saving": "正在保存…",
     "prices.editor.conflict": "冲突（409）：{message} — 请重新加载最新价格后再重试。",
     "config.tabs.aria": "配置中心分组",
-    "config.tab.members": "成员当前配置",
-    "config.tab.models": "可选模型与角色预设",
+    "config.tab.members": "成员与模型配置",
+    "config.tab.models": "可选模型目录",
     "config.tab.prices": "模型费用",
     "config.loading": "正在加载配置…",
     "config.readonlyBanner": "当前后端处于只读模式（未启用 Command 写服务），配置仅可查看，所有写操作已禁用。",
@@ -513,15 +512,17 @@ const I18N = {
     "config.discovered.notImportable": "opencode 探针未就绪",
     "config.discovered.col.select": "选择",
     "config.discovered.col.status": "导入状态",
-    "config.presets.title": "角色默认预设（.teamcraft/role_presets.json）",
-    "config.presets.desc": "管理 6 个标准角色的默认模型与推理强度覆盖；未覆盖角色自动使用内置推荐值，不自动改动运行中成员。",
-    "config.presets.invalidBanner": "角色预设文件损坏（{code}），当前有效配置不可用且已禁用写入；内置推荐值仍仅供对照。",
+    "config.presets.title": "成员与模型配置（.teamcraft/role_presets.json）",
+    "config.presets.desc": "仅展示并配置 6 个默认角色（CEO / CTO / Dev / Design / Test / Doc）绑定的模型与推理强度；带 _ 后缀的具体工作成员不在此处单独配置。未覆盖角色使用内置默认，保存不自动改动运行中成员。",
+    "config.presets.invalidBanner": "角色预设文件损坏（{code}），当前有效配置不可用且已禁用写入；内置默认仍仅供对照。",
+    "config.presets.staleBackendHint": "后端返回 404：当前运行中的 API 服务可能版本较旧，尚未提供 role-presets 接口。请重启最新版本的 TeamCraft API 服务后点击「重新加载」。",
     "config.presets.notInCatalog": "当前未加入候选目录",
     "config.presets.resetBtn": "恢复默认",
-    "config.presets.col.role": "角色",
-    "config.presets.col.default": "内置推荐",
+    "config.presets.col.role": "默认角色",
+    "config.presets.col.default": "内置默认",
+    "config.presets.col.model": "绑定模型",
     "config.presets.col.effort": "推理强度",
-    "config.presets.source.default": "默认推荐",
+    "config.presets.source.default": "内置默认",
     "config.presets.source.override": "项目覆盖",
     "config.presets.source.invalid": "配置损坏",
     "config.preset.unavailable": "不可用",
@@ -539,7 +540,6 @@ const I18N = {
     "shell.connect": "Connect",
     "shell.forget": "Clear token",
     "shell.tokenHint": "Token is stored in .teamcraft/api/session-token inside the project directory.",
-    "shell.classicLink": "Classic Console ↗",
     "shell.close": "Close",
     "shell.noProjects": "No projects in the current database.",
     "shell.subtitle": "Operations Console",
@@ -957,8 +957,8 @@ const I18N = {
     "prices.editor.saving": "Saving...",
     "prices.editor.conflict": "Conflict (409): {message} — reload latest prices before retrying.",
     "config.tabs.aria": "Configuration sections",
-    "config.tab.members": "Member Runtime Config",
-    "config.tab.models": "Model Catalog & Role Presets",
+    "config.tab.members": "Default Role Models",
+    "config.tab.models": "Model Catalog",
     "config.tab.prices": "Model Prices",
     "config.loading": "Loading configuration...",
     "config.readonlyBanner": "Backend is running in read-only mode (Command service disabled). Configuration can be inspected but all write actions are disabled.",
@@ -1037,17 +1037,19 @@ const I18N = {
     "config.discovered.notImportable": "opencode probe unavailable",
     "config.discovered.col.select": "Select",
     "config.discovered.col.status": "Status",
-    "config.presets.title": "Role Default Presets (.teamcraft/role_presets.json)",
-    "config.presets.desc": "Configure per-role default model and reasoning effort overrides for the 6 standard roles. Unset roles inherit built-in recommendations without altering running members.",
-    "config.presets.invalidBanner": "Role presets file is invalid ({code}). Effective presets are unavailable and writes are disabled; built-in recommendations remain visible.",
+    "config.presets.title": "Default Role Model Config (.teamcraft/role_presets.json)",
+    "config.presets.desc": "Configure the bound model and reasoning effort for the 6 canonical default roles (CEO / CTO / Dev / Design / Test / Doc) only. Concrete runtime workers are not listed here; unset roles inherit built-in defaults without altering running members.",
+    "config.presets.invalidBanner": "Role presets file is invalid ({code}). Effective presets are unavailable and writes are disabled; built-in defaults remain visible.",
+    "config.presets.staleBackendHint": "Backend returned 404: the running API server may be outdated and missing the role-presets endpoint. Restart the latest TeamCraft API server, then click Reload.",
     "config.presets.notInCatalog": "Not currently in catalog",
     "config.presets.resetBtn": "Reset default",
-    "config.presets.col.role": "Role",
+    "config.presets.col.role": "Default Role",
     "config.presets.col.default": "Built-in Default",
+    "config.presets.col.model": "Bound Model",
     "config.presets.col.effort": "Reasoning Effort",
-    "config.presets.source.default": "default",
-    "config.presets.source.override": "project override",
-    "config.presets.source.invalid": "invalid",
+    "config.presets.source.default": "Built-in default",
+    "config.presets.source.override": "Project override",
+    "config.presets.source.invalid": "Invalid",
     "config.preset.unavailable": "unavailable",
     "config.preset.effortUnspecified": "Unspecified"
   }
@@ -1167,12 +1169,10 @@ function applyStatic() {
   document.querySelectorAll("#nav [data-view]").forEach(b => { setNavButtonLabel(b, navLabel(b.dataset.view)); });
   const ids = { "label-project":"shell.project", "refresh":"shell.refresh", "access":"shell.access",
     "label-token":"shell.token", "connect-btn":"shell.connect", "forget":"shell.forget",
-    "token-hint":"shell.tokenHint", "classic-link":"shell.classicLink", "close":"shell.close",
+    "token-hint":"shell.tokenHint", "close":"shell.close",
     "brand-subtitle":"shell.subtitle", "nav-group-monitor":"shell.navGroup.monitor",
     "nav-group-govern":"shell.navGroup.govern", "nav-group-config":"shell.navGroup.config" };
   for (const [id, key] of Object.entries(ids)) { const n = $(id); if (n) n.textContent = t(key); }
-  const classic = $("classic-link");
-  if (classic) classic.setAttribute("title", t("shell.classicLink"));
   document.querySelectorAll("#lang-switch [data-lang]").forEach(b => {
     b.setAttribute("aria-pressed", b.dataset.lang === lang ? "true" : "false");
   });
@@ -1225,6 +1225,7 @@ function makeConfigResourceState() {
     requestTicket: 0,
     data: null,
     error: "",
+    errorStatus: null,
     draft: null,
     pendingIdempotencyKey: "",
     pendingPayloadHash: "",
@@ -1516,23 +1517,23 @@ function membersPanel(members) {
 }
 function taskDetails(task) {
   if (!task) return;
-  const full = data?.tasks?.get(task.id) || task;
-  const owners = (full.assignees && full.assignees.length)
-    ? full.assignees.map(a => a.name).filter(Boolean)
-    : data.members.filter(m => m.task_id === full.id).map(m => m.name);
-  const deps = Array.isArray(full.depends_on) ? full.depends_on : [];
+  task = data?.tasks?.get(task.id) || task;
+  const owners = (task.assignees && task.assignees.length)
+    ? task.assignees.map(a => a.name).filter(Boolean)
+    : data.members.filter(m => m.task_id === task.id).map(m => m.name);
+  const deps = Array.isArray(task.depends_on) ? task.depends_on : [];
   const upstream = deps.map(id => data.tasks.get(id)?.title || id);
-  const blocking = Array.isArray(full.blocking_path) ? full.blocking_path : [];
-  const assignedStage = (data.stages || []).find(stage => (stage.tasks || []).some(item => item.id === full.id));
-  modal(full.title || full.id, fields([
-    [t("task.field.status"), labelOf(full.status) || full.status],
+  const blocking = Array.isArray(task.blocking_path) ? task.blocking_path : [];
+  const assignedStage = (data.stages || []).find(stage => (stage.tasks || []).some(item => item.id === task.id));
+  modal(task.title || task.id, fields([
+    [t("task.field.status"), labelOf(task.status) || task.status],
     [t("task.field.milestone"), assignedStage ? assignedStage.title : t("plans.unarchived")],
     [t("task.field.owner"), owners.join(t("common.listSep")) || t("task.field.unassigned")],
     [t("task.field.upstream"), upstream.join(t("common.listSep")) || t("common.none")],
     [t("task.field.blockingPath"), blocking.map(x => x.title).join(" ← ") || t("common.none")],
-    [t("task.field.taskId"), full.id]
+    [t("task.field.taskId"), task.id]
   ]));
-  if (full.status === "needs_human") $("detail-body").append(reconcileForm(full));
+  if (task.status==="needs_human") $("detail-body").append(reconcileForm(task));
 }
 const RECONCILE_RESOLUTIONS=["ready","blocked","failed"];
 function reconcileForm(task) {
@@ -1928,9 +1929,17 @@ function bucketTone(bucket) {
   if (bucket === "attention") return "warn";
   return "muted";
 }
+function breakdownLabel(bucket) {
+  if (bucket === "done") return t("plans.breakdown.done");
+  if (bucket === "in_progress") return t("plans.breakdown.in_progress");
+  if (bucket === "pending") return t("plans.breakdown.pending");
+  if (bucket === "attention") return t("plans.breakdown.attention");
+  if (bucket === "cancelled") return t("plans.breakdown.cancelled");
+  return bucket;
+}
 function bucketIndicator(statusVal) {
   const bucket = taskBucket(statusVal);
-  const label = bucketGlyph(bucket) + " " + t("plans.breakdown." + bucket);
+  const label = bucketGlyph(bucket) + " " + breakdownLabel(bucket);
   return el("span", label, "bucket-pill bucket-" + bucket + " " + bucketTone(bucket));
 }
 function taskOwnersText(taskItem) {
@@ -2376,7 +2385,7 @@ function plans() {
       const countVal = sbd[bKey] || 0;
       const pill = el(
         "span",
-        bucketGlyph(bKey) + " " + countVal + " " + t("plans.breakdown." + bKey),
+        bucketGlyph(bKey) + " " + countVal + " " + breakdownLabel(bKey),
         "breakdown-pill bucket-" + bKey + (countVal === 0 ? " zero" : "")
       );
       breakdownBar.append(pill);
@@ -2876,6 +2885,15 @@ function usageDimText(d) {
 function usageQtyText(q) {
   return q && q.available ? formatTokenCount(q.value) : "unavailable";
 }
+function formatUsdAmount(microunits) {
+  if (typeof microunits !== "number" || !Number.isFinite(microunits)) return "0.00";
+  const sign = microunits < 0 ? "-" : "";
+  const abs = Math.abs(Math.round(microunits));
+  const cents = Math.floor((abs + 5000) / 10000);
+  const dollars = Math.floor(cents / 100);
+  const rem = String(cents % 100).padStart(2, "0");
+  return sign + dollars + "." + rem;
+}
 function usageCostText(totals) {
   const by = (totals && totals.cost_by_currency) || {};
   const keys = Object.keys(by).sort().filter(k => {
@@ -2912,10 +2930,7 @@ function usageCostText(totals) {
       const versions = Array.isArray(c.price_versions) ? c.price_versions.filter(Boolean) : [];
       const verText = versions.length ? " · " + versions.join(", ") : "";
       if (k === "USD") {
-        const usd = amount > 0 && amount < 100
-          ? (amount / 1000000).toFixed(6)
-          : (amount / 1000000).toFixed(4);
-        return "USD ~$" + usd + " (" + amount + " microunits" + verText + ")";
+        return "USD ~$" + formatUsdAmount(amount) + " (" + amount + " microunits" + verText + ")";
       }
       return k + " ~" + amount + " microunits" + verText;
     });
@@ -2969,7 +2984,7 @@ function usageDataQualityCard(dq, estimates) {
   let exactCloudCostText = t("usage.dq.exactCloudEmpty");
   if (ec && ec.cost_microunits != null) {
     const unit = ec.currency === "USD"
-      ? " (≈ $" + (ec.cost_microunits / 1000000).toFixed(4) + " USD)"
+      ? " (≈ $" + formatUsdAmount(ec.cost_microunits) + " USD)"
       : ec.currency ? " (" + ec.currency + ")" : "";
     const excl = ec.excluded_unavailable_cloud_records
       ? t("usage.dq.exactCloudExcl", {count: ec.excluded_unavailable_cloud_records}) : "";
@@ -3023,10 +3038,7 @@ function usageRowsTable(items) {
           const amount = ec.cost_microunits;
           const verText = ec.price_version ? " · " + ec.price_version : "";
           if (ec.currency === "USD") {
-            const usd = amount > 0 && amount < 100
-              ? (amount / 1000000).toFixed(6)
-              : (amount / 1000000).toFixed(4);
-            return "USD ~$" + usd + " (" + amount + " microunits" + verText + ")" + t("usage.cost.estimatedSuffix");
+            return "USD ~$" + formatUsdAmount(amount) + " (" + amount + " microunits" + verText + ")" + t("usage.cost.estimatedSuffix");
           }
           return (ec.currency || "—") + " ~" + amount + " microunits" + verText + t("usage.cost.estimatedSuffix");
         }
@@ -3042,7 +3054,7 @@ function usageRowsTable(items) {
 }
 function usageMicrounitsText(amount, currency) {
   const unit = currency === "USD"
-    ? " (≈ $" + (amount / 1000000).toFixed(4) + " USD)"
+    ? " (≈ $" + formatUsdAmount(amount) + " USD)"
     : currency ? " (" + currency + ")" : "";
   return String(amount) + " microunits" + unit;
 }
@@ -3242,6 +3254,7 @@ async function loadModelCatalog() {
   catalogState.projectId = targetProject;
   catalogState.loading = true;
   catalogState.error = "";
+  catalogState.errorStatus = null;
   if (view === "config") paint();
   try {
     const res = await api("/projects/" + enc(targetProject) + "/model-catalog");
@@ -3251,10 +3264,12 @@ async function loadModelCatalog() {
     catalogState.writable = res.writable === true;
     catalogState.status = res.status || "absent";
     catalogState.error = "";
+    catalogState.errorStatus = null;
     scheduleProbeExpiryReload();
   } catch (err) {
     if (ticket !== catalogState.requestTicket || project !== targetProject) return;
     catalogState.error = err.message;
+    catalogState.errorStatus = err.status || null;
     catalogState.writable = false;
   } finally {
     if (ticket === catalogState.requestTicket && project === targetProject) {
@@ -3270,6 +3285,7 @@ async function loadRolePresets() {
   presetsState.projectId = targetProject;
   presetsState.loading = true;
   presetsState.error = "";
+  presetsState.errorStatus = null;
   if (view === "config") paint();
   try {
     const res = await api("/projects/" + enc(targetProject) + "/role-presets");
@@ -3279,9 +3295,11 @@ async function loadRolePresets() {
     presetsState.writable = res.writable === true;
     presetsState.status = res.status || "absent";
     presetsState.error = "";
+    presetsState.errorStatus = null;
   } catch (err) {
     if (ticket !== presetsState.requestTicket || project !== targetProject) return;
     presetsState.error = err.message;
+    presetsState.errorStatus = err.status || null;
     presetsState.writable = false;
   } finally {
     if (ticket === presetsState.requestTicket && project === targetProject) {
@@ -3572,10 +3590,12 @@ function selectConfigTab(tabId) {
     navigate("config", configTab);
     return;
   }
-  if (configTab === "members" && !presetsState.data && !presetsState.loading) loadRolePresets();
+  if (configTab === "members") {
+    if (!presetsState.data && !presetsState.loading) loadRolePresets();
+    if (!catalogState.data && !catalogState.loading) loadModelCatalog();
+  }
   if (configTab === "models") {
     if (!catalogState.data && !catalogState.loading) loadModelCatalog();
-    if (!presetsState.data && !presetsState.loading) loadRolePresets();
   }
   paint();
 }
@@ -3610,14 +3630,6 @@ function paint() {
     overview,
     agents:()=>[
       card(t("members.cardTitle"),membersPanel(data.members)),
-      ...(window.teamTopology ? [window.teamTopology.render({
-        members: data.members,
-        graph: {nodes: data.nodes},
-        translate: t,
-        labelOf,
-        onSelectMember: memberDetails,
-        state: topologyState
-      })] : []),
       window.teamRelationships(data.members, {nodes: data.nodes}, t)
     ],
     milestones:plans,
@@ -3643,7 +3655,10 @@ function navigate(next, tabOverride) {
   });
   if (next === "prices") loadModelPrices();
   if (next === "config") {
-    if (!presetsState.data && !presetsState.loading) loadRolePresets();
+    if (configTab === "members") {
+      if (!presetsState.data && !presetsState.loading) loadRolePresets();
+      if (!catalogState.data && !catalogState.loading) loadModelCatalog();
+    }
     if (configTab === "models" && !catalogState.data && !catalogState.loading) loadModelCatalog();
     if (configTab === "prices" && !modelPrices && !modelPricesLoading) loadModelPrices();
   }
@@ -3689,13 +3704,17 @@ async function refresh() {
     emptyProjectsShown=false;
     if (view==="prices" && !modelPrices && !modelPricesLoading) loadModelPrices();
     if (view==="config") {
-      if (!presetsState.data && !presetsState.loading) loadRolePresets();
+      if (configTab==="members") {
+        if (!presetsState.data && !presetsState.loading) loadRolePresets();
+        if (!catalogState.data && !catalogState.loading) loadModelCatalog();
+      }
       if (configTab==="models" && !catalogState.data && !catalogState.loading) loadModelCatalog();
       if (configTab==="prices" && !modelPrices && !modelPricesLoading) loadModelPrices();
     }
     const editingInMain = $("main").contains(document.activeElement) && document.activeElement.matches("input,select,textarea");
-    const hasConfigDraft = view === "config" && configTab === "models" && (
-      Boolean(catalogState.draft) || (presetsState.draft && Object.keys(presetsState.draft).length > 0)
+    const hasConfigDraft = view === "config" && (
+      (configTab === "models" && Boolean(catalogState.draft)) ||
+      (configTab === "members" && Boolean(presetsState.draft && Object.keys(presetsState.draft).length > 0))
     );
     if (!editingInMain && !hasConfigDraft) paint();
     lastSyncedAt=new Date();

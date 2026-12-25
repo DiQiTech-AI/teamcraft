@@ -454,6 +454,156 @@ console.log(JSON.stringify(out));
         self.assertIn("unavailable", res["en"]["legacyEmpty"])
         self.assertIn("unavailable", res["en"]["legacyNull"])
 
+    def test_next_usage_cost_text_node_half_up_rounding_and_modes(self) -> None:
+        """Next Web Console USD formatting uses 2-decimal half-up rounding."""
+
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node unavailable")
+        js = (WEB_DIR / "next" / "app.js").read_text(encoding="utf-8")
+        extracted = []
+        for sig in (
+            "function formatUsdAmount(microunits) {",
+            "function usageCostText(totals) {",
+            "function usageMicrounitsText(amount, currency) {",
+        ):
+            start = js.index(sig)
+            extracted.append(js[start:js.index("\n}", start) + 2])
+
+        script = (
+            """let LANG = 'en';
+const DICT = {
+  en: {
+    "usage.cost.partialSuffix": " (partial)",
+    "usage.cost.unavailable": "unavailable",
+    "usage.cost.estimatedSuffix": " (estimated)",
+    "usage.cost.partialEstimate": " (partial estimate, {priced}/{total}{extra})",
+    "usage.cost.partialReported": " (partial reported, {known}/{total}{more})",
+    "usage.cost.moreEstimable": "; {count} more estimable",
+    "usage.cost.unknownCount": "{count} unknown",
+    "usage.cost.excludedCount": "{count} excluded",
+    "common.listSep": ", "
+  },
+  zh: {
+    "usage.cost.partialSuffix": "（部分）",
+    "usage.cost.unavailable": "unavailable",
+    "usage.cost.estimatedSuffix": "（预估）",
+    "usage.cost.partialEstimate": "（部分预估，{priced}/{total}{extra}）",
+    "usage.cost.partialReported": "（部分上报，{known}/{total}{more}）",
+    "usage.cost.moreEstimable": "；另有 {count} 条可预估",
+    "usage.cost.unknownCount": "未知 {count} 条",
+    "usage.cost.excludedCount": "排除 {count} 条",
+    "common.listSep": "，"
+  }
+};
+function t(key, vars) {
+  let str = (DICT[LANG] && DICT[LANG][key]) || key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      str = str.replace("{" + k + "}", String(v));
+    }
+  }
+  return str;
+}
+"""
+            + "\n".join(extracted)
+            + """
+const cases = {
+  completeUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 123400, known_count: 3, price_versions: ["openrouter-2026-12-18"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 3, unknown_count: 0, excluded_count: 0 }
+  },
+  roundUpUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 30215900, known_count: 1, price_versions: ["v1"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  },
+  exactHalfUpUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 30215000, known_count: 1, price_versions: ["v1"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  },
+  roundDownUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 30214999, known_count: 1, price_versions: ["v1"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  },
+  ieeeHalfUpUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 1005000, known_count: 1, price_versions: ["v1"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  },
+  tinyUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 50, known_count: 1, price_versions: ["v1"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  },
+  zeroUsd: {
+    cost_by_currency: {},
+    estimated_cost_by_currency: {
+      USD: { known_sum: 0, known_count: 1, price_versions: ["v1"] }
+    },
+    estimated_cost_coverage: { status: "complete", priced_count: 1, unknown_count: 0, excluded_count: 0 }
+  }
+};
+const out = { en: {}, zh: {}, micro: {} };
+for (const lang of ["en", "zh"]) {
+  LANG = lang;
+  for (const [k, v] of Object.entries(cases)) {
+    const rendered = usageCostText(v);
+    if (/undefined|null|NaN/.test(rendered)) {
+      console.error("BAD OUTPUT", lang, k, rendered);
+      process.exit(1);
+    }
+    out[lang][k] = rendered;
+  }
+}
+out.micro.roundUp = usageMicrounitsText(30215900, "USD");
+out.micro.exactHalfUp = usageMicrounitsText(30215000, "USD");
+out.micro.roundDown = usageMicrounitsText(30214999, "USD");
+out.micro.invalid = formatUsdAmount(NaN);
+console.log(JSON.stringify(out));
+"""
+        )
+        proc = subprocess.run(
+            [node, "-e", script], capture_output=True, text=True, timeout=30
+        )
+        self.assertEqual(proc.returncode, 0, f"{proc.stdout}\n{proc.stderr}")
+        res = json.loads(proc.stdout)
+        # Standard 2-decimal half-up rounding
+        self.assertIn("USD ~$0.12 (", res["en"]["completeUsd"])
+        self.assertIn("123400 microunits", res["en"]["completeUsd"])
+        self.assertIn("openrouter-2026-12-18", res["en"]["completeUsd"])
+        self.assertIn("(estimated)", res["en"]["completeUsd"])
+        self.assertIn("（预估）", res["zh"]["completeUsd"])
+        # Explicit rounding boundary cases
+        self.assertIn("USD ~$30.22 (", res["en"]["roundUpUsd"])
+        self.assertIn("USD ~$30.22 (", res["en"]["exactHalfUpUsd"])
+        self.assertIn("USD ~$30.21 (", res["en"]["roundDownUsd"])
+        self.assertIn("USD ~$1.01 (", res["en"]["ieeeHalfUpUsd"])
+        # Tiny and zero USD display ~$0.00 while preserving raw microunits
+        self.assertIn("~$0.00 (", res["en"]["tinyUsd"])
+        self.assertIn("50 microunits", res["en"]["tinyUsd"])
+        self.assertIn("~$0.00 (", res["en"]["zeroUsd"])
+        # usageMicrounitsText and invalid fallback
+        self.assertEqual(res["micro"]["roundUp"], "30215900 microunits (≈ $30.22 USD)")
+        self.assertEqual(res["micro"]["exactHalfUp"], "30215000 microunits (≈ $30.22 USD)")
+        self.assertEqual(res["micro"]["roundDown"], "30214999 microunits (≈ $30.21 USD)")
+        self.assertEqual(res["micro"]["invalid"], "0.00")
+
     def test_filters_are_closed_sets_and_time_window_works(self) -> None:
         base = f"/api/v1/projects/{self.fixture['project_id']}/usage"
         workers = self.ok(self.get(base, role="worker"))

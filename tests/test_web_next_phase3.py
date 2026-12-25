@@ -400,15 +400,21 @@ class Phase3ChromeE2ETests(m306._E2EBase):
     def test_config_center_full_e2e_flow(self) -> None:
         self._login_next(self.backend.base_url, self.token, self.project_id)
 
-        # 1. Open Config Center -> Tab 1 shows member runtime facts (Dev badge, gpt-6.3-astra)
+        # 1. Open Config Center -> Tab 1 renders ONLY the 6 canonical default roles (never concrete workers like dev1)
         self.page.click_css('#nav button[data-view="config"]')
         self.page.wait(
             "document.querySelector('[data-config-tab=\"members\"]').getAttribute('aria-selected') === 'true' && "
-            "__e2e.mainText().indexOf('dev1') !== -1 && __e2e.mainText().indexOf('gpt-6.3-astra') !== -1",
-            what="Tab 1 member runtime config rendered",
+            "document.querySelectorAll('[data-preset-save]').length === 6",
+            what="Tab 1 canonical 6 default roles rendered",
         )
+        preset_roles = self.page.js(
+            "[...document.querySelectorAll('[data-preset-save]')].map(b => b.getAttribute('data-preset-save'))"
+        )
+        self.assertEqual(set(preset_roles), {"ceo", "cto", "dev", "design", "test", "doc"})
+        tab1_txt = str(self.page.js("__e2e.mainText()"))
+        self.assertNotIn("dev1", tab1_txt)
 
-        # 2. Switch to Tab 2 -> discovered local candidate visible without URL leak
+        # 2. Switch to Tab 2 -> discovered local candidate visible without URL leak, and NO duplicate preset table
         self.page.click_css('[data-config-tab="models"]')
         self.page.wait(
             "__e2e.mainText().indexOf('qwen-local-discovered') !== -1",
@@ -416,6 +422,7 @@ class Phase3ChromeE2ETests(m306._E2EBase):
         )
         main_txt = str(self.page.js("__e2e.mainText()"))
         self.assertNotIn("127.0.0.1", main_txt)
+        self.assertIsNone(self.page.js("document.querySelector('[data-preset-role=\"dev\"]')"))
 
         # 3. Import discovered local candidate atomically
         self.page.js("document.querySelector('.config-discovered input[type=\"checkbox\"]').click()")
@@ -455,10 +462,20 @@ class Phase3ChromeE2ETests(m306._E2EBase):
             what="second candidate saved and rendered",
         )
 
-        # 6. Edit role preset for `dev` and save, then reset to default
+        # 6. Switch back to Tab 1 -> edit `dev` role preset model & effort, save, verify persistence, then reset
+        self.page.click_css('[data-config-tab="members"]')
+        self.page.wait(
+            "document.querySelector('[data-preset-role=\"dev\"][data-preset-field=\"model\"]') !== null && "
+            "[...document.querySelectorAll('#config-catalog-models-list option')].some(o => o.value === 'qwen4-35b-a3b')",
+            what="Tab 1 presets and catalog datalist ready",
+        )
         self.assertEqual(
             "ok",
             self.page.rpc("setInput", '[data-preset-role="dev"][data-preset-field="model"]', "qwen4-35b-a3b"),
+        )
+        self.assertEqual(
+            "ok",
+            self.page.rpc("setSelect", '[data-preset-role="dev"][data-preset-field="reasoning_effort"]', "high"),
         )
         self.page.click_css('[data-preset-save="dev"]')
         self.page.wait(
@@ -467,6 +484,7 @@ class Phase3ChromeE2ETests(m306._E2EBase):
         )
         pre_doc = json.loads((Path(self.root) / ".teamcraft" / "role_presets.json").read_text("utf-8"))
         self.assertEqual(pre_doc["roles"]["dev"]["model"], "qwen4-35b-a3b")
+        self.assertEqual(pre_doc["roles"]["dev"]["reasoning_effort"], "high")
 
         self.page.click_css('[data-preset-reset="dev"]')
         self.page.wait(
@@ -484,7 +502,8 @@ class Phase3ChromeE2ETests(m306._E2EBase):
         # 8. Language toggle to EN and verify clean English labels
         self.page.click_css('#lang-switch button[data-lang="en"]')
         self.page.wait(
-            "__e2e.mainText().indexOf('Model Catalog & Role Presets') !== -1",
+            "__e2e.mainText().indexOf('Default Role Models') !== -1 && "
+            "__e2e.mainText().indexOf('Model Catalog') !== -1",
             what="EN language applied",
         )
         # 9. Verify Agents -> Relationships panel stays English (direct translate callback)
@@ -520,15 +539,16 @@ class Phase3ChromeE2ETests(m306._E2EBase):
             self._login_next(base, tok_ro, self.project_id)
             self.page.click_css('#nav button[data-view="config"]')
             self.page.wait(
-                "document.querySelector('[data-config-tab=\"models\"]') !== null",
-                what="config tabs visible",
+                "document.querySelector('.config-banner.warn') !== null && "
+                "document.querySelector('[data-preset-save=\"ceo\"]').disabled === true",
+                what="Tab 1 read-only banner shown and preset write buttons disabled",
             )
             self.page.click_css('[data-config-tab="models"]')
             self.page.wait(
                 "document.querySelector('.config-banner.warn') !== null && "
                 "document.querySelector('#main section.card button.primary').disabled === true && "
-                "document.querySelector('[data-preset-save=\"ceo\"]').disabled === true",
-                what="read-only banner shown and write buttons disabled",
+                "document.querySelector('[data-preset-save=\"ceo\"]') === null",
+                what="Tab 2 read-only banner shown, catalog write disabled, no duplicate presets",
             )
             self.assert_no_page_errors()
         finally:
@@ -697,18 +717,31 @@ class MemberLifecycleChromeE2ETests(m306._E2EBase):
         )
         self.page.click_css("#close")
 
-        # Config Center Tab 1 distinguishes member state vs task state
+        # Config Center Tab 1 renders ONLY the 6 canonical default roles (never concrete workers like rel_fin_01)
         self.page.click_css('#nav button[data-view="config"]')
         self.page.wait(
-            "__e2e.mainText().includes('已释放') && __e2e.mainText().includes('已完成')",
-            what="config tab 1 shows terminal member labels",
+            "document.querySelectorAll('[data-preset-save]').length === 6",
+            what="config tab 1 renders 6 canonical default roles",
         )
+        cfg_roles = self.page.js(
+            "[...document.querySelectorAll('[data-preset-save]')].map(b => b.getAttribute('data-preset-save'))"
+        )
+        self.assertEqual(set(cfg_roles), {"ceo", "cto", "dev", "design", "test", "doc"})
+        cfg_txt = str(self.page.js("__e2e.mainText()"))
+        self.assertNotIn("rel_fin_01", cfg_txt)
+        self.assertNotIn("dev_w_01", cfg_txt)
+        self.assertNotIn("rev_ro_01", cfg_txt)
 
-        # Switch language to EN and refresh -> zero exceptions, zero duplicate nodes
+        # Switch language to EN and verify Members terminal labels + overview refresh -> zero exceptions, zero duplicate nodes
         self.page.click_css('#lang-switch button[data-lang="en"]')
         self.page.wait(
+            "__e2e.mainText().includes('Default Role Models') && __e2e.mainText().includes('Model Catalog')",
+            what="EN config center labels rendered",
+        )
+        self.page.click_css('#nav button[data-view="agents"]')
+        self.page.wait(
             "__e2e.mainText().includes('Released') && __e2e.mainText().includes('Completed')",
-            what="EN terminal labels rendered",
+            what="EN terminal labels rendered on Members page",
         )
         self.page.click_css('#nav button[data-view="overview"]')
         self.page.click_css("#refresh")

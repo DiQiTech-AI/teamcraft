@@ -59,6 +59,7 @@ class MilestonesWebStaticTests(unittest.TestCase):
                 f'index.html must contain data-view="{view_name}" exactly once',
             )
         self.assertLess(html.index('data-view="milestones"'), html.index('data-view="dependencies"'))
+        self.assertLess(html.index('data-view="usage"'), html.index('data-view="events"'))
         self.assertNotIn("onclick=", html)
 
     def test_security_zero_dangerous_sinks_and_external_urls(self) -> None:
@@ -398,6 +399,65 @@ class MilestonesAndDependenciesChromeE2ETests(m306._E2EBase):
             "document.querySelector('#page-title')?.textContent?.trim() === '任务依赖'",
             what="switched back to Chinese",
         )
+        self.assertFalse(self.page.exceptions, self.page.exceptions)
+
+    def test_agents_view_omits_live_topology_panel(self) -> None:
+        task_obj = domain.create_task(self.conn, self.project_id, "Dev task", description="work")
+        task_obj = domain.apply_task_event(
+            self.conn, task_obj.id, "dependencies_satisfied", expected_version=task_obj.version
+        )
+        att = domain.create_attempt(self.conn, task_obj.id, expected_version=task_obj.version)
+        att = domain.transition_attempt(self.conn, att.id, "start")
+        att = domain.transition_attempt(self.conn, att.id, "activated")
+        sess = domain.register_session(
+            self.conn, att.id, "codex", native_session_id="ns-dev1",
+            pane_id="wA:p3", state="working",
+        )
+        with storage.transaction(self.conn):
+            self.conn.execute(
+                "INSERT OR REPLACE INTO runtime_meta (id, team_id, project_root, herdr_session_json, created_at)"
+                " VALUES (1, ?, ?, '{}', 1000)",
+                (self.team_id, str(self.root)),
+            )
+            self.conn.execute(
+                "INSERT INTO members ("
+                " name, role, responsibility, kind, task, ownership_json, read_only, cwd,"
+                " from_pane_id, pane_id, terminal_id, agent_session_json, agent_args_json,"
+                " opencode_config_content, direction, start_timeout_ms, phase,"
+                " prompt_may_have_been_delivered, live_state, error, task_id, attempt_id,"
+                " session_id, created_at, updated_at"
+                ") VALUES "
+                " ('ceo', 'ceo', 'lead', 'codex', 'coordinate', '[]', 0, ?, NULL, 'wA:p2', 't1',"
+                "  NULL, '[]', NULL, 'right', 15000, 'prompt_submitted', 1, 'working', NULL,"
+                "  NULL, NULL, NULL, 1000, 1000),"
+                " ('dev_1', 'developer', 'build', 'codex', 'work', '[]', 0, ?, 'wA:p2', 'wA:p3', 't2',"
+                "  NULL, '[]', NULL, 'right', 15000, 'prompt_submitted', 1, 'working', NULL,"
+                "  ?, ?, ?, 1000, 1000)",
+                (str(self.root), str(self.root), task_obj.id, att.id, sess.id),
+            )
+        self._login_next()
+
+        # Overview renders the live topology panel and SVG
+        self.page.wait(
+            "document.querySelector('#main .topo-card') !== null && "
+            "document.querySelector('#main .topo-svg') !== null",
+            what="overview topology card and SVG rendered",
+        )
+
+        # Members (agents) view keeps members table and relation panel, omits live topology
+        self.page.click_css('#nav button[data-view="agents"]')
+        self.page.wait(
+            "document.querySelector('#nav button[data-view=\"agents\"]')?.getAttribute('aria-current') === 'page' && "
+            "document.querySelector('#main table') !== null && "
+            "document.querySelector('#main .relation-panel') !== null",
+            what="agents view rendered with members table and relation panel",
+        )
+
+        self.assertFalse(self.page.js("document.querySelector('#main .topo-svg') !== null"))
+        self.assertFalse(self.page.js("document.querySelector('#main .topo-card') !== null"))
+        self.assertFalse(self.page.js("document.querySelector('#main .topo-panel') !== null"))
+        self.assertTrue(self.page.js("document.querySelector('#main table') !== null"))
+        self.assertTrue(self.page.js("document.querySelector('#main .relation-panel') !== null"))
         self.assertFalse(self.page.exceptions, self.page.exceptions)
 
 

@@ -57,7 +57,6 @@ REQUIRED_HTML_IDS = (
     "detail-title",
     "detail-body",
     "close",
-    "classic-link",
     "theme-toggle",
     "sidebar-toggle",
     "toast-stack",
@@ -114,6 +113,8 @@ class NextPhase1LayoutAndStylesTests(unittest.TestCase):
             )
         self.assertGreaterEqual(html.count('class="nav-group"'), 3)
         self.assertNotIn("onclick=", html)
+        self.assertNotIn("classic-link", html)
+        self.assertNotIn('href="../index.html"', html)
 
     def test_style_css_defines_tokens_dual_themes_drawer_and_animations(self) -> None:
         css = _read("style.css")

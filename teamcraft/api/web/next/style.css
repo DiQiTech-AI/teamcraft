@@ -458,27 +458,6 @@ code {
   color: var(--ink-secondary);
 }
 
-.classic {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  color: var(--muted);
-  text-decoration: none;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  font-size: 0.8rem;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.classic:hover {
-  color: var(--accent);
-  background: var(--surface-hover);
-  border-color: var(--border-subtle);
-}
-
 /* Collapsed sidebar mode (64px) */
 body.sidebar-collapsed .sidebar {
   width: var(--sidebar-collapsed-w);
@@ -520,11 +499,6 @@ body.sidebar-collapsed #nav button {
 body.sidebar-collapsed .sidebar-mode {
   justify-content: center;
   padding: 8px 4px;
-}
-
-body.sidebar-collapsed .classic {
-  font-size: 0.72rem;
-  padding: 6px 2px;
 }
 
 /* Main shell & sticky topbar */
