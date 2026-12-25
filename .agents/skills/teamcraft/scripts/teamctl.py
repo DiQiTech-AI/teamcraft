@@ -3630,6 +3630,21 @@ def _apply_launch_delivery_policy(
         conn.close()
 
 
+def _validate_launch_task_kind(args: argparse.Namespace) -> str:
+    """Validate optional ``launch --task-kind`` before any state or Herdr effect."""
+    raw_kind = getattr(args, "task_kind", None)
+    if raw_kind is None:
+        return "ship"
+    if not isinstance(raw_kind, str) or raw_kind not in {"ship", "scout"}:
+        raise TeamctlError("task-kind must be one of ship, scout")
+    if raw_kind == "scout":
+        if not bool(getattr(args, "read_only", False)) or getattr(args, "delivery", None) != "report_only":
+            raise TeamctlError(
+                "--task-kind scout requires both --read-only and --delivery report_only"
+            )
+    return raw_kind
+
+
 def _launch_operation(args: argparse.Namespace) -> int:
     if isinstance(getattr(args, "role", None), str):
         args.role = normalize_role(args.role)
@@ -3641,6 +3656,7 @@ def _launch_operation(args: argparse.Namespace) -> int:
     if getattr(args, "scheduled_task_id", None):
         return _scheduled_launch_operation(args)
     launch_delivery = _validate_launch_delivery(getattr(args, "delivery", None))
+    launch_task_kind = _validate_launch_task_kind(args)
     # Routing is opt-in.  A modifier without the switch is refused rather than
     # silently ignored; the no-route* path below is the historical path.
     routed = _route_requested(args)
@@ -3744,6 +3760,8 @@ def _launch_operation(args: argparse.Namespace) -> int:
             "live_state": "missing", "created_at": now_epoch(),
             "updated_at": now_epoch(), "error": None,
         }
+        if getattr(args, "task_kind", None) is not None:
+            member["task_kind"] = launch_task_kind
         reserve_member(store, session, member, lease=lease)
         if launch_delivery is not None:
             _apply_launch_delivery_policy(
@@ -3805,7 +3823,8 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
     if (args.ownership or args.read_only or args.task is not None or args.task_file is not None
             or args.brief_template or args.brief_value or args.route_actor is not None
             or args.route_override_reason is not None or args.opencode_model is not None
-            or getattr(args, "delivery", None) is not None):
+            or getattr(args, "delivery", None) is not None
+            or getattr(args, "task_kind", None) is not None):
         raise TeamctlError("scheduled cloud launch refuses Task or route overrides")
     responsibility = role_responsibility(args.role, args.responsibility)
     root = resolve_project_root(args.cwd)
@@ -5827,7 +5846,66 @@ def ceo_reconcile_live_process(args: argparse.Namespace) -> int:
     return 0
 
 
+def _accept_member_report_operation(args: argparse.Namespace) -> int:
+    if getattr(args, "command", "complete") != "complete":
+        raise TeamctlError("--accept-report is only supported by `complete`")
+    if getattr(args, "force", False):
+        raise TeamctlError("--accept-report cannot be combined with --force")
+    verification_id = getattr(args, "verification_id", None)
+    actor = getattr(args, "actor", None)
+    reason = getattr(args, "reason", None)
+    idempotency_key = getattr(args, "idempotency_key", None)
+    if not all(isinstance(v, str) and v.strip() for v in (verification_id, actor, reason, idempotency_key)):
+        raise TeamctlError(
+            "--accept-report requires non-blank --verification-id, --actor, --reason, and --idempotency-key"
+        )
+    if not callable(getattr(_adapter, "accept_member_scout_report", None)):
+        raise TeamctlError(
+            "the resolved TeamCraft core does not support complete --accept-report;"
+            " refresh the offline bundle with `bash scripts/install.sh`"
+        )
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = store.ensure_project()
+    with store.member_operation(args.name):
+        lease = store.acquire_lease(args.name, 60)
+        try:
+            conn = store._connect()
+            try:
+                result = _adapter.accept_member_scout_report(
+                    conn,
+                    project_id,
+                    args.name,
+                    verification_id=verification_id,
+                    actor=actor,
+                    reason=reason,
+                    idempotency_key=idempotency_key,
+                    lease=lease,
+                )
+            except _CoreError as exc:
+                raise _core_error(exc) from exc
+            finally:
+                conn.close()
+        finally:
+            store.release_lease(lease)
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 def finish_member(args: argparse.Namespace) -> int:
+    accept_report = bool(getattr(args, "accept_report", False))
+    accept_fields = (
+        getattr(args, "verification_id", None),
+        getattr(args, "actor", None),
+        getattr(args, "reason", None),
+        getattr(args, "idempotency_key", None),
+    )
+    if not accept_report and any(v is not None for v in accept_fields):
+        raise TeamctlError(
+            "--verification-id, --actor, --reason, and --idempotency-key require --accept-report"
+        )
+    if accept_report:
+        return _accept_member_report_operation(args)
     require_herdr()
     root = resolve_project_root(args.cwd)
     store = StateStore(root)
@@ -6716,6 +6794,51 @@ def task_pause(args: argparse.Namespace) -> int:
 def task_resume(args: argparse.Namespace) -> int:
     _require_m304_core()
     return _task_lifecycle(args, "resume")
+
+
+def task_cancel(args: argparse.Namespace) -> int:
+    """task-cancel: cancel a Task that has zero occupying Attempts.
+
+    Delegates to :func:`teamcraft.runtime_adapter.cancel_unoccupied_task` under
+    a project Leader lease, preserving member phase and refusing any occupying
+    Attempt (created/starting/active/unknown) with recovery guidance.
+    """
+    if not callable(getattr(_adapter, "cancel_unoccupied_task", None)):
+        raise TeamctlError(
+            "the resolved TeamCraft core does not support task-cancel;"
+            " refresh the offline bundle with `bash scripts/install.sh`"
+        )
+    if isinstance(args.expected_version, bool) or args.expected_version < 0:
+        raise TeamctlError("expected_version must be >= 0")
+    if not args.actor.strip() or not args.reason.strip():
+        raise TeamctlError("actor and reason must not be blank")
+    if not args.idempotency_key.strip():
+        raise TeamctlError("idempotency_key must not be blank")
+    root = resolve_project_root(args.cwd)
+    store = StateStore(root)
+    project_id = store.ensure_project()
+    lease = store.acquire_lease("task-cancel", 60)
+    try:
+        conn = store._connect()
+        try:
+            result = _adapter.cancel_unoccupied_task(
+                conn,
+                project_id,
+                args.task_id,
+                expected_version=args.expected_version,
+                actor=args.actor,
+                reason=args.reason,
+                idempotency_key=args.idempotency_key,
+                lease=lease,
+            )
+        except _CoreError as exc:
+            raise _core_error(exc) from exc
+        finally:
+            conn.close()
+    finally:
+        store.release_lease(lease)
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0
 
 
 def task_policy(args: argparse.Namespace) -> int:
@@ -8762,6 +8885,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="set initial Task execution delivery policy before Attempt/Brief creation",
     )
     launch_parser.add_argument(
+        "--task-kind",
+        choices=("ship", "scout"),
+        default=None,
+        help="initial Task kind when creating a new Task (default ship; scout requires --read-only and --delivery report_only)",
+    )
+    launch_parser.add_argument(
         "--label",
         help="explicit full pane label (defaults to auto-derived '<role> · <task>')",
     )
@@ -8903,6 +9032,27 @@ def build_parser() -> argparse.ArgumentParser:
             "--force", action="store_true",
             help="release ownership despite a verified working, blocked, or unknown state",
         )
+        if name == "complete":
+            finish_parser.add_argument(
+                "--accept-report", action="store_true",
+                help="explicitly accept a passing scout Verification for an already-completed member",
+            )
+            finish_parser.add_argument(
+                "--verification-id", default=None,
+                help="passing Verification ID to accept (requires --accept-report)",
+            )
+            finish_parser.add_argument(
+                "--actor", default=None,
+                help="approval actor (requires --accept-report)",
+            )
+            finish_parser.add_argument(
+                "--reason", default=None,
+                help="approval reason (requires --accept-report)",
+            )
+            finish_parser.add_argument(
+                "--idempotency-key", default=None,
+                help="approval idempotency key (requires --accept-report)",
+            )
         finish_parser.set_defaults(handler=finish_member)
 
     recovery_request_parser = commands.add_parser("recovery-request")
@@ -9015,6 +9165,7 @@ def build_parser() -> argparse.ArgumentParser:
     # through the same Core transitions the /api/v1 routes apply.
     for lifecycle_name, lifecycle_handler in (
         ("task-pause", task_pause), ("task-resume", task_resume),
+        ("task-cancel", task_cancel),
     ):
         lifecycle_parser = commands.add_parser(lifecycle_name)
         add_cwd(lifecycle_parser)

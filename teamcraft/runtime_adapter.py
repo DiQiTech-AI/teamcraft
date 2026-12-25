@@ -55,7 +55,7 @@ from . import worktrees
 from . import delivery
 from . import events
 from .clock import Clock
-from .errors import IllegalTransitionError, NotFoundError, TeamCraftError, ValidationError
+from .errors import ConflictError, IllegalTransitionError, NotFoundError, TeamCraftError, ValidationError
 from .events import append_event
 from .fresh_start import FreshStartReport
 from .storage import TeamCraftConnection
@@ -636,10 +636,17 @@ def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
             )
     task_id = member.get("task_id")
     if task_id is None:
+        raw_task_kind = member.get("task_kind")
+        task_kind = "ship" if raw_task_kind is None else str(raw_task_kind)
+        if task_kind not in {"ship", "scout"}:
+            raise ValidationError(
+                f"member {name!r} has invalid task_kind {raw_task_kind!r}; allowed: ship, scout"
+            )
         task = domain.create_task(
             conn, project_id,
             title=f"{name}: {str(member['task'])[:120]}",
             description=str(member["task"]),
+            kind=task_kind,
             ownership_json=json.dumps(list(member["ownership"]),
                                      ensure_ascii=False),
             clock=clock,
@@ -656,6 +663,12 @@ def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
         if task.project_id != project_id:
             raise RuntimeAdapterError(
                 f"member {member.get('name')!r} Task belongs to another project"
+            )
+        requested_kind = member.get("task_kind")
+        if requested_kind is not None and str(requested_kind) != task.kind:
+            raise RuntimeAdapterError(
+                f"member {member.get('name')!r} task_kind {requested_kind!r} differs from "
+                f"existing Task {task.id} kind {task.kind!r}; refusing unauthorized mutation"
             )
         try:
             recorded_ownership = json.loads(task.ownership_json)
@@ -3191,3 +3204,372 @@ def commit_agy_restart(
         refreshed = team_view(conn)
         assert refreshed is not None
         return refreshed["members"][name]
+
+
+# ---------------------------------------------------------------------------
+# Member lifecycle closing loop (Scout report accept & unoccupied task cancel)
+# ---------------------------------------------------------------------------
+
+KIND_TASK_CANCEL_APPLIED = "task.cancel.applied"
+_OCCUPYING_ATTEMPT_STATUSES = ("created", "starting", "active", "unknown")
+
+
+def _require_non_blank(value: Any, field: str, *, max_bytes: int = 1024) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"{field} is required and must not be blank")
+    cleaned = value.strip()
+    if len(cleaned.encode("utf-8")) > max_bytes:
+        raise ValidationError(f"{field} must be at most {max_bytes} bytes")
+    return cleaned
+
+
+def _canonical_json(payload: Mapping[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def accept_member_scout_report(
+    conn: TeamCraftConnection,
+    project_id: str,
+    member_name: str,
+    *,
+    verification_id: str,
+    actor: str,
+    reason: str,
+    idempotency_key: str,
+    lease: leader.Lease,
+    clock: Any = None,
+) -> dict[str, Any]:
+    """Explicit two-phase Scout report acceptance for an already-completed member.
+
+    Validates project/member/Task/latest-Attempt/Verification bindings and
+    delegates the transactional approval + ``report_accepted`` CAS directly to
+    :func:`teamcraft.verification.decide_approval` (never issuing a second
+    ``apply_task_event``).
+    """
+
+    clean_project = _require_non_blank(project_id, "project_id")
+    clean_member = _require_non_blank(member_name, "member_name")
+    clean_ver_id = _require_non_blank(verification_id, "verification_id")
+    clean_actor = _require_non_blank(actor, "actor")
+    clean_reason = _require_non_blank(reason, "reason")
+    clean_key = _require_non_blank(idempotency_key, "idempotency_key")
+
+    with _tx(conn) if conn.in_transaction else storage.transaction(conn, clock=clock):
+        leader.require_project_lease(conn, lease, clean_project, clock=clock)
+        row = conn.execute(
+            "SELECT phase, task_id, attempt_id FROM members WHERE name = ?",
+            (clean_member,),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"member {clean_member!r} is not recorded")
+        phase, task_id, attempt_id = str(row[0]), row[1], row[2]
+        if phase != "completed":
+            raise RuntimeAdapterError(
+                f"member {clean_member!r} is in phase {phase!r}, not 'completed';"
+                f" run `teamctl complete {clean_member}` and `teamctl verify` before --accept-report"
+            )
+        if not task_id or not attempt_id:
+            raise RuntimeAdapterError(
+                f"member {clean_member!r} has no bound Task or Attempt"
+            )
+        task_id_str = str(task_id)
+        attempt_id_str = str(attempt_id)
+        task = domain.get_task(conn, task_id_str)
+        if task.project_id != clean_project:
+            raise ConflictError(
+                f"member {clean_member!r} Task {task.id!r} belongs to another project"
+            )
+        if task.kind != "scout":
+            raise IllegalTransitionError(
+                "ship Tasks require M4 Worktree/Commit/Diff evidence; --accept-report is only for scout Tasks",
+                entity="task",
+                current=task.status,
+                event="report_accepted",
+                reason_code="M4_EVIDENCE_REQUIRED",
+            )
+        attempt = domain.get_attempt(conn, attempt_id_str)
+        if attempt.task_id != task.id:
+            raise ConflictError(
+                f"member {clean_member!r} Attempt {attempt.id!r} does not belong to Task {task.id!r}"
+            )
+        latest_row = conn.execute(
+            "SELECT id FROM attempts WHERE task_id = ? ORDER BY attempt_no DESC LIMIT 1",
+            (task.id,),
+        ).fetchone()
+        if latest_row is None or str(latest_row[0]) != attempt.id:
+            raise ConflictError(
+                f"member {clean_member!r} Attempt {attempt.id!r} is not the latest Attempt for Task {task.id!r}"
+            )
+        if attempt.status != "finished":
+            raise IllegalTransitionError(
+                f"member {clean_member!r} latest Attempt {attempt.id!r} is {attempt.status!r}, not 'finished'",
+                entity="attempt",
+                current=attempt.status,
+                event="report_accepted",
+            )
+        ver = verification.get_verification(conn, clean_ver_id)
+        if (
+            ver.project_id != clean_project
+            or ver.task_id != task.id
+            or ver.attempt_id != attempt.id
+        ):
+            raise ConflictError(
+                f"Verification {ver.id!r} does not match member {clean_member!r} "
+                f"project/Task/Attempt ({clean_project}/{task.id}/{attempt.id})"
+            )
+        prior = conn.execute(
+            "SELECT id FROM approvals WHERE verification_id = ?",
+            (ver.id,),
+        ).fetchone()
+        if prior is None and task.status != "verifying":
+            raise IllegalTransitionError(
+                f"Task {task.id!r} is in status {task.status!r}, not 'verifying';"
+                f" run `teamctl complete {clean_member}` and `teamctl verify` before --accept-report",
+                entity="task",
+                current=task.status,
+                event="report_accepted",
+            )
+        approval = verification.decide_approval(
+            conn,
+            ver.id,
+            decision="accept",
+            actor=clean_actor,
+            reason=clean_reason,
+            idempotency_key=clean_key,
+            lease=lease,
+            clock=clock,
+        )
+        updated_task = domain.get_task(conn, task.id)
+        return {
+            "member": clean_member,
+            "phase": phase,
+            "project_id": clean_project,
+            "task_id": updated_task.id,
+            "task_kind": updated_task.kind,
+            "task_status": updated_task.status,
+            "task_version": updated_task.version,
+            "attempt_id": attempt.id,
+            "verification_id": approval.verification_id,
+            "approval_id": approval.id,
+            "command_id": approval.command_id,
+            "decision": approval.decision,
+            "current": approval.current,
+            "replayed": prior is not None,
+        }
+
+
+def cancel_unoccupied_task(
+    conn: TeamCraftConnection,
+    project_id: str,
+    task_id: str,
+    *,
+    expected_version: int,
+    actor: str,
+    reason: str,
+    idempotency_key: str,
+    lease: leader.Lease,
+    clock: Any = None,
+) -> dict[str, Any]:
+    """Cancel a Task that has zero occupying Attempts, under a project Leader lease.
+
+    Transaction order (CTO frozen spec §2.3):
+    1. Validate project identity, actor, reason, idempotency_key, task_id, expected_version.
+    2. Acquire write transaction and require valid project Leader lease.
+    3. Check idempotency key for exact replay (return original result) or payload conflict.
+    4. Check ALL Attempts of the Task (not only member bindings) and refuse any occupying
+       Attempt (``created``, ``starting``, ``active``, ``unknown``) with recovery guidance.
+    5. Submit and claim durable ``task.cancel.applied`` Command.
+    6. Apply ``domain.apply_task_event(conn, task_id, "user_cancel", expected_version=...)``.
+    7. Append ``task.cancelled`` audit event in the same transaction.
+    8. Confirm Command and commit.
+    """
+
+    clean_project = _require_non_blank(project_id, "project_id")
+    clean_task_id = _require_non_blank(task_id, "task_id")
+    clean_actor = _require_non_blank(actor, "actor")
+    clean_reason = _require_non_blank(reason, "reason")
+    clean_key = _require_non_blank(idempotency_key, "idempotency_key")
+    if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 0:
+        raise ValidationError("expected_version must be a non-negative integer")
+
+    payload = {
+        "action": "cancel",
+        "project_id": clean_project,
+        "task_id": clean_task_id,
+        "task_version": expected_version,
+        "actor": clean_actor,
+        "reason": clean_reason,
+    }
+    payload_json = _canonical_json(payload)
+    evidence_json = _canonical_json({
+        "project_id": clean_project,
+        "task_id": clean_task_id,
+        "task_version": expected_version,
+    })
+
+    with _tx(conn) if conn.in_transaction else storage.transaction(conn, clock=clock):
+        # 2. Fence with project Leader lease inside the write transaction.
+        leader.require_project_lease(conn, lease, clean_project, clock=clock)
+
+        # 3. Check idempotency key for replay or conflict before any mutation.
+        existing_cmd = conn.execute(
+            "SELECT id, kind, state, payload_json, result_json FROM commands WHERE idempotency_key = ?",
+            (clean_key,),
+        ).fetchone()
+        if existing_cmd is not None:
+            cmd_id, cmd_kind, cmd_state, cmd_payload, cmd_result = (
+                str(existing_cmd[0]),
+                str(existing_cmd[1]),
+                str(existing_cmd[2]),
+                str(existing_cmd[3]),
+                existing_cmd[4],
+            )
+            if cmd_kind != KIND_TASK_CANCEL_APPLIED or cmd_payload != payload_json:
+                raise ConflictError(
+                    f"idempotency_key {clean_key!r} is already bound to a different request"
+                )
+            if cmd_state != "confirmed":
+                raise ConflictError(
+                    f"cancel command {cmd_id!r} is in state {cmd_state!r}, not confirmed"
+                )
+            stored = json.loads(str(cmd_result or "{}"))
+            live_task = domain.get_task(conn, clean_task_id)
+            if live_task.project_id != clean_project:
+                raise ConflictError(
+                    f"Task {clean_task_id!r} belongs to another project"
+                )
+            return {
+                "project_id": clean_project,
+                "task_id": live_task.id,
+                "status": live_task.status,
+                "previous_status": stored.get("previous_status"),
+                "previous_version": stored.get("previous_version", expected_version),
+                "version": live_task.version,
+                "attempt_ids": stored.get("attempt_ids", []),
+                "command_id": cmd_id,
+                "kind": cmd_kind,
+                "state": cmd_state,
+                "actor": clean_actor,
+                "reason": clean_reason,
+                "execution": "applied",
+                "replayed": True,
+            }
+
+        # 4. Verify project ownership, version, and check ALL Attempts for occupation.
+        task = domain.get_task(conn, clean_task_id)
+        if task.project_id != clean_project:
+            raise ConflictError(
+                f"Task {clean_task_id!r} belongs to another project"
+            )
+        if task.version != expected_version:
+            raise ConflictError(
+                f"Task {clean_task_id!r} version mismatch: expected {expected_version}, actual {task.version}"
+            )
+        attempt_rows = conn.execute(
+            "SELECT id, attempt_no, status FROM attempts WHERE task_id = ? ORDER BY attempt_no ASC",
+            (clean_task_id,),
+        ).fetchall()
+        occupying = [
+            (str(r[0]), int(r[1]), str(r[2]))
+            for r in attempt_rows
+            if str(r[2]) in _OCCUPYING_ATTEMPT_STATUSES
+        ]
+        if occupying:
+            details = ", ".join(
+                f"{aid} (#{ano}:{astatus})" for aid, ano, astatus in occupying
+            )
+            statuses = {astatus for _, _, astatus in occupying}
+            hints: list[str] = []
+            if "unknown" in statuses:
+                hints.append("reconcile UNKNOWN via `teamctl recovery-request --action reconcile` and `teamctl recovery-reconcile`")
+            if "active" in statuses:
+                hints.append("stop and confirm ACTIVE via `teamctl recovery-cancel`")
+            if "created" in statuses or "starting" in statuses:
+                hints.append("settle CREATED/STARTING via abandon or start_failed before cancelling")
+            raise ConflictError(
+                f"Task {clean_task_id!r} has occupying Attempt(s): {details}; "
+                + "; ".join(hints)
+            )
+        if task.status in {"done", "cancelled", "failed"}:
+            raise IllegalTransitionError(
+                f"Task {clean_task_id!r} is already in terminal status {task.status!r}",
+                entity="task",
+                current=task.status,
+                event="user_cancel",
+            )
+
+        # 5. Submit and claim durable Command.
+        submission = command_core.submit_command(
+            conn,
+            idempotency_key=clean_key,
+            kind=KIND_TASK_CANCEL_APPLIED,
+            payload_json=payload_json,
+            evidence_json=evidence_json,
+            clock=clock,
+        )
+        command = command_core.claim_command(conn, submission.command.id, clock=clock)
+
+        # 6. Apply domain user_cancel with CAS expected_version.
+        updated = domain.apply_task_event(
+            conn,
+            clean_task_id,
+            "user_cancel",
+            expected_version=expected_version,
+            clock=clock,
+        )
+
+        # 7. Append task.cancelled audit event in the same transaction.
+        attempt_ids = [str(r[0]) for r in attempt_rows]
+        latest_attempt_id = attempt_ids[-1] if attempt_ids else None
+        audit_payload = {
+            "command_id": command.id,
+            "task_id": updated.id,
+            "actor": clean_actor,
+            "reason": clean_reason,
+            "previous_status": task.status,
+            "status": updated.status,
+            "previous_version": task.version,
+            "version": updated.version,
+            "attempt_ids": attempt_ids,
+            "latest_attempt_id": latest_attempt_id,
+        }
+        append_event(
+            conn,
+            "task.cancelled",
+            project_id=clean_project,
+            task_id=updated.id,
+            attempt_id=latest_attempt_id,
+            payload_json=_canonical_json(audit_payload),
+            clock=clock,
+        )
+
+        # 8. Confirm Command and commit.
+        confirmed = command_core.confirm_command(
+            conn,
+            command.id,
+            result_json=_canonical_json({
+                "task_id": updated.id,
+                "previous_status": task.status,
+                "status": updated.status,
+                "previous_version": task.version,
+                "version": updated.version,
+                "attempt_ids": attempt_ids,
+            }),
+            clock=clock,
+        )
+        return {
+            "project_id": clean_project,
+            "task_id": updated.id,
+            "status": updated.status,
+            "previous_status": task.status,
+            "previous_version": task.version,
+            "version": updated.version,
+            "attempt_ids": attempt_ids,
+            "command_id": confirmed.id,
+            "kind": confirmed.kind,
+            "state": confirmed.state,
+            "actor": clean_actor,
+            "reason": clean_reason,
+            "execution": "applied",
+            "replayed": False,
+        }

@@ -402,6 +402,188 @@ console.log("topology-node-ok");
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "topology-node-ok")
 
+    @unittest.skipUnless(shutil.which("node"), "node unavailable")
+    def test_terminal_member_phases_52_fixture_and_empty_active_state(self) -> None:
+        topo_path = (NEXT_DIR / "topology.js").resolve()
+        script = f"""
+const assert = require("assert");
+const topo = require({json.dumps(str(topo_path))});
+const now = Date.parse("2026-06-01T12:00:00.000Z");
+const freshObs = "2026-06-01T11:59:50.000Z";
+
+// UI-01 & UI-02: terminal phase overrides fresh working observation, active session, and task status
+for (const phase of ["completed", "released"]) {{
+  for (const taskStatus of ["running", "verifying", "ready", "blocked", "failed", "needs_human"]) {{
+    const m = {{
+      name: phase + "_" + taskStatus,
+      role: "dev",
+      phase,
+      session_state: "active",
+      observation_state: "working",
+      observation_time: freshObs,
+      task_status: taskStatus
+    }};
+    assert.strictEqual(topo.isMemberActive(m, now), false, "expected inactive: " + m.name);
+    const resolved = topo.resolveMemberStatus(m, now);
+    assert.strictEqual(resolved.state, phase);
+    assert.strictEqual(resolved.tone, phase === "completed" ? "ok" : "idle");
+    assert.strictEqual(resolved.pulse, false);
+    assert.strictEqual(resolved.alertKind, null);
+  }}
+}}
+
+// Alert statuses: needs_human / blocked / verifying / failed / error all pulse with matching alertKind
+const alertCases = [
+  {{ member: {{ name: "m_nh", role: "dev", phase: "active", session_state: "idle", task_status: "needs_human" }}, state: "needs_human", tone: "warn", pulse: true, alertKind: "needs_human" }},
+  {{ member: {{ name: "m_blk", role: "dev", phase: "active", session_state: "blocked", task_status: "blocked" }}, state: "blocked", tone: "warn", pulse: true, alertKind: "blocked" }},
+  {{ member: {{ name: "m_ver", role: "dev", phase: "active", session_state: "idle", task_status: "verifying" }}, state: "verifying", tone: "warn", pulse: true, alertKind: "verifying" }},
+  {{ member: {{ name: "m_fail", role: "dev", phase: "active", session_state: "exited", task_status: "failed" }}, state: "failed", tone: "bad", pulse: true, alertKind: "failed" }},
+  {{ member: {{ name: "m_err", role: "dev", phase: "active", session_state: "error", task_status: "running" }}, state: "failed", tone: "bad", pulse: true, alertKind: "failed" }},
+  {{ member: {{ name: "m_work", role: "ceo", phase: "active", session_state: "working", task_status: "running" }}, state: "working", tone: "working", pulse: true, alertKind: null }},
+  {{ member: {{ name: "m_idle", role: "doc", phase: "active", session_state: "idle", task_status: null }}, state: "idle", tone: "idle", pulse: false, alertKind: null }}
+];
+for (const c of alertCases) {{
+  const res = topo.resolveMemberStatus(c.member, now);
+  assert.strictEqual(res.state, c.state, "state mismatch for " + c.member.name);
+  assert.strictEqual(res.tone, c.tone, "tone mismatch for " + c.member.name);
+  assert.strictEqual(res.pulse, c.pulse, "pulse mismatch for " + c.member.name);
+  assert.strictEqual(res.alertKind, c.alertKind, "alertKind mismatch for " + c.member.name);
+}}
+const alertLayout = topo.computeLayout(alertCases.map(c => c.member), {{ nodes: [] }}, {{ activeOnly: true, nowMs: now }});
+const alertByName = new Map(alertLayout.nodes.map(n => [n.name, n]));
+assert.strictEqual(alertByName.get("m_nh").alertKind, "needs_human");
+assert.strictEqual(alertByName.get("m_blk").alertKind, "blocked");
+assert.strictEqual(alertByName.get("m_ver").alertKind, "verifying");
+assert.strictEqual(alertByName.get("m_fail").alertKind, "failed");
+assert.strictEqual(alertByName.get("m_work").alertKind, null);
+assert.strictEqual(alertByName.get("m_work").pulse, true);
+
+// UI-03: 52-member现场模拟夹具 (1 active CEO + 51 historical completed/released)
+const members52 = [
+  {{
+    name: "ceo", role: "ceo", pane_id: "wA:p2", phase: "prompt_submitted",
+    session_state: "active", observation_state: "working", observation_time: freshObs,
+    task_id: "t_ceo", task_title: "Lead project", task_status: "running"
+  }}
+];
+for (let i = 1; i <= 21; i++) {{
+  members52.push({{
+    name: "dev_w_" + i, role: "developer", pane_id: "pw_" + i, from_pane_id: "wA:p2",
+    phase: "completed", read_only: false, session_state: "active",
+    observation_state: "working", observation_time: freshObs,
+    task_id: "tw_" + i, task_title: "Writable " + i, task_status: "verifying"
+  }});
+}}
+for (let i = 1; i <= 21; i++) {{
+  members52.push({{
+    name: "rev_ro_" + i, role: "cto", pane_id: "pro_" + i, from_pane_id: "wA:p2",
+    phase: "completed", read_only: true, session_state: "active",
+    observation_state: "working", observation_time: freshObs,
+    task_id: "tro_" + i, task_title: "Readonly " + i, task_status: "verifying"
+  }});
+}}
+members52.push({{
+  name: "rel_ready_1", role: "tester", pane_id: "pr_0", from_pane_id: "wA:p2",
+  phase: "released", session_state: "exited", task_id: "tr_0", task_status: "ready"
+}});
+for (let i = 1; i <= 8; i++) {{
+  members52.push({{
+    name: "rel_run_" + i, role: "developer", pane_id: "pr_" + i, from_pane_id: "wA:p2",
+    phase: "released", session_state: "active",
+    observation_state: "working", observation_time: freshObs,
+    task_id: "tr_" + i, task_status: "running"
+  }});
+}}
+assert.strictEqual(members52.length, 52);
+
+const activeLayout = topo.computeLayout(members52, {{ nodes: [] }}, {{ activeOnly: true, nowMs: now }});
+assert.strictEqual(activeLayout.totalCount, 52);
+assert.strictEqual(activeLayout.activeCount, 1);
+assert.strictEqual(activeLayout.visibleCount, 1);
+assert.strictEqual(activeLayout.showingFallbackAll, false);
+assert.strictEqual(activeLayout.nodes[0].name, "ceo");
+
+const allLayout = topo.computeLayout(members52, {{ nodes: [] }}, {{ activeOnly: false, nowMs: now }});
+assert.strictEqual(allLayout.totalCount, 52);
+assert.strictEqual(allLayout.activeCount, 1);
+assert.strictEqual(allLayout.visibleCount, 52);
+for (const node of allLayout.nodes) {{
+  if (node.name !== "ceo") {{
+    assert.strictEqual(node.pulse, false, "terminal node must not pulse: " + node.name);
+  }}
+}}
+
+// UI-04: all members explicitly terminal -> activeOnly returns empty (no fallbackAll)
+const allTerminal = [
+  {{ name: "c1", role: "dev", phase: "completed", session_state: "active", observation_state: "working", observation_time: freshObs, task_status: "verifying" }},
+  {{ name: "r1", role: "tester", phase: "released", session_state: "active", observation_state: "working", observation_time: freshObs, task_status: "running" }}
+];
+const emptyLayout = topo.computeLayout(allTerminal, {{ nodes: [] }}, {{ activeOnly: true, nowMs: now }});
+assert.strictEqual(emptyLayout.totalCount, 2);
+assert.strictEqual(emptyLayout.activeCount, 0);
+assert.strictEqual(emptyLayout.visibleCount, 0);
+assert.strictEqual(emptyLayout.showingFallbackAll, false);
+
+// UI-04 render check: empty state includes "Include history" button that switches to history
+function makeEl(tag) {{
+  const el = {{
+    tagName: tag, className: "", textContent: "", hidden: false, children: [],
+    attrs: {{}}, listeners: {{}}, classList: {{ add(){{}}, remove(){{}}, toggle(){{}} }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    append(...items) {{ this.children.push(...items); }},
+    appendChild(item) {{ this.children.push(item); return item; }},
+    replaceChildren(...items) {{ this.children = [...items]; }},
+    addEventListener(ev, fn) {{ (this.listeners[ev] ||= []).push(fn); }},
+    click() {{ for (const fn of (this.listeners.click || [])) fn({{ stopPropagation(){{}} }}); }}
+  }};
+  return el;
+}}
+global.document = {{ createElement: makeEl, createElementNS: (_, t) => makeEl(t) }};
+const state = {{ activeOnly: true, viewMode: "list" }};
+const card = topo.render({{ members: allTerminal, graph: {{ nodes: [] }}, state }});
+function findByClass(node, cls) {{
+  let out = [];
+  const rawCls = (node && (node.className || node.attrs?.class)) || "";
+  if (typeof rawCls === "string" && rawCls.split(" ").includes(cls)) out.push(node);
+  for (const c of (node?.children || [])) out.push(...findByClass(c, cls));
+  return out;
+}}
+const emptyBtns = findByClass(card, "topo-empty-action");
+assert.strictEqual(emptyBtns.length, 1, "expected Include history button in empty state");
+emptyBtns[0].click();
+assert.strictEqual(state.activeOnly, false, "clicking Include history must toggle activeOnly to false");
+
+// Render check for alert cards in both graph and list views
+const graphState = {{ activeOnly: true, viewMode: "graph" }};
+const alertMembers = alertCases.map(c => c.member);
+const graphCard = topo.render({{ members: alertMembers, graph: {{ nodes: [] }}, state: graphState }});
+const alertNodes = findByClass(graphCard, "topo-has-alert");
+assert.strictEqual(alertNodes.length, 5, "expected 5 alert nodes in SVG graph");
+for (const n of alertNodes) {{
+  assert.ok(n.attrs["data-alert-kind"], "expected data-alert-kind attribute");
+  assert.strictEqual(findByClass(n, "topo-pulse-ring").length, 1, "expected pulse ring on alert node");
+  assert.strictEqual(findByClass(n, "topo-alert-pill").length, 1, "expected alert pill on alert node");
+  assert.strictEqual(findByClass(n, "topo-alert-text").length, 1, "expected alert text on alert node");
+}}
+const attentionLegend = findByClass(graphCard, "swatch-attention");
+assert.strictEqual(attentionLegend.length, 1, "expected attention legend swatch");
+
+const listState = {{ activeOnly: true, viewMode: "list" }};
+const listCard = topo.render({{ members: alertMembers, graph: {{ nodes: [] }}, state: listState }});
+assert.strictEqual(findByClass(listCard, "topo-list-alert").length, 5, "expected 5 alert banners in list view");
+assert.strictEqual(findByClass(listCard, "attention-pulse").length, 5, "expected 5 pulsing tags in list view");
+
+console.log("terminal-topo-ok");
+"""
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertEqual(proc.stdout.strip(), "terminal-topo-ok")
+
 
 if __name__ == "__main__":
     unittest.main()

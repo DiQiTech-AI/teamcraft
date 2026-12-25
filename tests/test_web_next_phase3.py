@@ -92,6 +92,45 @@ class Phase3StaticContractTests(unittest.TestCase):
                 self.assertNotIn(bad, text, f"forbidden string {bad!r} in {asset}")
             self.assertIsNone(re.search(r"https?://", text), f"external URL in {asset}")
 
+    def test_member_alert_ux_static_contracts(self) -> None:
+        topo_css = _read_next("topology.css")
+        style_css = _read_next("style.css")
+        app_js = _read_next("app.js")
+        topo_js = _read_next("topology.js")
+
+        for selector in (
+            ".topo-tone-warn .topo-pulse-ring",
+            ".topo-tone-bad .topo-pulse-ring",
+            ".topo-node.topo-tone-warn.topo-has-alert .topo-node-bg",
+            ".topo-node.topo-tone-bad.topo-has-alert .topo-node-bg",
+            ".topo-alert-pill",
+            ".topo-alert-text",
+        ):
+            self.assertIn(selector, topo_css)
+
+        for selector in (
+            ".tag.attention-pulse::before",
+            ".member-alert-hint",
+        ):
+            self.assertIn(selector, style_css)
+
+        zh_start = app_js.index("zh: {")
+        en_start = app_js.index("en: {", zh_start)
+        runtime_start = app_js.index("function readStoredLang()", en_start)
+        zh_block = app_js[zh_start:en_start]
+        en_block = app_js[en_start:runtime_start]
+
+        for key in (
+            "topo.alert.needs_human",
+            "topo.alert.blocked",
+            "topo.alert.verifying",
+            "topo.alert.failed",
+            "topo.legend.attention",
+        ):
+            self.assertIn(f'"{key}":', zh_block, f"expected zh I18N key {key}")
+            self.assertIn(f'"{key}":', en_block, f"expected en I18N key {key}")
+            self.assertIn(f'"{key}"', topo_js, f"expected fallback label for {key}")
+
     def test_i18n_symmetry_placeholders_and_no_runtime_chinese(self) -> None:
         node = shutil.which("node")
         if node is None:
@@ -495,6 +534,372 @@ class Phase3ChromeE2ETests(m306._E2EBase):
         finally:
             server.should_exit = True
             thread.join(timeout=5)
+
+
+@m306.requires_e2e
+class MemberLifecycleChromeE2ETests(m306._E2EBase):
+    """Real isolated Headless Chrome E2E tests for 52-member terminal lifecycle (UI-03, UI-06, UI-07)."""
+
+    project_name = "lifecycle-52"
+    team_id = "team-lifecycle-52"
+
+    def _after_project(self) -> None:
+        with storage.transaction(self.conn):
+            self.conn.execute(
+                "INSERT OR REPLACE INTO runtime_meta (id, team_id, project_root, herdr_session_json, created_at)"
+                " VALUES (1, 'team-lifecycle-52', ?, '{}', 1000)",
+                (str(self.root),),
+            )
+
+        def _seed_member(
+            name: str,
+            role: str,
+            phase: str,
+            read_only: bool,
+            task_status: str,
+            attempt_status: str | None,
+            live_state: str,
+            pane_id: str,
+            from_pane_id: str | None,
+        ) -> None:
+            t = domain.create_task(self.conn, self.project_id, f"{name}: work", description="work")
+            t = domain.apply_task_event(self.conn, t.id, "dependencies_satisfied", expected_version=t.version)
+            aid = None
+            sid = None
+            if attempt_status is not None:
+                att = domain.create_attempt(self.conn, t.id, expected_version=t.version)
+                att = domain.transition_attempt(self.conn, att.id, "start")
+                att = domain.transition_attempt(self.conn, att.id, "activated")
+                sess = domain.register_session(
+                    self.conn, att.id, "codex", native_session_id=f"ns-{name}",
+                    pane_id=pane_id, state="working",
+                )
+                sid = sess.id
+                if attempt_status == "finished":
+                    att = domain.transition_attempt(self.conn, att.id, "finish")
+                elif attempt_status == "unknown":
+                    att = domain.transition_attempt(self.conn, att.id, "runtime_lost")
+                aid = att.id
+                if task_status == "verifying":
+                    t = domain.get_task(self.conn, t.id)
+                    domain.apply_task_event(self.conn, t.id, "worker_reported_done", expected_version=t.version)
+            with storage.transaction(self.conn):
+                self.conn.execute(
+                    "INSERT INTO members ("
+                    " name, role, responsibility, kind, task, ownership_json, read_only, cwd,"
+                    " from_pane_id, pane_id, terminal_id, agent_session_json, agent_args_json,"
+                    " opencode_config_content, direction, start_timeout_ms, phase,"
+                    " prompt_may_have_been_delivered, live_state, error, task_id, attempt_id,"
+                    " session_id, created_at, updated_at"
+                    ") VALUES (?, ?, 'resp', 'codex', 'work', '[]', ?, ?, ?, ?, 't1', NULL, '[]', NULL,"
+                    " 'right', 15000, ?, 1, ?, NULL, ?, ?, ?, 1000, 1000)",
+                    (
+                        name, role, 1 if read_only else 0, str(self.root),
+                        from_pane_id, pane_id, phase, live_state, t.id, aid, sid,
+                    ),
+                )
+
+        # 1 active CEO
+        _seed_member("ceo", "ceo", "prompt_submitted", False, "running", "active", "working", "wA:p2", None)
+        # 21 completed writable
+        for i in range(1, 22):
+            _seed_member(f"dev_w_{i:02d}", "developer", "completed", False, "verifying", "finished", "working", f"pw:{i}", "wA:p2")
+        # 21 completed read-only
+        for i in range(1, 22):
+            _seed_member(f"rev_ro_{i:02d}", "cto", "completed", True, "verifying", "finished", "working", f"pro:{i}", "wA:p2")
+        # 1 released ready no-attempt
+        _seed_member("rel_ready_01", "tester", "released", False, "ready", None, "missing", "pr:0", "wA:p2")
+        # 6 released running finished
+        for i in range(1, 7):
+            _seed_member(f"rel_fin_{i:02d}", "developer", "released", False, "running", "finished", "working", f"prf:{i}", "wA:p2")
+        # 2 released running unknown
+        for i in range(1, 3):
+            _seed_member(f"rel_unk_{i:02d}", "developer", "released", False, "running", "unknown", "working", f"pru:{i}", "wA:p2")
+
+    def _login_next(self) -> None:
+        self.page.open(f"{self.backend.base_url}/static/next/index.html")
+        self.page.wait(
+            "document.getElementById('token') !== null && !document.getElementById('connection').hidden",
+            what="login visible",
+        )
+        self.assertEqual("ok", self.page.rpc("setInput", "#token", self.token))
+        self.page.click_css("#connect-btn")
+        self.page.wait(
+            "document.getElementById('connection').hidden === true && "
+            f"[...document.getElementById('project-select').options].some(o => o.value === {json.dumps(self.project_id)})",
+            what="connected",
+        )
+        self.assertEqual("ok", self.page.rpc("setSelect", "#project-select", self.project_id))
+        self.page.wait(
+            "document.querySelectorAll('.topo-node').length === 1",
+            what="overview topology rendered with 1 active CEO node",
+        )
+
+    def test_52_member_terminal_lifecycle_e2e(self) -> None:
+        self._login_next()
+
+        # Overview KPI = 1, default topology = 1 node ('ceo'), no duplicate nodes
+        kpi_val = self.page.js("document.querySelector('.metrics .metric strong')?.textContent?.trim()")
+        self.assertEqual(kpi_val, "1")
+        topo_names = self.page.js("[...document.querySelectorAll('.topo-node')].map(n => n.getAttribute('data-member'))")
+        self.assertEqual(topo_names, ["ceo"])
+
+        # Toggle topology to Include history -> 52 unique nodes, zero pulse on terminal members
+        self.page.click_css(".topo-controls .topo-btn")
+        self.page.wait(
+            "document.querySelectorAll('.topo-node').length === 52",
+            what="topology include history renders all 52 nodes",
+        )
+        all_names = self.page.js("[...document.querySelectorAll('.topo-node')].map(n => n.getAttribute('data-member'))")
+        self.assertEqual(len(all_names), 52)
+        self.assertEqual(len(set(all_names)), 52)
+        terminal_pulses = self.page.js(
+            "[...document.querySelectorAll('.topo-node')]"
+            ".filter(n => n.getAttribute('data-member') !== 'ceo' && n.querySelector('.topo-pulse-ring'))"
+            ".length"
+        )
+        self.assertEqual(terminal_pulses, 0)
+
+        # Toggle back to Active only -> 1 node
+        self.page.click_css(".topo-controls .topo-btn")
+        self.page.wait(
+            "document.querySelectorAll('.topo-node').length === 1",
+            what="topology back to active only",
+        )
+
+        # Members page: default All = 52, Active only = 1
+        self.page.click_css('#nav button[data-view="agents"]')
+        self.page.wait(
+            "document.querySelectorAll('#main table tbody tr').length === 52",
+            what="members page shows all 52 members by default",
+        )
+        self.page.js("document.querySelectorAll('.segmented-toggle button')[1].click()")
+        self.page.wait(
+            "document.querySelectorAll('#main table tbody tr').length === 1",
+            what="members active filter shows 1 active CEO",
+        )
+        self.page.js("document.querySelectorAll('.segmented-toggle button')[0].click()")
+        self.page.wait(
+            "document.querySelectorAll('#main table tbody tr').length === 52",
+            what="members back to all 52",
+        )
+
+        # Open a terminal member detail modal -> shows lifecycle phase + task status independently
+        self.page.js(
+            "[...document.querySelectorAll('#main table tbody tr button.link')]"
+            ".find(b => b.textContent === 'rel_fin_01').click()"
+        )
+        self.page.wait(
+            "document.getElementById('detail').open === true && "
+            "document.getElementById('detail-body').innerText.includes('生命周期') && "
+            "document.getElementById('detail-body').innerText.includes('已释放')",
+            what="member details shows lifecycle phase",
+        )
+        self.page.click_css("#close")
+
+        # Config Center Tab 1 distinguishes member state vs task state
+        self.page.click_css('#nav button[data-view="config"]')
+        self.page.wait(
+            "__e2e.mainText().includes('已释放') && __e2e.mainText().includes('已完成')",
+            what="config tab 1 shows terminal member labels",
+        )
+
+        # Switch language to EN and refresh -> zero exceptions, zero duplicate nodes
+        self.page.click_css('#lang-switch button[data-lang="en"]')
+        self.page.wait(
+            "__e2e.mainText().includes('Released') && __e2e.mainText().includes('Completed')",
+            what="EN terminal labels rendered",
+        )
+        self.page.click_css('#nav button[data-view="overview"]')
+        self.page.click_css("#refresh")
+        self.page.wait(
+            "document.querySelectorAll('.topo-node').length === 1",
+            what="overview after refresh has 1 active node",
+        )
+        self.assert_no_page_errors()
+
+
+@m306.requires_e2e
+class MemberAlertUxChromeE2ETests(m306._E2EBase):
+    """Real isolated Headless Chrome E2E tests for member alert pulse & bilingual hints."""
+
+    project_name = "member-alert-ux"
+    team_id = "team-alert-ux"
+
+    def _after_project(self) -> None:
+        with storage.transaction(self.conn):
+            self.conn.execute(
+                "INSERT OR REPLACE INTO runtime_meta (id, team_id, project_root, herdr_session_json, created_at)"
+                " VALUES (1, 'team-alert-ux', ?, '{}', 1000)",
+                (str(self.root),),
+            )
+
+        def _seed(
+            name: str,
+            role: str,
+            phase: str,
+            target_task_status: str,
+            live_state: str,
+            pane_id: str,
+            from_pane_id: str | None,
+        ) -> None:
+            t = domain.create_task(self.conn, self.project_id, f"{name} task", description="alert-ux")
+            t = domain.apply_task_event(self.conn, t.id, "dependencies_satisfied", expected_version=t.version)
+            aid = None
+            sid = None
+            if target_task_status in ("running", "verifying"):
+                att = domain.create_attempt(self.conn, t.id, expected_version=t.version)
+                att = domain.transition_attempt(self.conn, att.id, "start")
+                att = domain.transition_attempt(self.conn, att.id, "activated")
+                sess = domain.register_session(
+                    self.conn, att.id, "codex", native_session_id=f"ns-{name}",
+                    pane_id=pane_id, state="working",
+                )
+                aid = att.id
+                sid = sess.id
+                if target_task_status == "verifying":
+                    att = domain.transition_attempt(self.conn, att.id, "finish")
+                    t = domain.get_task(self.conn, t.id)
+                    domain.apply_task_event(self.conn, t.id, "worker_reported_done", expected_version=t.version)
+            elif target_task_status in ("needs_human", "blocked", "failed"):
+                t = domain.apply_task_event(self.conn, t.id, "cloud_review_requested", expected_version=t.version)
+                if target_task_status in ("blocked", "failed"):
+                    t = domain.apply_task_event(
+                        self.conn,
+                        t.id,
+                        "human_reconciled",
+                        expected_version=t.version,
+                        target=target_task_status,
+                    )
+
+            with storage.transaction(self.conn):
+                self.conn.execute(
+                    "INSERT INTO members ("
+                    " name, role, responsibility, kind, task, ownership_json, read_only, cwd,"
+                    " from_pane_id, pane_id, terminal_id, agent_session_json, agent_args_json,"
+                    " opencode_config_content, direction, start_timeout_ms, phase,"
+                    " prompt_may_have_been_delivered, live_state, error, task_id, attempt_id,"
+                    " session_id, created_at, updated_at"
+                    ") VALUES (?, ?, 'resp', 'codex', 'work', '[]', 0, ?, ?, ?, 't1', NULL,"
+                    " '[\"--model\", \"gpt-5.4\", \"--effort\", \"medium\"]', NULL,"
+                    " 'right', 15000, ?, 1, ?, NULL, ?, ?, ?, 1000, 1000)",
+                    (name, role, str(self.root), from_pane_id, pane_id, phase, live_state, t.id, aid, sid),
+                )
+
+        _seed("ceo", "ceo", "prompt_submitted", "running", "working", "p0", None)
+        _seed("dev_confirm", "developer", "active", "needs_human", "idle", "p1", "p0")
+        _seed("dev_fail", "developer", "active", "failed", "exited", "p2", "p0")
+        _seed("dev_block", "tester", "active", "blocked", "blocked", "p3", "p0")
+        _seed("dev_verify", "developer", "active", "verifying", "idle", "p4", "p0")
+        _seed("dev_hist_done", "developer", "completed", "failed", "working", "p5", "p0")
+
+    def _login_next(self) -> None:
+        self.page.open(f"{self.backend.base_url}/static/next/index.html")
+        self.page.wait(
+            "document.getElementById('token') !== null && !document.getElementById('connection').hidden",
+            what="login visible",
+        )
+        self.assertEqual("ok", self.page.rpc("setInput", "#token", self.token))
+        self.page.click_css("#connect-btn")
+        self.page.wait(
+            "document.getElementById('connection').hidden === true && "
+            f"[...document.getElementById('project-select').options].some(o => o.value === {json.dumps(self.project_id)})",
+            what="connected",
+        )
+        self.assertEqual("ok", self.page.rpc("setSelect", "#project-select", self.project_id))
+        self.page.wait(
+            "document.querySelectorAll('.topo-node').length === 5",
+            what="overview topology rendered with 5 active members (working + alerts)",
+        )
+
+    def test_overview_alert_cards_pulse_hints_and_bilingual_e2e(self) -> None:
+        self._login_next()
+
+        # 1. Inspect SVG topology nodes: working + needs_human + failed + blocked + verifying
+        topo_info = self.page.js(
+            "(function(){"
+            "const out = {};"
+            "for (const n of document.querySelectorAll('.topo-node')) {"
+            "  const name = n.getAttribute('data-member');"
+            "  const cfg = n.querySelector('.topo-config-bg')?.getBoundingClientRect();"
+            "  const task = n.querySelector('.topo-task-text')?.getBoundingClientRect();"
+            "  const pill = n.querySelector('.topo-alert-pill')?.getBoundingClientRect();"
+            "  out[name] = {"
+            "    hasPulse: !!n.querySelector('.topo-pulse-ring'),"
+            "    hasAlertClass: n.classList.contains('topo-has-alert'),"
+            "    alertKind: n.getAttribute('data-alert-kind'),"
+            "    alertText: n.querySelector('.topo-alert-text')?.textContent || '',"
+            "    noOverlap: pill && cfg && task ? (cfg.bottom <= task.top + 1 && task.bottom <= pill.top + 1) : true"
+            "  };"
+            "}"
+            "return out;"
+            "})()"
+        )
+        self.assertEqual(set(topo_info.keys()), {"ceo", "dev_confirm", "dev_fail", "dev_block", "dev_verify"})
+        self.assertTrue(topo_info["ceo"]["hasPulse"])
+        self.assertFalse(topo_info["ceo"]["hasAlertClass"])
+        self.assertIsNone(topo_info["ceo"]["alertKind"])
+
+        expected_zh = {
+            "dev_confirm": ("needs_human", "待确认 · 需要人工处理"),
+            "dev_fail": ("failed", "执行失败 · 点击查看详情"),
+            "dev_block": ("blocked", "已阻塞 · 等待处理"),
+            "dev_verify": ("verifying", "待验收确认 · 点击查看"),
+        }
+        for name, (kind, zh_hint) in expected_zh.items():
+            info = topo_info[name]
+            self.assertTrue(info["hasPulse"], f"{name} missing pulse ring")
+            self.assertTrue(info["hasAlertClass"], f"{name} missing topo-has-alert")
+            self.assertEqual(info["alertKind"], kind)
+            self.assertEqual(info["alertText"], zh_hint)
+            self.assertTrue(info["noOverlap"], f"{name} alert pill overlaps config/task row")
+
+        # 2. Verify legend includes attention swatch
+        has_legend = self.page.js("!!document.querySelector('.topo-legend .swatch-attention')")
+        self.assertTrue(has_legend)
+
+        # 3. Verify membersTable on overview: non-terminal alert rows pulse + hint; terminal row does NOT
+        table_info = self.page.js(
+            "(function(){"
+            "const out = {};"
+            "for (const tr of document.querySelectorAll('#main table tbody tr')) {"
+            "  const name = tr.querySelector('button.link')?.textContent?.trim();"
+            "  if (!name) continue;"
+            "  out[name] = {"
+            "    hasPulse: !!tr.querySelector('.tag.attention-pulse'),"
+            "    hint: tr.querySelector('.member-alert-hint')?.textContent || ''"
+            "  };"
+            "}"
+            "return out;"
+            "})()"
+        )
+        for name, (_, zh_hint) in expected_zh.items():
+            self.assertTrue(table_info[name]["hasPulse"], f"table {name} missing attention-pulse")
+            self.assertEqual(table_info[name]["hint"], zh_hint)
+        self.assertFalse(table_info["dev_hist_done"]["hasPulse"], "terminal member must not pulse")
+        self.assertEqual(table_info["dev_hist_done"]["hint"], "", "terminal member must not show alert hint")
+
+        # 4. Switch to List view in topology -> alert banners & pulsing badges rendered
+        self.page.js("document.querySelectorAll('.topo-controls .topo-btn')[2].click()")
+        self.page.wait(
+            "document.querySelectorAll('.topo-list-alert').length === 4",
+            what="topology list view shows 4 alert banners",
+        )
+        # Switch back to Graph view
+        self.page.js("document.querySelectorAll('.topo-controls .topo-btn')[2].click()")
+        self.page.wait(
+            "document.querySelectorAll('.topo-node').length === 5",
+            what="topology back to graph view",
+        )
+
+        # 5. Switch language to EN -> English alert hints in both topology and members table
+        self.page.click_css('#lang-switch button[data-lang="en"]')
+        self.page.wait(
+            "document.querySelector('.topo-node[data-member=\"dev_confirm\"] .topo-alert-text')?.textContent === 'Needs confirmation · Action required' && "
+            "document.querySelector('.topo-node[data-member=\"dev_fail\"] .topo-alert-text')?.textContent === 'Failed · Click for details'",
+            what="EN alert hints rendered in topology",
+        )
+        self.assert_no_page_errors()
 
 
 if __name__ == "__main__":

@@ -1008,6 +1008,30 @@ tbody tr:last-child td {
   animation: status-pulse 1.8s ease-in-out infinite;
 }
 
+.tag.attention-pulse::before {
+  animation: attention-dot-pulse 1.5s ease-in-out infinite;
+}
+
+.member-status-cell {
+  display: grid;
+  gap: 0.22rem;
+  justify-items: start;
+}
+
+.member-alert-hint {
+  font-size: 0.72rem;
+  font-weight: 550;
+  line-height: 1.25;
+}
+
+.member-alert-hint.warn {
+  color: var(--status-warn-fg);
+}
+
+.member-alert-hint.bad {
+  color: var(--status-bad-fg);
+}
+
 .tag.ok {
   color: var(--status-ok-fg);
   background: var(--status-ok-bg);
@@ -1455,6 +1479,15 @@ dialog form {
   50% {
     opacity: 0.45;
     transform: scale(0.82);
+  }
+}
+
+@keyframes attention-dot-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.28;
   }
 }
 

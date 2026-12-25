@@ -227,7 +227,7 @@
   fill: var(--status-idle-fg);
 }
 
-/* Working pulse ring */
+/* Working & attention pulse ring */
 .topo-pulse-ring {
   fill: none;
   stroke: var(--status-working-fg);
@@ -235,6 +235,22 @@
   transform-box: fill-box;
   transform-origin: center;
   animation: topo-pulse 1.9s ease-out infinite;
+}
+
+.topo-tone-warn .topo-pulse-ring {
+  stroke: var(--status-warn-fg);
+}
+
+.topo-tone-bad .topo-pulse-ring {
+  stroke: var(--status-bad-fg);
+}
+
+.topo-node.topo-tone-warn.topo-has-alert .topo-node-bg {
+  animation: topo-alert-breathe 2.2s ease-in-out infinite;
+}
+
+.topo-node.topo-tone-bad.topo-has-alert .topo-node-bg {
+  animation: topo-alert-breathe 1.6s ease-in-out infinite;
 }
 
 @keyframes topo-pulse {
@@ -250,6 +266,46 @@
     opacity: 0;
     transform: scale(2.1);
   }
+}
+
+@keyframes topo-alert-breathe {
+  0%, 100% {
+    stroke-opacity: 1;
+    stroke-width: 1.9;
+  }
+  50% {
+    stroke-opacity: 0.42;
+    stroke-width: 1.25;
+  }
+}
+
+/* Alert hint pill inside SVG card */
+.topo-alert-pill {
+  stroke-width: 1;
+}
+
+.topo-alert-pill.topo-alert-warn {
+  fill: var(--status-warn-bg);
+  stroke: var(--status-warn-border);
+}
+
+.topo-alert-pill.topo-alert-bad {
+  fill: var(--status-bad-bg);
+  stroke: var(--status-bad-border);
+}
+
+.topo-alert-text {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.topo-alert-text.topo-alert-warn {
+  fill: var(--status-warn-fg);
+}
+
+.topo-alert-text.topo-alert-bad {
+  fill: var(--status-bad-fg);
 }
 
 /* Role badges inside SVG */
@@ -404,6 +460,14 @@
   box-shadow: 0 0 0 3px var(--status-working-bg);
 }
 
+.swatch-attention {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--status-warn-fg) 50%, var(--status-bad-fg) 50%);
+  box-shadow: 0 0 0 3px var(--status-warn-bg);
+}
+
 /* Accessible List View */
 .topo-list-wrap {
   max-height: 480px;
@@ -465,6 +529,29 @@
 
 .topo-list-task {
   color: var(--ink-secondary);
+}
+
+.topo-list-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.76rem;
+  font-weight: 600;
+  width: fit-content;
+}
+
+.topo-list-alert.topo-alert-warn {
+  color: var(--status-warn-fg);
+  background: var(--status-warn-bg);
+  border: 1px solid var(--status-warn-border);
+}
+
+.topo-list-alert.topo-alert-bad {
+  color: var(--status-bad-fg);
+  background: var(--status-bad-bg);
+  border: 1px solid var(--status-bad-border);
 }
 
 .topo-list-rels {

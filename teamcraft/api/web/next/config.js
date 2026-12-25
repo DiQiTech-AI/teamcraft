@@ -109,10 +109,17 @@
       );
 
       const stateCell = el("div", null, "block");
-      stateCell.append(
-        el("span", latestState(member), "session-label"),
+      const memberStateRow = el("div", null, "row");
+      memberStateRow.append(
+        el("small", translate("config.members.memberState"), "muted"),
+        el("span", latestState(member), "session-label")
+      );
+      const taskStateRow = el("div", null, "row");
+      taskStateRow.append(
+        el("small", translate("config.members.taskState"), "muted"),
         status(member.task_status)
       );
+      stateCell.append(memberStateRow, taskStateRow);
 
       const modelCell = el("div", null, "block");
       modelCell.append(el("code", member.configured_model || translate("common.unreported")));

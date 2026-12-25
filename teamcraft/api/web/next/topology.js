@@ -6,8 +6,8 @@
 
   const SVG_NS = ["http", "://www.w3.org/2000/svg"].join("");
 
-  const NODE_W = 232;
-  const NODE_H = 104;
+  const NODE_W = 256;
+  const NODE_H = 122;
   const H_GAP = 44;
   const V_GAP = 72;
   const PAD_X = 36;
@@ -26,11 +26,12 @@
     custom: { key: "custom", label: "Custom", order: 6 }
   };
 
+  const TERMINAL_MEMBER_PHASES = new Set(["completed", "released"]);
   const ACTIVE_STATES = new Set([
-    "working", "active", "running", "idle", "starting", "sending", "blocked", "verifying"
+    "working", "active", "running", "idle", "starting", "sending", "blocked", "verifying", "needs_human", "failed"
   ]);
   const ACTIVE_TASK_STATES = new Set([
-    "running", "verifying", "ready", "blocked", "needs_human"
+    "running", "verifying", "ready", "blocked", "needs_human", "failed"
   ]);
 
   const FALLBACK_LABELS = {
@@ -45,6 +46,8 @@
     "topo.view.graph": "Graph view",
     "topo.view.list": "List view",
     "topo.empty": "No registered members yet",
+    "topo.emptyActive": "No active members",
+    "topo.action.showHistory": "Include history",
     "topo.unlinkedTask": "No linked task",
     "topo.unconfigured": "Unconfigured",
     "topo.svgAria": "Team member status and relationship topology",
@@ -52,6 +55,11 @@
     "topo.legend.depSatisfied": "Dependency met",
     "topo.legend.depWaiting": "Waiting upstream",
     "topo.legend.working": "Working",
+    "topo.legend.attention": "Attention / Failed",
+    "topo.alert.needs_human": "Needs confirmation · Action required",
+    "topo.alert.blocked": "Blocked · Needs attention",
+    "topo.alert.verifying": "Awaiting verification · Click to review",
+    "topo.alert.failed": "Failed · Click for details",
     "topo.list.spawnedBy": "Spawned by",
     "topo.list.spawns": "Spawns",
     "topo.list.dependsOn": "Depends on",
@@ -105,7 +113,7 @@
   }
 
   function isMemberActive(member, nowMs) {
-    if (!member) return false;
+    if (!member || TERMINAL_MEMBER_PHASES.has(member.phase)) return false;
     const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
     if (member.observation_time) {
       const obsMs = Date.parse(member.observation_time);
@@ -115,10 +123,19 @@
     }
     if (ACTIVE_STATES.has(member.session_state)) return true;
     if (ACTIVE_TASK_STATES.has(member.task_status)) return true;
+    if (member.phase === "failed") return true;
     return false;
   }
 
   function resolveMemberStatus(member, nowMs) {
+    if (TERMINAL_MEMBER_PHASES.has(member?.phase)) {
+      return {
+        state: member.phase,
+        tone: member.phase === "completed" ? "ok" : "idle",
+        pulse: false,
+        alertKind: null
+      };
+    }
     const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
     let liveState = null;
     if (member && member.observation_time) {
@@ -128,22 +145,33 @@
       }
     }
     const raw = liveState || member?.session_state || member?.task_status || member?.phase || "idle";
-    if (member?.task_status === "needs_human" || raw === "needs_human" || raw === "blocked") {
-      return { state: member?.task_status === "needs_human" ? "needs_human" : raw, tone: "warn", pulse: false };
-    }
     if (raw === "failed" || raw === "error" || member?.task_status === "failed") {
-      return { state: "failed", tone: "bad", pulse: false };
+      return { state: "failed", tone: "bad", pulse: true, alertKind: "failed" };
+    }
+    if (member?.task_status === "needs_human" || raw === "needs_human") {
+      return { state: "needs_human", tone: "warn", pulse: true, alertKind: "needs_human" };
+    }
+    if (member?.task_status === "blocked" || raw === "blocked") {
+      return { state: "blocked", tone: "warn", pulse: true, alertKind: "blocked" };
+    }
+    if (member?.task_status === "verifying" || raw === "verifying") {
+      return { state: "verifying", tone: "warn", pulse: true, alertKind: "verifying" };
     }
     if (raw === "working" || raw === "active" || raw === "running" || raw === "starting") {
-      return { state: raw, tone: "working", pulse: true };
+      return { state: raw, tone: "working", pulse: true, alertKind: null };
     }
     if (raw === "done" || raw === "completed" || raw === "ready_to_merge") {
-      return { state: raw, tone: "ok", pulse: false };
+      return { state: raw, tone: "ok", pulse: false, alertKind: null };
     }
     if (raw === "exited" || raw === "missing" || raw === "unknown" || raw === "cancelled") {
-      return { state: raw, tone: "idle", pulse: false };
+      return { state: raw, tone: "idle", pulse: false, alertKind: null };
     }
-    return { state: raw, tone: "idle", pulse: false };
+    return { state: raw, tone: "idle", pulse: false, alertKind: null };
+  }
+
+  function alertMessageFor(alertKind, tr) {
+    if (!alertKind) return "";
+    return tr("topo.alert." + alertKind);
   }
 
   function clipText(value, maxChars) {
@@ -188,9 +216,14 @@
     if (activeOnly) {
       if (activeList.length > 0) {
         visible = activeList;
-      } else if (fallbackAllIfEmpty && allMembers.length > 0) {
-        visible = allMembers.slice();
-        showingFallbackAll = true;
+      } else if (fallbackAllIfEmpty) {
+        const nonTerminalFallback = allMembers.filter(m => !TERMINAL_MEMBER_PHASES.has(m.phase));
+        if (nonTerminalFallback.length > 0) {
+          visible = nonTerminalFallback;
+          showingFallbackAll = true;
+        } else {
+          visible = [];
+        }
       } else {
         visible = [];
       }
@@ -465,6 +498,7 @@
           statusKey: st.state,
           statusTone: st.tone,
           pulse: st.pulse,
+          alertKind: st.alertKind,
           layer: rowIdx,
           isolated: isolatedSet.has(name),
           x,
@@ -604,7 +638,14 @@
     const ul = domEl("ul", "topo-list");
     for (const nodeItem of layout.nodes) {
       const m = nodeItem.member;
-      const li = domEl("li", "topo-list-item topo-tone-" + nodeItem.statusTone);
+      const li = domEl(
+        "li",
+        "topo-list-item topo-tone-" + nodeItem.statusTone +
+          (nodeItem.alertKind ? " topo-has-alert" : "")
+      );
+      if (nodeItem.alertKind) {
+        li.setAttribute("data-alert-kind", nodeItem.alertKind);
+      }
 
       const header = domEl("div", "topo-list-head");
       const left = domEl("div", "topo-list-id");
@@ -618,7 +659,11 @@
       const statusText = typeof labelOfStatus === "function"
         ? labelOfStatus(nodeItem.statusKey)
         : nodeItem.statusKey;
-      const tag = domEl("span", "tag " + nodeItem.statusTone, statusText);
+      const tag = domEl(
+        "span",
+        "tag " + nodeItem.statusTone + (nodeItem.alertKind ? " attention-pulse" : ""),
+        statusText
+      );
       header.append(left, tag);
 
       const meta = domEl("div", "topo-list-meta");
@@ -626,6 +671,10 @@
         domEl("code", "topo-list-config", buildConfigPillText(m, tr)),
         domEl("span", "topo-list-task", m.task_title || m.task || tr("topo.unlinkedTask"))
       );
+
+      const alertBanner = nodeItem.alertKind
+        ? domEl("div", "topo-list-alert topo-alert-" + nodeItem.statusTone, alertMessageFor(nodeItem.alertKind, tr))
+        : null;
 
       const spawnedBy = layout.edges.filter(e => e.kind === "spawn" && e.target === m.name).map(e => e.source);
       const spawns = layout.edges.filter(e => e.kind === "spawn" && e.source === m.name).map(e => e.target);
@@ -645,7 +694,11 @@
         rels.append(domEl("span", "muted", tr("topo.list.noLinks")));
       }
 
-      li.append(header, meta, rels);
+      if (alertBanner) {
+        li.append(header, alertBanner, meta, rels);
+      } else {
+        li.append(header, meta, rels);
+      }
       ul.append(li);
     }
     wrap.append(ul);
@@ -717,6 +770,7 @@
     addLegendItem("swatch-dep-ok", tr("topo.legend.depSatisfied"));
     addLegendItem("swatch-dep-wait", tr("topo.legend.depWaiting"));
     addLegendItem("swatch-working", tr("topo.legend.working"));
+    addLegendItem("swatch-attention", tr("topo.legend.attention"));
 
     cardEl.append(head, bodySlot, legend);
 
@@ -767,7 +821,21 @@
 
       if (!layout.nodes.length) {
         const emptyBox = domEl("div", "empty-state");
-        emptyBox.append(domEl("span", "empty-state-mark", "—"), domEl("p", "", tr("topo.empty")));
+        if (state.activeOnly && layout.totalCount > 0) {
+          const showAllBtn = domEl("button", "ghost topo-btn topo-empty-action", tr("topo.action.showHistory"));
+          showAllBtn.type = "button";
+          showAllBtn.addEventListener("click", () => {
+            state.activeOnly = false;
+            draw();
+          });
+          emptyBox.append(
+            domEl("span", "empty-state-mark", "—"),
+            domEl("p", "", tr("topo.emptyActive")),
+            showAllBtn
+          );
+        } else {
+          emptyBox.append(domEl("span", "empty-state-mark", "—"), domEl("p", "", tr("topo.empty")));
+        }
         bodySlot.append(emptyBox);
         return;
       }
@@ -855,14 +923,18 @@
       for (const nodeItem of layout.nodes) {
         const m = nodeItem.member;
         const statusText = labelOfStatus(nodeItem.statusKey) || nodeItem.statusKey;
+        const alertText = nodeItem.alertKind ? alertMessageFor(nodeItem.alertKind, tr) : "";
         const g = svgEl("g", {
           class: "topo-node topo-tone-" + nodeItem.statusTone +
+            (nodeItem.alertKind ? " topo-has-alert" : "") +
             (state.selectedName === m.name ? " topo-selected" : ""),
           transform: "translate(" + nodeItem.x + " " + nodeItem.y + ")",
           tabindex: "0",
           role: "button",
-          "aria-label": nodeItem.roleLabel + " " + m.name + " · " + statusText,
-          "data-member": m.name
+          "aria-label": nodeItem.roleLabel + " " + m.name + " · " + statusText +
+            (alertText ? " · " + alertText : ""),
+          "data-member": m.name,
+          "data-alert-kind": nodeItem.alertKind || null
         });
 
         // Card background
@@ -922,7 +994,7 @@
           class: "topo-member-name",
           x: 28 + badgeW + 7,
           y: 25
-        }, clipText(m.name, 14)));
+        }, clipText(m.name, 15)));
 
         g.appendChild(svgEl("text", {
           class: "topo-status-text",
@@ -935,33 +1007,51 @@
         g.appendChild(svgEl("rect", {
           class: "topo-config-bg",
           x: 14,
-          y: 38,
+          y: 36,
           width: nodeItem.w - 28,
-          height: 24,
+          height: 22,
           rx: 6
         }));
         g.appendChild(svgEl("text", {
           class: "topo-config-text",
           x: 21,
-          y: 53.5
-        }, clipText(buildConfigPillText(m, tr), 30)));
+          y: 50.5
+        }, clipText(buildConfigPillText(m, tr), 32)));
 
         // Bottom row: current task title + task status label
+        const taskY = nodeItem.alertKind ? 75 : 86;
         const taskTitle = m.task_title || m.task || tr("topo.unlinkedTask");
         const taskStatusText = m.task_status ? (labelOfStatus(m.task_status) || m.task_status) : "";
         g.appendChild(svgEl("text", {
           class: "topo-task-text",
           x: 15,
-          y: 84
-        }, clipText(taskTitle, taskStatusText ? 18 : 28)));
+          y: taskY
+        }, clipText(taskTitle, taskStatusText ? 20 : 30)));
 
         if (taskStatusText) {
           g.appendChild(svgEl("text", {
             class: "topo-task-status",
             x: nodeItem.w - 12,
-            y: 84,
+            y: taskY,
             "text-anchor": "end"
           }, clipText(taskStatusText, 10)));
+        }
+
+        // Alert hint bar for attention / failure states (zero overlap with config/task rows)
+        if (nodeItem.alertKind && alertText) {
+          g.appendChild(svgEl("rect", {
+            class: "topo-alert-pill topo-alert-" + nodeItem.statusTone,
+            x: 14,
+            y: 86,
+            width: nodeItem.w - 28,
+            height: 24,
+            rx: 5
+          }));
+          g.appendChild(svgEl("text", {
+            class: "topo-alert-text topo-alert-" + nodeItem.statusTone,
+            x: 22,
+            y: 101.5
+          }, clipText(alertText, 40)));
         }
 
         const activate = () => {
@@ -1079,7 +1169,7 @@
     return cardEl;
   }
 
-  const api = { computeLayout, render };
+  const api = { computeLayout, render, isMemberActive, resolveMemberStatus };
   if (typeof root !== "undefined" && root) {
     root.teamTopology = api;
   }

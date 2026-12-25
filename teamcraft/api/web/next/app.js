@@ -132,7 +132,8 @@ const I18N = {
       acknowledged:"已确认", processed:"已处理", blocked:"阻塞", failed:"失败",
       unknown:"未知", missing:"未发现", ready:"就绪", verifying:"待验收",
       ready_to_merge:"等待合并", needs_human:"需要人工处理", cancelled:"已取消",
-      exited:"已退出", sending:"投递中", starting:"启动中", finished:"已结束"
+      exited:"已退出", sending:"投递中", starting:"启动中", finished:"已结束",
+      released:"已释放"
     },
     "common.none": "无",
     "common.yes": "是",
@@ -158,6 +159,7 @@ const I18N = {
     "members.filter.count": "显示 {shown} / {total} 名成员",
     "members.filter.empty": "没有匹配当前筛选条件的成员",
     "member.field.role": "角色",
+    "member.field.phase": "生命周期",
     "member.field.responsibility": "职责",
     "member.field.sessionState": "会话状态",
     "member.field.observedAt": "观测时间",
@@ -235,6 +237,8 @@ const I18N = {
     "topo.view.graph": "图形视图",
     "topo.view.list": "列表视图",
     "topo.empty": "暂无已登记的成员",
+    "topo.emptyActive": "暂无活跃成员",
+    "topo.action.showHistory": "包含历史",
     "topo.unlinkedTask": "未关联任务",
     "topo.unconfigured": "未配置",
     "topo.svgAria": "团队成员实时状态与关系拓扑图",
@@ -242,6 +246,11 @@ const I18N = {
     "topo.legend.depSatisfied": "已满足依赖",
     "topo.legend.depWaiting": "等待前置依赖",
     "topo.legend.working": "工作中",
+    "topo.legend.attention": "待确认 / 失败",
+    "topo.alert.needs_human": "待确认 · 需要人工处理",
+    "topo.alert.blocked": "已阻塞 · 等待处理",
+    "topo.alert.verifying": "待验收确认 · 点击查看",
+    "topo.alert.failed": "执行失败 · 点击查看详情",
     "topo.list.spawnedBy": "派工来源",
     "topo.list.spawns": "派工目标",
     "topo.list.dependsOn": "前置依赖",
@@ -359,6 +368,8 @@ const I18N = {
     "config.members.empty": "暂无已登记成员",
     "config.members.col.member": "角色与成员",
     "config.members.col.status": "运行状态",
+    "config.members.memberState": "成员",
+    "config.members.taskState": "任务",
     "config.members.col.harness": "运行框架",
     "config.members.col.configuredModel": "配置模型",
     "config.members.col.provider": "供应商",
@@ -559,7 +570,8 @@ const I18N = {
       acknowledged:"Acknowledged", processed:"Processed", blocked:"Blocked", failed:"Failed",
       unknown:"Unknown", missing:"Missing", ready:"Ready", verifying:"Verifying",
       ready_to_merge:"Ready to Merge", needs_human:"Needs Human", cancelled:"Cancelled",
-      exited:"Exited", sending:"Sending", starting:"Starting", finished:"Finished"
+      exited:"Exited", sending:"Sending", starting:"Starting", finished:"Finished",
+      released:"Released"
     },
     "common.none": "None",
     "common.yes": "Yes",
@@ -585,6 +597,7 @@ const I18N = {
     "members.filter.count": "Showing {shown} of {total} members",
     "members.filter.empty": "No members match the current filter",
     "member.field.role": "Role",
+    "member.field.phase": "Lifecycle Phase",
     "member.field.responsibility": "Responsibility",
     "member.field.sessionState": "Session State",
     "member.field.observedAt": "Observed At",
@@ -662,6 +675,8 @@ const I18N = {
     "topo.view.graph": "Graph view",
     "topo.view.list": "List view",
     "topo.empty": "No registered members yet",
+    "topo.emptyActive": "No active members",
+    "topo.action.showHistory": "Include history",
     "topo.unlinkedTask": "No linked task",
     "topo.unconfigured": "Unconfigured",
     "topo.svgAria": "Team member status and relationship topology",
@@ -669,6 +684,11 @@ const I18N = {
     "topo.legend.depSatisfied": "Dependency met",
     "topo.legend.depWaiting": "Waiting upstream",
     "topo.legend.working": "Working",
+    "topo.legend.attention": "Attention / Failed",
+    "topo.alert.needs_human": "Needs confirmation · Action required",
+    "topo.alert.blocked": "Blocked · Needs attention",
+    "topo.alert.verifying": "Awaiting verification · Click to review",
+    "topo.alert.failed": "Failed · Click for details",
     "topo.list.spawnedBy": "Spawned by",
     "topo.list.spawns": "Spawns",
     "topo.list.dependsOn": "Depends on",
@@ -786,6 +806,8 @@ const I18N = {
     "config.members.empty": "No registered members",
     "config.members.col.member": "Role & Member",
     "config.members.col.status": "Status",
+    "config.members.memberState": "Member",
+    "config.members.taskState": "Task",
     "config.members.col.harness": "Harness",
     "config.members.col.configuredModel": "Configured Model",
     "config.members.col.provider": "Provider",
@@ -1197,17 +1219,24 @@ async function allPages(path, key="items") {
     offset += page[key].length;
   }
 }
-function latestState(m) {
+const TERMINAL_MEMBER_PHASES = new Set(["completed", "released"]);
+function observedSessionState(m) {
+  if (!m) return t("state.unobserved");
   if (m.observation_time && Date.now()-Date.parse(m.observation_time)<60000)
     return labelOf(m.observation_state) || m.observation_state;
   const saved = m.observation_time ? m.observation_state : m.session_state;
   return saved ? t("state.history", {state: labelOf(saved) || saved}) : t("state.unobserved");
 }
+function latestState(m) {
+  if (m && TERMINAL_MEMBER_PHASES.has(m.phase))
+    return labelOf(m.phase) || m.phase;
+  return observedSessionState(m);
+}
 function memberDetails(m) {
   const tokens = m.usage?.dimensions.total_tokens;
   const elapsed = m.started_at ? Math.floor(((m.finished_at ? Date.parse(m.finished_at) : Date.now())-Date.parse(m.started_at))/1000) : null;
   modal(m.name,fields([
-    [t("member.field.role"),roleBadge(m.role)],[t("member.field.responsibility"),m.responsibility],[t("member.field.sessionState"),latestState(m)],
+    [t("member.field.role"),roleBadge(m.role)],[t("member.field.phase"),labelOf(m.phase) || m.phase],[t("member.field.responsibility"),m.responsibility],[t("member.field.sessionState"),observedSessionState(m)],
     [t("member.field.observedAt"),date(m.observation_time || m.last_observed_at)],[t("member.field.task"),m.task_title || m.task],
     [t("member.field.taskStatus"),labelOf(m.task_status) || m.task_status],[t("member.field.attemptStatus"),labelOf(m.attempt_status) || m.attempt_status],
     [t("member.field.lastReport"),date(m.last_report_at)],[t("member.field.kind"),m.kind],[t("member.field.provider"),m.provider],
@@ -1219,13 +1248,42 @@ function memberDetails(m) {
   ]));
 }
 function isMemberActive(m) {
-  const activeStates = ["working","active","running","idle","starting","sending","blocked","verifying"];
+  if (!m || TERMINAL_MEMBER_PHASES.has(m.phase)) return false;
+  const activeStates = ["working","active","running","idle","starting","sending","blocked","verifying","needs_human","failed"];
   if (m.observation_time && Date.now() - Date.parse(m.observation_time) < 60000) {
     if (activeStates.includes(m.observation_state)) return true;
   }
   if (activeStates.includes(m.session_state)) return true;
-  if (["running","verifying","ready","blocked","needs_human"].includes(m.task_status)) return true;
+  if (["running","verifying","ready","blocked","needs_human","failed"].includes(m.task_status)) return true;
+  if (m.phase === "failed") return true;
   return false;
+}
+function memberAlertInfo(m) {
+  if (!m || TERMINAL_MEMBER_PHASES.has(m.phase)) return null;
+  const obsFresh = m.observation_time && Date.now() - Date.parse(m.observation_time) < 60000;
+  const raw = (obsFresh && m.observation_state) || m.session_state || m.task_status || m.phase || "";
+  if (raw === "failed" || raw === "error" || m.task_status === "failed") {
+    return { kind: "failed", tone: "bad", text: t("topo.alert.failed") };
+  }
+  if (m.task_status === "needs_human" || raw === "needs_human") {
+    return { kind: "needs_human", tone: "warn", text: t("topo.alert.needs_human") };
+  }
+  if (m.task_status === "blocked" || raw === "blocked") {
+    return { kind: "blocked", tone: "warn", text: t("topo.alert.blocked") };
+  }
+  if (m.task_status === "verifying" || raw === "verifying") {
+    return { kind: "verifying", tone: "warn", text: t("topo.alert.verifying") };
+  }
+  return null;
+}
+function memberTaskStatusCell(m) {
+  const alert = memberAlertInfo(m);
+  if (!alert) return status(m.task_status);
+  const box = el("div", null, "member-status-cell");
+  const badge = status(m.task_status || alert.kind);
+  badge.classList.add("attention-pulse");
+  box.append(badge, el("small", alert.text, "member-alert-hint " + alert.tone));
+  return box;
 }
 function membersTable(members, emptyMessage) {
   return table([
@@ -1236,7 +1294,7 @@ function membersTable(members, emptyMessage) {
     roleBadge(m.role),
     el("span",latestState(m),"session-label"),
     el("span",m.task_title || t("members.unlinkedTask"),"task-preview"),
-    status(m.task_status),
+    memberTaskStatusCell(m),
     el("code",m.model || t("common.unreported")),
     effortBadge(m.reasoning_effort),
     date(m.last_report_at)
@@ -1270,7 +1328,7 @@ function membersPanel(members) {
       if (memberScope === "active" && !isMemberActive(m)) return false;
       if (!q) return true;
       const hay = [
-        m.name, m.role, normalizeRole(m.role).label, m.model, m.configured_model,
+        m.name, m.role, normalizeRole(m.role).label, m.phase, labelOf(m.phase), m.model, m.configured_model,
         m.reasoning_effort, m.task_title, m.task, m.task_status, labelOf(m.task_status)
       ].filter(Boolean).join(" ").toLowerCase();
       return hay.includes(q);
@@ -1343,6 +1401,7 @@ function relativeTime(iso) {
   return t("overview.feed.daysAgo", {n: Math.floor(hours / 24)});
 }
 function memberLiveBucket(m) {
+  if (!m || TERMINAL_MEMBER_PHASES.has(m.phase)) return "other";
   const obsFresh = m.observation_time && Date.now() - Date.parse(m.observation_time) < 60000;
   const st = (obsFresh && m.observation_state) || m.session_state || m.task_status || "";
   if (m.task_status === "needs_human" || st === "blocked" || st === "needs_human") return "blocked";

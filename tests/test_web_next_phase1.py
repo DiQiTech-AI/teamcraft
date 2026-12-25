@@ -251,6 +251,131 @@ console.log("roles-ok");
         self.assertIn("value instanceof Node", block)
         self.assertIn("dd.append(value)", block)
 
+    @unittest.skipUnless(shutil.which("node"), "node unavailable")
+    def test_terminal_member_lifecycle_ui01_ui02_ui06(self) -> None:
+        i18n_start = self.js.index("const I18N = {")
+        i18n_end = self.js.index("function readStoredLang()", i18n_start)
+        i18n_src = self.js[i18n_start:i18n_end]
+
+        term_start = self.js.index("const TERMINAL_MEMBER_PHASES = new Set(")
+        term_end = self.js.index("function membersTable(", term_start)
+        term_src = self.js[term_start:term_end]
+
+        bucket_start = self.js.index("function memberLiveBucket(m)")
+        bucket_end = self.js.index("function findMemberForActivity(", bucket_start)
+        bucket_src = self.js[bucket_start:bucket_end]
+
+        script = (
+            i18n_src
+            + "\nlet lang = 'zh';\n"
+            + "function t(key, vars) {\n"
+            + "  let s = I18N[lang][key] ?? I18N.zh[key] ?? key;\n"
+            + "  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll('{' + k + '}', String(v));\n"
+            + "  return s;\n"
+            + "}\n"
+            + "function labelOf(k) { return I18N[lang].labels[k] || I18N.zh.labels[k] || k || ''; }\n"
+            + "function roleBadge(r) { return String(r || ''); }\n"
+            + "function effortBadge(e) { return String(e || ''); }\n"
+            + "function date(v) { return v || ''; }\n"
+            + "let capturedModal = null;\n"
+            + "function fields(pairs) { return pairs; }\n"
+            + "function modal(title, body) { capturedModal = { title, body }; }\n"
+            + term_src + "\n"
+            + bucket_src + "\n"
+            + """
+const assert = require('assert');
+const freshIso = new Date().toISOString();
+
+// UI-01: completed/released x running/verifying/ready x fresh working observation + active session -> inactive
+for (const phase of ['completed', 'released']) {
+  for (const taskStatus of ['running', 'verifying', 'ready']) {
+    const m = {
+      name: phase + '_' + taskStatus,
+      role: 'dev',
+      phase,
+      task_status: taskStatus,
+      attempt_status: 'finished',
+      session_state: 'active',
+      observation_state: 'working',
+      observation_time: freshIso,
+    };
+    assert.strictEqual(isMemberActive(m), false, 'must be inactive: ' + m.name);
+    assert.strictEqual(memberLiveBucket(m), 'other', 'must not be working/blocked: ' + m.name);
+  }
+}
+
+// UI-02: terminal phase + blocked/failed/needs_human -> terminal phase takes precedence, task_status independent
+for (const phase of ['completed', 'released']) {
+  for (const taskStatus of ['blocked', 'failed', 'needs_human']) {
+    const m = {
+      name: phase + '_' + taskStatus,
+      role: 'dev',
+      phase,
+      task_status: taskStatus,
+      attempt_status: 'failed',
+      session_state: 'blocked',
+      observation_state: 'blocked',
+      observation_time: freshIso,
+    };
+    assert.strictEqual(isMemberActive(m), false);
+    assert.strictEqual(memberLiveBucket(m), 'other');
+    lang = 'zh';
+    assert.strictEqual(latestState(m), phase === 'completed' ? '已完成' : '已释放');
+    lang = 'en';
+    assert.strictEqual(latestState(m), phase === 'completed' ? 'Completed' : 'Released');
+  }
+}
+
+// Non-terminal active member stays active
+const activeCeo = {
+  name: 'ceo',
+  role: 'ceo',
+  phase: 'prompt_submitted',
+  task_status: 'running',
+  attempt_status: 'active',
+  session_state: 'active',
+  observation_state: 'working',
+  observation_time: freshIso,
+};
+assert.strictEqual(isMemberActive(activeCeo), true);
+assert.strictEqual(memberLiveBucket(activeCeo), 'working');
+
+// UI-06: memberDetails shows independent lifecycle phase, session observation, task status, attempt status
+for (const testLang of ['zh', 'en']) {
+  lang = testLang;
+  capturedModal = null;
+  memberDetails({
+    name: 'hist_dev',
+    role: 'developer',
+    phase: 'released',
+    responsibility: 'impl',
+    observation_state: 'working',
+    observation_time: freshIso,
+    task_title: 'Legacy task',
+    task_status: 'verifying',
+    attempt_status: 'finished',
+    start_timeout_ms: 15000,
+    read_only: false,
+  });
+  assert.ok(capturedModal);
+  const kv = new Map(capturedModal.body);
+  assert.strictEqual(kv.get(t('member.field.phase')), labelOf('released'));
+  assert.strictEqual(kv.get(t('member.field.sessionState')), labelOf('working'));
+  assert.strictEqual(kv.get(t('member.field.taskStatus')), labelOf('verifying'));
+  assert.strictEqual(kv.get(t('member.field.attemptStatus')), labelOf('finished'));
+}
+console.log('terminal-ui-ok');
+"""
+        )
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertEqual(proc.stdout.strip(), "terminal-ui-ok")
+
 
 if __name__ == "__main__":
     unittest.main()
