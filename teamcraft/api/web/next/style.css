@@ -1347,12 +1347,25 @@ dialog#detail {
 dialog#detail[open] {
   display: flex;
   flex-direction: column;
-  animation: drawer-in 0.14s ease-out;
+  animation: drawer-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 dialog#detail::backdrop {
   background: var(--surface-backdrop);
   backdrop-filter: blur(2px);
+}
+
+dialog#detail[open]::backdrop {
+  animation: backdrop-in 0.2s ease-out forwards;
+}
+
+dialog#detail.closing {
+  pointer-events: none;
+  animation: drawer-out 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+dialog#detail.closing::backdrop {
+  animation: backdrop-out 0.18s ease-in forwards;
 }
 
 dialog#detail .dialog-head {
@@ -1484,10 +1497,63 @@ dialog form {
 
 @keyframes drawer-in {
   from {
-    opacity: 0.2;
+    transform: translateX(100%);
+    opacity: 0.4;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes drawer-out {
+  from {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(100%);
+    opacity: 0.4;
+  }
+}
+
+@keyframes backdrop-in {
+  from {
+    opacity: 0;
   }
   to {
     opacity: 1;
+  }
+}
+
+@keyframes backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes drawer-in-reduced {
+  from {
+    transform: translateX(28px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes drawer-out-reduced {
+  from {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(28px);
+    opacity: 0;
   }
 }
 
@@ -2200,7 +2266,22 @@ section.stage.card {
     transition-duration: 0.01ms !important;
   }
 
-  dialog#detail[open],
+  dialog#detail[open] {
+    animation: drawer-in-reduced 0.18s ease-out forwards;
+  }
+
+  dialog#detail[open]::backdrop {
+    animation: backdrop-in 0.16s ease-out forwards;
+  }
+
+  dialog#detail.closing {
+    animation: drawer-out-reduced 0.15s ease-in forwards;
+  }
+
+  dialog#detail.closing::backdrop {
+    animation: backdrop-out 0.15s ease-in forwards;
+  }
+
   .toast {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

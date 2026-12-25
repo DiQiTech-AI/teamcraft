@@ -1233,6 +1233,10 @@ let priceConflict = false;
 let configTab = "members";
 let probeExpiryTimer = null;
 let lastFocusedBeforeModal = null;
+let drawerClosing = false;
+let drawerCloseTimer = null;
+let drawerCloseAnimHandler = null;
+let drawerPointerDownInside = false;
 function makeConfigResourceState() {
   return {
     projectId: "",
@@ -1351,16 +1355,63 @@ function fields(values) {
   }
   return dl;
 }
+function isOutsideDialogBox(dlg, e) {
+  const rect = dlg.getBoundingClientRect();
+  return e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+}
+function cancelPendingDrawerClose() {
+  const dlg = $("detail");
+  if (drawerCloseTimer !== null) {
+    clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = null;
+  }
+  if (dlg && drawerCloseAnimHandler) {
+    dlg.removeEventListener("animationend", drawerCloseAnimHandler);
+    drawerCloseAnimHandler = null;
+  }
+  drawerClosing = false;
+  if (dlg) dlg.classList.remove("closing");
+}
 function modal(title, content) {
-  if (!$("detail").open && document.activeElement instanceof HTMLElement) {
+  const dlg = $("detail");
+  const wasOpen = dlg.open;
+  if (drawerClosing) {
+    cancelPendingDrawerClose();
+  }
+  if (!wasOpen && document.activeElement instanceof HTMLElement) {
     lastFocusedBeforeModal = document.activeElement;
   }
   $("detail-title").textContent = title;
   $("detail-body").replaceChildren(content);
-  if (!$("detail").open) $("detail").showModal();
+  if (!dlg.open) dlg.showModal();
 }
-function closeModal() {
-  if ($("detail").open) $("detail").close();
+function closeModal(opts = {}) {
+  const dlg = $("detail");
+  if (!dlg || !dlg.open) {
+    cancelPendingDrawerClose();
+    return;
+  }
+  if (opts && opts.immediate) {
+    cancelPendingDrawerClose();
+    HTMLDialogElement.prototype.close.call(dlg);
+    return;
+  }
+  if (drawerClosing) return;
+  drawerClosing = true;
+  const finish = () => {
+    if (!drawerClosing) return;
+    cancelPendingDrawerClose();
+    if (dlg.open) HTMLDialogElement.prototype.close.call(dlg);
+  };
+  drawerCloseAnimHandler = ev => {
+    if (ev.target !== dlg) return;
+    if (ev.animationName === "drawer-out" || ev.animationName === "drawer-out-reduced") {
+      finish();
+    }
+  };
+  dlg.addEventListener("animationend", drawerCloseAnimHandler);
+  drawerCloseTimer = setTimeout(finish, 260);
+  dlg.classList.add("closing");
 }
 function renderError() {
   const message = !lastError ? "" : lastError.kind === "sync"
@@ -2147,7 +2198,7 @@ function editor(stage, assignment=false) {
             "Idempotency-Key": key
           }
         });
-        $("detail").close();
+        closeModal();
         await refresh();
         showToast(t("toast.milestoneSaved"), "ok");
       } catch (err) {
@@ -2282,7 +2333,7 @@ function editor(stage, assignment=false) {
           "Idempotency-Key": key
         }
       });
-      $("detail").close();
+      closeModal();
       await refresh();
       showToast(t("toast.milestoneSaved"), "ok");
     } catch (err) {
@@ -3831,7 +3882,7 @@ function reset() {
   catalogState = makeConfigResourceState(); catalogState.requestTicket = prevCatTicket;
   presetsState = makeConfigResourceState(); presetsState.requestTicket = prevPreTicket;
   data=null;filter="";memberQuery="";topologyState.selectedName=null;usageOffset=0;modelPrices=null;modelPricesError="";modelPricesLoading=false;modelPricesTicket++;editingPriceModel=null;priceDraft=null;priceActionError="";priceConflict=false;lastSyncedAt=null;emptyProjectsShown=false;$("main").replaceChildren();renderSynced();error("");
-  signal("signal.waitingSync",false);if ($("detail").open) $("detail").close();
+  signal("signal.waitingSync",false);closeModal({immediate: true});
 }
 async function connect() {
   reset();
@@ -3849,8 +3900,29 @@ async function connect() {
     if(project) await refresh(); else {emptyProjectsShown=true;paint();}
   } catch(err){if(ticket===version){error(err.message);$("connection").hidden=false;}}
 }
-$("close").onclick=()=>$("detail").close();
+$("detail").close = () => closeModal();
+$("close").onclick=()=>closeModal();
+$("detail").addEventListener("cancel",e=>{
+  e.preventDefault();
+  closeModal();
+});
+$("detail").addEventListener("pointerdown",e=>{
+  const dlg = $("detail");
+  drawerPointerDownInside = (e.target !== dlg) || !isOutsideDialogBox(dlg, e);
+});
+$("detail").addEventListener("click",e=>{
+  const dlg = $("detail");
+  if (drawerPointerDownInside) {
+    drawerPointerDownInside = false;
+    return;
+  }
+  if (dlg.open && !drawerClosing && e.target === dlg && (e.clientX !== 0 || e.clientY !== 0) && isOutsideDialogBox(dlg, e)) {
+    closeModal();
+  }
+});
 $("detail").addEventListener("close",()=>{
+  cancelPendingDrawerClose();
+  drawerPointerDownInside = false;
   if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === "function") {
     try { lastFocusedBeforeModal.focus(); } catch { /* ignore detached node */ }
   }
