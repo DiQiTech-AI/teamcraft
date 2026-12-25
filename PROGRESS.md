@@ -2,7 +2,7 @@
 
 > 让 AI 各司其职，协作交付。
 
-更新日期：2026-12-23
+更新日期：2026-12-24
 
 本文件是项目当前状态快照（M6 及之后），只转述仓库已登记事实，不产生新的验收结论。逐项证据与历史见 [CHANGELOG.md](CHANGELOG.md)、[doc/TEAMCRAFT_2_0_M0_REVIEW.md](doc/TEAMCRAFT_2_0_M0_REVIEW.md)（§12.x 登记）与 [doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md](doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md)；使用方式见 [README.zh-CN.md](README.zh-CN.md) / [README.md](README.md)。
 
@@ -12,15 +12,17 @@
 - **里程碑**：M2–M6 共 34 项全部登记「验收通过（含范围限定）」（2026-11-29 统计，验收摘要 §2.6）。「验收通过」仅指里程碑交付层面；外部条件（真实云端 E2E、GAP-7 人类第二方评审、CEO ack 等）仍逐条保留在验收摘要 §3。
 - **后 2.0 工作流**：Lane A–E（用量计量、云门禁与云决策、Codex native 对账、worker 停稳 Wake、OpenCode 只读 reader 与隔离实机验证）已实现并分范围登记（验收摘要 §2.7）；Lane A–D 已登记独立只读 tester PASS（§12.68），Lane E 有 CTO 只读评审 approve 与隔离实机 harness 账本验证。
 - **CEO Protocol 1.1.0**：由 `8edaa2b` 准备，2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住并生效（§12.67）；`receipt_source=assumed_default` 是临时假设，不是 host-trusted receipt。
-- **CI**：GitHub Actions run `51048654225` @ `1410941` **4/4 全绿**（§12.86），三个测试腿各运行 2548 项核心测试、145 项 Skill 测试和 145 项隔离安装器 smoke，package 通过。仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。本轮 M1/L1 补强与文档尚未推送至 CI。
+- **CI**：GitHub Actions run `51048654225` @ `1410941` **4/4 全绿**（§12.86），三个测试腿各运行 2548 项核心测试、145 项 Skill 测试和 145 项隔离安装器 smoke，package 通过。仅为测试级证据，不含真实 Harness、真实云端 transport 或真实模型调用。
 - **§12.87 基线 CI** `ca45280` 已含 M1/L1 补强。run `51093281901` 的 package 和 Ubuntu Python 3.10、3.13 通过，macOS Python 3.13 runner 取消，未报告测试失败。
+- **Next 运行台（§12.91）** [三阶段方案](doc/WEB_CONSOLE_OPTIMIZATION_PLAN.md)已落地。双主题与成员筛选、实时 SVG 拓扑和活动流、三页签配置中心及正式 Logo 已合入。配置中心可编辑可选模型和六角色预设，对照成员运行态与推理强度。预设尚未自动参与 `teamctl launch` 参数合成，已列为下一项。经典控制台未改动，保持向后兼容。
+- **最新 CI（2026-12-24）** GitHub Actions run `51571156600` @ `854eaea` **4/4 success**。Phase 3 独立核验覆盖后端、Web 与实机 Chrome E2E 187/187（0 跳过）、Skill 152/152，详见验收摘要 §2.8。
 
 ## 代码与测试规模（本机可复核）
 
 - 实现代码约 65k 行 Python（Python ≥ 3.10）：`teamcraft/` 核心包约 50k 行（含 `api/`），`teamctl` CLI 约 7.5k 行，`scripts/` 约 8k 行；不含测试与 Git 忽略的运行时 vendored 副本（`.agents/skills/teamcraft/scripts/core/`）。
-- 测试：纳入版本控制的 `tests/test*.py` 共 120 个文件、78,901 行，`.agents/skills/teamcraft/tests/` 下有 4 个 Skill 测试文件。
+- 测试：纳入版本控制的 `tests/test*.py` 共 125 个文件、82,458 行，`.agents/skills/teamcraft/tests/` 下有 5 个 Skill 测试文件。
 - 持久化：SQLite，schema v17（`teamcraft/storage.py` `SCHEMA_VERSION = 17`），默认库 `.teamcraft/teamcraft.db`；高于支持版本的库拒绝写入。
-- 最近登记的全量回归（§12.86）：CI 每个测试腿核心 2548 项 OK（Ubuntu Python 3.10 / 3.13 各跳过 8 项，macOS Python 3.13 跳过 5 项），Skill 145/145、隔离安装器 smoke 145/145 均通过。此前本地 pytest 结果见 §12.66。此前快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
+- 历史全量回归（§12.86）：CI 每个测试腿核心 2548 项 OK（Ubuntu Python 3.10 / 3.13 各跳过 8 项，macOS Python 3.13 跳过 5 项），Skill 145/145、隔离安装器 smoke 145/145 均通过。此前本地 pytest 结果见 §12.66。此前快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
 
 ## 主要能力
 

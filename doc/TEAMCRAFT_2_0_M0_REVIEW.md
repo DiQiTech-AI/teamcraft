@@ -3094,3 +3094,42 @@ GitHub Actions run `50763904351` @ `6067359`（含 `35d8417`）的 package 通�
 #### 三、边界说明
 
 - 本轮仅增强本地控制台守护生命周期运维能力，推送后将触发新一轮 GitHub Actions CI；不改变 **M2–M6 34/34** 里程碑统计及既有未闭环项（**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**）。
+
+### 12.91 Next 项目运行台 Phase 1–3 与正式品牌 Logo（2026-12-24）
+
+#### 一、方案与运行台交互
+
+`e035041` 定稿 [Web 运行台优化方案](WEB_CONSOLE_OPTIMIZATION_PLAN.md)。方案针对 `teamcraft/api/web/next/`，分三阶段统一后台交互、展示推理强度（`reasoning_effort`），并为 `.teamcraft/routes.json` 和 `.teamcraft/role_presets.json` 提供可视化配置。六个规范角色短标识为 `ceo / cto / dev / design / test / doc`。
+
+- **Phase 1（`12b2b12`）** 由 `design_web_p1` 定稿、`dev_web_p1` 实施。`index.html`、`style.css`、`relationships.css` 和 `app.js` 引入可折叠分组侧栏、顶部工具栏、右侧详情抽屉、成员多维筛选及统一角色和推理强度徽标。深浅主题选择保存在 `sessionStorage`。复拍期间发现并修复了 `fields()` 将 DOM Node 字符串化的回归。新增 `tests/test_web_next_phase1.py`（11 项）。
+- **Phase 2（`ed2d811`）** 由 `dev_web_p2` 实施。Overview 顶部展示 4 张 KPI 卡，下方按 70/30 排列实时成员关系拓扑和活动流。`topology.js` 与 `topology.css` 通过 `createElementNS` 和 `textContent` 渲染内联 SVG，无外链，遍历遇环可终止，支持缩放、拖拽和点击节点查看详情。`teamcraft/query.py` 与 Git 忽略的 bundled core 同步为 `project_roster` 增加 `role_key` 和 `effort_source`，区分 `explicit_arg`、`model_suffix` 和 `unconfigured`，未知强度不推断。同步更新 `.github/workflows/ci.yml` 的 wheel 资产清单，新增 `tests/test_web_next_phase2.py`（9 项）。
+
+#### 二、Phase 3 配置与安全边界
+
+`cto_web_p3_sec` 冻结安全与架构规格，`dev_web_p3` 实施（`b613da9`）。
+
+- **配置中心** 由 `config.js` 提供三个页签。第一项对照成员当前配置与预设，显示三态结果。第二项支持可选模型增删改查、本地健康服务原子导入与六角色预设编辑。第三项整合模型费用，保留 `data-view="prices"` 与 `#main` 下 3 个输入框的 E2E 契约。`project_roster` 增加 `configured_model_source` 和取自冻结事件的 `locality`，不推测历史位置。
+- **配置存储** 新增纯标准库模块 `teamcraft/role_presets.py`，同步至 bundled core 与 44 文件的 `.manifest.json`。角色预设 schema v1 将六角色内置推荐与稀疏覆盖分开。配置文件通过目录 fd、`O_NOFOLLOW`、`fstat` 校验并以 `0600` 权限原子落盘，路由目录经 `load_catalog` 回读校验。
+- **读写接口** 新增 `teamcraft/api/model_catalog.py`，由 `teamcraft/api/app.py` 在 `/api/v1/projects/{project_id}/` 下为 `model-catalog` 和 `role-presets` 分别提供 GET、POST。仅 Query 与 Command 同时启用时注册两个 POST，只读应用无写路由。GET 模型目录仅关联持久化的 `latest_capability_probes` 计算只读探针状态和脱敏本地导入候选，不发起网络请求，不暴露 URL 或路径。`teamcraft/api/model_prices.py` 仅新增 `writable`。
+- **写入保护** POST 强制 Bearer、显式 Origin、CSRF、`Content-Type: application/json`、流式大小上限、严格 JSON、`Idempotency-Key` 与 `expected_revision`，版本冲突返回 409。删除最后一条候选返回 `409 CATALOG_LAST_ENTRY`。响应脱敏并设置 `Cache-Control: no-store`。新增 `tests/test_model_catalog_api.py` 和 `tests/test_web_next_phase3.py`。
+- **角色兼容** `.agents/skills/teamcraft/scripts/teamctl.py` 接受 10 个 `--role` 输入值，`dev/design/test` 规范化为历史持久化值，新增 `doc` 内置文档职责并复用 `herdr-custom`。新增 `.agents/skills/teamcraft/tests/test_role_aliases.py`（7 项）。
+- **品牌与回归修复** `0b752e1` 从 `assets/TeamCraftLogoHorizontal-transparent.png` 裁剪出 128×128 透明 `teamcraft/api/web/next/logo.png`，用于侧栏与 favicon。`pyproject.toml` 纳入 `api/web/next/*.png`，CI 增加 wheel 检查。`ab48e9e` 兼容缺少 `role` 的测试 `SimpleNamespace`，`854eaea` 修复 `style.css` 中 `@keyframes drawer-in` 横向位移导致的慢速 CI 点击目标漂移。
+
+#### 三、独立只读核验与 GitHub Actions
+
+三阶段核验均使用 `razer/qwen4-35b-a3b`。Headless Chrome 深浅双主题复拍均无异常。
+
+| 范围 | 独立核验证据 | GitHub Actions run |
+| --- | --- | --- |
+| 方案定稿 | 文档提交 `e035041` | `51493387910` success |
+| Phase 1 | `tester_web_p1` PASS，Web 与 Chrome E2E 154/154，Skill 145/145 | `51501896036` success |
+| Phase 2 | `tester_web_p2b` PASS，主测试集 163/163，Skill 145/145，经典 `test_m606_runner` 95/95，`TEAMCRAFT_STRICT_CORE=1` 通过 | `51545224961` 4/4 success |
+| Phase 3 与 Logo | `tester_web_p3` 核验 15 个后端、Web 和实机 Chrome E2E 模块 187/187 OK（0 skipped），Skill 152/152 OK | `51571156600` @ `854eaea` 4/4 success |
+
+Phase 2、3 的四项作业覆盖 Ubuntu Python 3.10（M1-07 gate）、Ubuntu 和 macOS Python 3.13（baseline）及 Ubuntu Python 3.13 的 package。Phase 3 检查的 8 个 Next 资产均无危险 sink 或外链，manifest 44/44 一致，`TEAMCRAFT_STRICT_CORE=1 teamctl --help` 退出码为 0。配置中心三个页签与正式 Logo 复拍正常，`hasObjBug=false`。下轮清理两项预存问题，即 `test_vendored_core_staleness.py` 告警路径的环境变量隔离缺陷与 `relationships.js` 的 8 处中文。
+
+#### 四、交付边界
+
+经典控制台（`teamcraft/api/web/{index.html,app.js,style.css}`）未改动，保持向后兼容。角色预设本期仅提供配置与运行态对照，自动接入 `teamctl launch` 参数合成已排入下一项实施。
+
+**M2–M6 34/34** 不变。**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立 provider 账单对账 **DEFERRED**。
