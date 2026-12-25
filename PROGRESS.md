@@ -26,7 +26,8 @@
 - **Next 与 CI（§12.95，2026-12-25）** `9370eae` 统一 USD 金额显示、调整导航、精简成员页与角色配置并移除经典控制台入口，独立核验 124/124，另通过 15 条真实 Chrome E2E。`66f9847`、`527df03` 修复拓扑脉冲与 CI 环境问题，独立核验 76/76，GitHub Actions run `51756452058` **4/4 全绿**。
 - **直接工作区结项（§12.95）** `1e24ef3` 支持 `project_root` 任务经独立复核后从 `verifying` 转为 `done`，同步 45 个离线核心文件，独立核验 **648/648**。Next 成员页分列显示成员状态和任务状态，55 条取消记录中 47 条为「历史归档」、8 条为「放弃执行」。
 - **本项目进度（§12.95）** 已登记 5 个里程碑及待办依赖。19 个已验收任务经 `direct-review` 和 `direct-accept` 转为 `done`，其中里程碑 30 达到 **14/14（100%）**，里程碑 40 有 5 项完成。详见验收摘要 §2.12。
-- **抽屉修复与 Wake 降噪（§12.96，2026-12-25）** `c176279` 新增抽屉外部点击关闭与动画，`6669b27` 新增 CEO 自回声 Wake 抑制与审计命令 `teamctl wake-dismiss`。`2dea4e7` 修复 `c176279` 引入的抽屉入场水平点击目标漂移回归（恢复零位移纯渐入并补齐防回归契约与 Chrome E2E），独立只读 `tester_drawer_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`）PASS **50/50**（含 A/B 实测 560px → 0.0px 漂移消除）。GitHub Actions run `51786878706` @ `2dea4e7` Linux **3/3 success**（5 项失败 E2E 全部转绿），`macos-latest` 排队取消后已重跑，详见验收摘要 §2.13。
+- **抽屉修复与 Wake 降噪（§12.96，2026-12-25）** `c176279` 新增抽屉外部点击关闭与动画，`6669b27` 新增 CEO 自回声 Wake 抑制与审计命令 `teamctl wake-dismiss`。`2dea4e7` 修复 `c176279` 引入的抽屉入场水平点击目标漂移回归（恢复零位移纯渐入并补齐防回归契约与 Chrome E2E），独立只读 `tester_drawer_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`）PASS **50/50**（含 A/B 实测 560px → 0.0px 漂移消除）。GitHub Actions run `51790680894` @ `6c2b56a`（含 `2dea4e7`）已 **4/4 全绿**，详见验收摘要 §2.13。
+- **跨机里程碑规划同步（§12.97，2026-12-25）** 新增 `teamctl milestone-export` 与 `teamctl milestone-import`（零 Schema 迁移，v1 确定性 JSON 契约，NFC 精确标题匹配，默认保留本地状态、显式 `--sync-status` 覆盖，不删本地阶段、不解绑任务，路径/符号链接/硬链接/FIFO/敏感内容双端 fail-closed，导出与 `--dry-run` 严格只读且通过私有隔离快照兼容 Python 3.10+ 及活动 WAL，正式导入单事务幂等）。独立只读 `tester_ms_sync_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`）PASS：**25/25** 里程碑同步、**124/124** 回归、**153/153** strict-core Skill、真实 **CPython 3.10.22 18/18** 及 **59/59** 独立子进程 CLI 探针全绿，详见验收摘要 §2.14。
 
 ## 代码与测试规模（本机可复核）
 

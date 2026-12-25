@@ -8,6 +8,7 @@
 
 ### Added
 
+- §12.97（2026-12-25）新增 `teamctl milestone-export` 与 `teamctl milestone-import` 声明式跨机里程碑规划同步（`schema_version: 1` 确定性 JSON、NFC 精确标题匹配、默认保留本地状态 / `--sync-status` 显式覆盖、不删本地阶段不解绑任务、路径与敏感内容双端 fail-closed、私有隔离快照零写入只读与 Python 3.10+ / WAL 兼容、租约保护下单事务幂等导入），补充 [doc/milestones.md](doc/milestones.md) 指南与 `tests/test_milestone_sync.py` T01–T18 验收测试矩阵。
 - §12.96（2026-12-25）`c176279` 为 Next 详情抽屉新增遮罩点击外部关闭（含内部拖选守卫）、统一 `closeModal()` 及开关动画；`6669b27` 新增 CEO 自回声 Wake 抑制与经审计的 `teamctl wake-dismiss` 命令。
 - §12.95（2026-12-25）`1e24ef3` 新增 `teamctl direct-status`、`direct-review`、`direct-accept` 与 `worker-report-submit`。`project_root` 下的 `ship` 和 `scout` 可经独立复核受控结项（`verifying → done`），与 M4 worktree/PR/merge 流程互斥，无需数据库迁移。
 - §12.94（2026-12-25）新增 `milestone-list`、`milestone-create`、`milestone-update`、`milestone-assign`、`milestone-unassign`、`task-ready` 和任务解绑 DELETE 接口。建任务可用 `--milestone-id`，普通 `launch` 可用 `--milestone`。

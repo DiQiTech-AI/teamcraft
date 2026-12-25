@@ -3325,3 +3325,34 @@ CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind sc
 #### 四、范围与边界
 
 - 经典控制台与协议固定文件未改动；**M2–M6 34/34** 统计不变；**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立供应商账单对账 **DEFERRED** 均保持不变。
+
+### 12.97 跨机里程碑规划声明式导出与幂等导入（`milestone-export` / `milestone-import`，2026-12-25）
+
+#### 一、背景与架构设计（CTO v1）
+
+- `.teamcraft/teamcraft.db` 为本地 Git 忽略运行库，跨设备切换或新机器初始化后项目里程碑为空或与另一台设备不一致。
+- 独立只读 CTO `cto_ms_sync_astra`（Codex `gpt-6.3-astra` `medium`，`--read-only --delivery report_only`）提出零 Schema 迁移、零 `teamcraft/milestones.py` 及离线 bundled core 改动的声明式同步方案：
+  - **严格格式（`schema_version: 1`）**：顶层严格仅含 `{"schema_version", "milestones"}`，每项严格仅含 `{"title", "description", "status", "position"}`，UTF-8（无 BOM）、LF、单尾换行、按 `(position, title)` 确定性排序，输出 `plan_sha256`；不携带本机 UUID、任务、任务状态或归属。
+  - **匹配与合并**：NFC 精确大小写 `title` 匹配；文件内重复、本地规范化重复或非 NFC 碰撞整批 fail-closed（`DUPLICATE_TITLE` / `AMBIGUOUS_TITLE`）；改名按新增阶段处理并保留旧阶段；默认仅合并 `description` 与 `position` 而**保留本地 `status`**，显式 `--sync-status` 才覆盖阶段状态且绝不改动任务状态或归属；绝不删除本地独有阶段或解绑任务；空数组为合法空操作。
+  - **路径与内容安全**：`--file` 仅接受项目根下已存在目录中的显式相对 `.json` 路径，拒绝绝对路径、穿越、NUL 及大小写不敏感的 `.teamcraft`/`.herdr-team`/`.git` 组件；基于 `dir_fd` / `O_NOFOLLOW` / `O_DIRECTORY` / `fstat` 拒绝符号链接、目录、硬链接（`st_nlink > 1`）、FIFO/设备/socket；1 MiB 上限；导入与导出两端均拦截凭据/私钥/带认证 URL/绝对路径/运行态字段且 stderr 仅返回固定错误码与位置、不回显原文；导出默认拒绝覆盖（`FILE_EXISTS`），`--force` 同目录独占临时文件 `fsync` 后原子替换，失败零残留。
+  - **严格只读与单事务幂等**：`milestone-export` 与 `milestone-import --dry-run` 严格只读（不建库、不取租约、不碰 Herdr、不在 `.teamcraft/` 产生 `-wal`/`-shm` 辅助文件；未初始化机器 `--dry-run` 零建库预览全新增）；正式导入在 `acquire_lease("milestone-import", 60)` 下经单 `storage.transaction` 执行 `project.milestone.import` 命令（payload 绑定 `project_id`、`schema_version`、`plan_sha256`、`sync_status`），同键重放返回 `replayed=true` 且零新增阶段事件，内容/策略/项目变化报 `IDEMPOTENCY_CONFLICT`，非 `confirmed` 报 `COMMAND_NOT_CONFIRMED`，故障整批回滚。
+
+#### 二、实现与 CEO 复核加固
+
+- `dev_ms_sync_astra`（Codex `gpt-6.3-astra` `medium`）实现 `.agents/skills/teamcraft/scripts/teamctl.py`（`milestone-export`、`milestone-import`）、`doc/milestones.md` 同步操作章节及 `tests/test_milestone_sync.py` 全部 18 项验收矩阵（**T01–T18**）。
+- CEO 集成复核拦截并修复 Python 3.10 兼容性与长周期 WAL 边界：将只读快照由 Python 3.11+ 专用的 `sqlite3.Connection.deserialize()` 及手写 WAL 解析替换为私有 `TemporaryDirectory`（`0700`）隔离快照并由原生 SQLite 引擎执行 WAL 恢复与 `PRAGMA query_only=ON`，既确保 `.teamcraft/` 零写入（仅 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` 读且前后比对 inode/size/mtime 身份），又全面兼容 Python 3.10+ 且正确处理 `PRAGMA wal_checkpoint(PASSIVE)` 后残留旧 salt 尾帧，同时在 T11 补齐该回归断言。
+
+#### 三、独立只读验收与 CI 基线确认
+
+- **独立只读 Tester 验收**：`tester_ms_sync_qwen4`（OpenCode 本地 `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--standalone`，`--read-only --delivery report_only`，session `ses_d527d63a0ffes2EtkgAzpKz3ew`）判定 **PASS**（0 Critical、0 High、0 Medium；4 项 Low/信息观察）：
+  - `tests.test_milestone_sync` + `tests.test_teamctl_milestones`：**25/25 OK**；
+  - 回归套件（`test_milestones_projection`、`test_api_milestones`、`test_milestones_console`、`test_teamctl`，清除父 OpenCode 环境变量后）：**124/124 OK**；
+  - `TEAMCRAFT_STRICT_CORE=1` Skill 契约套件（`.agents/skills/teamcraft/tests`）：**153/153 OK**；
+  - 本机真实 **CPython 3.10.22** 复跑 T01–T18：**18/18 OK**（含 T11 活动 WAL/旧 salt 尾帧与 T18 离线 bundled core `-I`）及 `ast` `feature_version=(3,10)` 核验；
+  - 额外独立探针：双隔离项目真实子进程 CLI 端到端 **59/59** 通过、活动 WAL 导出零写入通过、导出端非 NFC 标题 `AMBIGUOUS_TITLE` fail-closed 通过；`ruff check`（0.16.4）与 `git diff --check` 均通过。
+- **CEO 独立复核**：6 个里程碑/CLI 模块（`test_milestone_sync`、`test_teamctl_milestones`、`test_milestones_projection`、`test_api_milestones`、`test_milestones_console`、`test_teamctl`）**149/149 OK**（20.005s），`TEAMCRAFT_STRICT_CORE=1` Skill 套件 **153/153 OK**（32.093s），`ruff check` 与 `git diff --check` 均通过。
+- **前序 CI 基线补记**：§12.96 文档提交 `6c2b56a`（含 `2dea4e7` 抽屉修复）的 GitHub Actions run `51790680894` 已 **4/4 `success`**（`package`、`ubuntu-latest 3.10`、`ubuntu-latest 3.13`、`macos-latest 3.13` 全部通过）。本轮 `milestone-export`/`milestone-import` 提交推送后将触发新一轮 CI。
+
+#### 四、范围与边界
+
+- 零数据库 Schema 迁移（仍为 v17），4 个协议固定文件、经典控制台与 `teamcraft/` 核心包均未修改；**M2–M6 34/34** 统计不变；**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立供应商账单对账 **DEFERRED** 均保持不变。

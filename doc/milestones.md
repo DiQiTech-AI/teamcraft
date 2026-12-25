@@ -192,6 +192,96 @@ python3 .agents/skills/teamcraft/scripts/teamctl.py launch \
 
 ---
 
+## 跨机里程碑规划同步（`milestone-export` / `milestone-import`）
+
+这两个命令用于在彼此独立的 TeamCraft 项目之间传递里程碑规划。同步文件只包含标题、描述、状态和排序位置。里程碑 UUID、任务、任务状态与任务归属不会写入文件，也不会跨机复制。
+
+### 文件格式
+
+同步文件采用 `schema_version: 1`，保存为 UTF-8 JSON。条目按 `position`、`title` 升序排列，因此相同规划在不同机器上导出的字节和 `plan_sha256` 一致。
+
+```json
+{
+  "schema_version": 1,
+  "milestones": [
+    {
+      "title": "Foundation",
+      "description": "交付核心数据模型与查询契约。",
+      "status": "planned",
+      "position": 10
+    }
+  ]
+}
+```
+
+`title` 是跨机匹配身份，采用区分大小写的 NFC 精确匹配。文件不携带本机 UUID。导入创建的阶段会获得目标项目自己的 UUID。
+
+文件最多包含 500 个阶段。`title` 必须是 NFC 字符串，长度为 1 到 200 个 Unicode 码点，不能带首尾空白、换行或控制字符。`description` 最长 8192 个 Unicode 码点，允许换行和制表符。`status` 只能为 `planned`、`active`、`blocked`、`completed`。`position` 必须是 `0` 到 `2147483647` 的 JSON 整数，布尔值、浮点数和字符串均无效。顶层与条目字段必须精确匹配上述结构。
+
+### 跨机操作步骤
+
+在来源项目导出规划。目标路径必须是项目根下已经存在的目录中的相对 `.json` 路径。
+
+```bash
+python3 .agents/skills/teamcraft/scripts/teamctl.py milestone-export \
+  --cwd /path/to/source-project \
+  --file transfer/milestones.json
+```
+
+将 `transfer/milestones.json` 复制到目标机器的项目根下。先执行严格只读预览。预览不会创建 `.teamcraft`、数据库、命令、事件或租约。
+
+```bash
+python3 .agents/skills/teamcraft/scripts/teamctl.py milestone-import \
+  --cwd /path/to/target-project \
+  --file transfer/milestones.json \
+  --dry-run
+```
+
+确认预览结果后正式导入。每次正式请求都需要稳定且唯一的幂等键。相同键和相同规划重试时会返回原确认结果。
+
+```bash
+python3 .agents/skills/teamcraft/scripts/teamctl.py milestone-import \
+  --cwd /path/to/target-project \
+  --file transfer/milestones.json \
+  --idempotency-key milestone-plan-2026-12-25-v1
+```
+
+幂等键同时绑定目标项目、规范规划摘要和状态同步策略。复用同一个键时，如果文件内容、目标项目或 `--sync-status` 模式发生变化，命令会报告 `IDEMPOTENCY_CONFLICT`，不会写入部分结果。发生计划变更时应检查预览并使用新的幂等键。
+
+导入是增量合并。文件中新增的标题会创建阶段。匹配标题默认只同步 `description` 与 `position`，本地 `status` 保持不变。文件中没有出现的本地阶段会完整保留，绑定任务也不会被删除、修改或解绑。空的 `milestones` 数组是合法的空操作。
+
+需要让文件中的状态覆盖本地状态时，在预览和正式导入中都显式使用 `--sync-status`。
+
+```bash
+python3 .agents/skills/teamcraft/scripts/teamctl.py milestone-import \
+  --cwd /path/to/target-project \
+  --file transfer/milestones.json \
+  --sync-status \
+  --idempotency-key milestone-plan-2026-12-25-with-status-v1
+```
+
+### 重复标题与改名
+
+- 文件内重复标题会使整批导入失败。
+- 目标项目内存在重复的规范化标题时，整批导入失败。
+- 本地非 NFC 标题在规范化后与文件标题碰撞时，系统报告歧义并拒绝整批操作。
+- 标题改名没有隐式身份迁移。文件中的新标题会创建新阶段，原本地阶段继续保留。若要调整身份，应先在单机上用 `milestone-update` 明确改名，再重新导出并检查预览。
+
+导出也执行相同的标题和内容校验。数据库里已有的非规范或重复标题不会被静默清理，也不会生成无法安全导入的文件。
+
+### 文件与内容安全边界
+
+- `--file` 只接受项目根下的显式相对 `.json` 路径。绝对路径、空组件、`.`、`..` 和符号链接路径均被拒绝。
+- 路径中的 `.teamcraft`、`.herdr-team` 与 `.git` 组件按大小写不敏感拒绝。父目录必须已经存在。
+- 输入和规范输出的上限均为 1 MiB。符号链接、硬链接、FIFO、目录、设备和 socket 不能作为同步文件。
+- 导出默认不覆盖已有文件。确认替换安全普通文件时使用 `--force`。发布采用同目录原子写入，失败时保留原文件。
+- 标题和描述不得包含凭据、Authorization、私钥、常见 API Token、带认证信息的 URL、本机绝对路径或运行态标识。
+- 运行错误只输出固定错误码及字段位置，不回显敏感原文。参数语法错误仍使用 argparse 的退出码 `2`。
+
+需要固定项目作用域时，可为两条命令传入 `--project-id`。该值必须与 `--cwd` 解析出的当前项目一致。未初始化机器允许不带 `--project-id` 预览全部新增，正式导入会初始化当前 v17 数据库。
+
+---
+
 ## 五、任务状态统计与 `effective_total` 语义
 
 TeamCraft 真实任务状态共 10 种（`teamcraft/domain.py`），`task_breakdown` 按以下互斥桶归类：
