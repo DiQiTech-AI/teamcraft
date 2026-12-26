@@ -56,7 +56,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import milestones, providers, storage, usage
+from . import milestone_sync, milestones, providers, storage, usage
 from .commands import COMMAND_STATES
 from .domain import (
     ATTEMPT_STATUSES,
@@ -1456,6 +1456,14 @@ class QueryService:
             "summary": summary,
             "unassigned_tasks": unassigned_tasks,
         }
+
+    def export_milestones_plan(self, project_id: str) -> dict[str, Any]:
+        """Read-only export of a project's milestones as canonical schema v1 plan."""
+        project_id = _entity_id(project_id, "project_id")
+        with self._read() as conn:
+            conn.execute("BEGIN")
+            self._require_project(conn, project_id)
+            return milestone_sync.export_project_milestones_plan(conn, project_id)
 
     # -- Tasks ---------------------------------------------------------------
 

@@ -246,17 +246,24 @@
     }
 
     const byName = new Map();
-    const byPane = new Map();
     const byTaskId = new Map();
     const roleInfoByName = new Map();
 
     for (const member of visible) {
       byName.set(member.name, member);
       roleInfoByName.set(member.name, normalizeRoleInfo(member));
-      if (member.pane_id) byPane.set(member.pane_id, member);
       if (member.task_id) {
         if (!byTaskId.has(member.task_id)) byTaskId.set(member.task_id, []);
         byTaskId.get(member.task_id).push(member);
+      }
+    }
+
+    const allByPane = new Map();
+    for (const member of allMembers) {
+      if (!member.pane_id) continue;
+      const prev = allByPane.get(member.pane_id);
+      if (!prev || !byName.has(prev.name) || byName.has(member.name)) {
+        allByPane.set(member.pane_id, member);
       }
     }
 
@@ -281,21 +288,45 @@
       if (!list.includes(to)) list.push(to);
     };
 
-    const spawnSeen = new Set();
+    const spawnEdgeMap = new Map();
     for (const child of visible) {
       if (!child.from_pane_id) continue;
-      const parent = byPane.get(child.from_pane_id);
-      if (!parent || parent.name === child.name) continue;
+      const seenPanes = new Set();
+      if (child.pane_id) seenPanes.add(child.pane_id);
+      let cursorPane = child.from_pane_id;
+      let hops = 0;
+      let parent = null;
+      while (cursorPane && !seenPanes.has(cursorPane)) {
+        seenPanes.add(cursorPane);
+        const candidate = allByPane.get(cursorPane);
+        if (!candidate) break;
+        if (byName.has(candidate.name) && candidate.name !== child.name) {
+          parent = candidate;
+          break;
+        }
+        cursorPane = candidate.from_pane_id || null;
+        hops += 1;
+      }
+      if (!parent) continue;
+      const bridged = hops > 0;
       const edgeKey = parent.name + "->" + child.name;
-      if (spawnSeen.has(edgeKey)) continue;
-      spawnSeen.add(edgeKey);
-      rawEdges.push({
+      const existing = spawnEdgeMap.get(edgeKey);
+      if (existing) {
+        if (existing.bridged && !bridged) {
+          existing.bridged = false;
+        }
+        continue;
+      }
+      const edge = {
         id: "spawn:" + edgeKey,
         kind: "spawn",
         source: parent.name,
         target: child.name,
-        satisfied: true
-      });
+        satisfied: true,
+        bridged
+      };
+      spawnEdgeMap.set(edgeKey, edge);
+      rawEdges.push(edge);
       addMapEdge(spawnOut, parent.name, child.name);
       addMapEdge(spawnIn, child.name, parent.name);
       incident.add(parent.name);
@@ -879,7 +910,7 @@
         incidentEdges.get(edge.target)?.add(edge.id);
 
         const edgeCls = edge.kind === "spawn"
-          ? "topo-edge topo-edge-spawn"
+          ? ("topo-edge topo-edge-spawn" + (edge.bridged ? " topo-edge-spawn-bridged" : ""))
           : edge.satisfied
             ? "topo-edge topo-edge-dep topo-edge-dep-ok"
             : "topo-edge topo-edge-dep topo-edge-dep-wait";
@@ -888,12 +919,16 @@
           : edge.satisfied
             ? "url(#topo-arrow-dep-ok)"
             : "url(#topo-arrow-dep-wait)";
-        const pathNode = svgEl("path", {
+        const pathAttrs = {
           d: edge.path,
           class: edgeCls,
           "marker-end": markerUrl,
           "data-edge": edge.id
-        });
+        };
+        if (edge.bridged) {
+          pathAttrs["data-bridged"] = "true";
+        }
+        const pathNode = svgEl("path", pathAttrs);
         edgesGroup.appendChild(pathNode);
         edgeElements.set(edge.id, pathNode);
       }

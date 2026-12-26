@@ -175,7 +175,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import commands as commands_core
 from .. import delivery as delivery_core
-from .. import domain, fresh_start, leader, milestones, recovery, scheduler, verification, wake
+from .. import domain, fresh_start, leader, milestone_sync, milestones, recovery, scheduler, verification, wake
 from ..errors import (
     AttemptSlotOccupiedError,
     CommandStateConflictError,
@@ -190,7 +190,7 @@ from ..errors import (
     VersionConflictError,
 )
 from ..ids import require_entity_id
-from ..storage import TeamCraftConnection, connect, transaction
+from ..storage import SCHEMA_VERSION, TeamCraftConnection, connect, transaction
 from .errors import (
     CONFLICT,
     NOT_FOUND,
@@ -247,6 +247,7 @@ KIND_MILESTONE_CREATE = "project.milestone.create"
 KIND_MILESTONE_UPDATE = "project.milestone.update"
 KIND_MILESTONE_ASSIGN = "project.milestone.assign"
 KIND_MILESTONE_UNASSIGN = "project.milestone.unassign"
+KIND_MILESTONE_IMPORT = "project.milestone.import"
 
 #: Holder id for the short-lived lease the approval-tier routes acquire
 #: through the normal Leader protocol (never steals a live lease).
@@ -589,6 +590,13 @@ class MilestoneAssignmentRequest(BaseModel):
     task_id: str
 
 
+class MilestoneImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    raw_json: str | None = None
+    plan: dict[str, Any] | None = None
+    sync_status: bool = False
+
+
 class ApprovalDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -722,6 +730,29 @@ class CommandService:
             raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE) from None
         try:
             yield conn
+        finally:
+            conn.close()
+
+    @contextlib.contextmanager
+    def _read_only(self) -> Iterator[sqlite3.Connection]:
+        if not self._db_path.is_file():
+            raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE)
+        uri = self._db_path.as_uri() + "?mode=ro"
+        try:
+            conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+        except sqlite3.Error:
+            raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE) from None
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if version != SCHEMA_VERSION:
+                raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE)
+            conn.execute("PRAGMA query_only=ON")
+            yield conn
+        except ApiError:
+            raise
+        except sqlite3.Error:
+            raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE) from None
         finally:
             conn.close()
 
@@ -2251,6 +2282,98 @@ class CommandService:
                 "replayed": False,
             }, False
 
+    @staticmethod
+    def _parse_milestone_import(
+        payload: MilestoneImportRequest,
+    ) -> tuple[dict[str, Any], str]:
+        has_raw = payload.raw_json is not None
+        has_plan = payload.plan is not None
+        if has_raw == has_plan:
+            raise milestone_sync.MilestoneSyncError("INVALID_PLAN")
+        if has_raw:
+            assert payload.raw_json is not None
+            plan, _content, digest = milestone_sync.parse_milestone_plan_text(
+                payload.raw_json
+            )
+            return plan, digest
+        plan, _content, digest = milestone_sync.canonical_milestone_plan(payload.plan)
+        return plan, digest
+
+    def preview_milestone_import(
+        self, project_id: str, payload: MilestoneImportRequest
+    ) -> dict[str, Any]:
+        project_id = _entity_id(project_id, "project_id")
+        plan, digest = self._parse_milestone_import(payload)
+        with self._read_only() as conn:
+            return milestone_sync.preview_milestone_import(
+                conn, project_id, plan, digest, sync_status=bool(payload.sync_status)
+            )
+
+    def import_milestones(
+        self, project_id: str, payload: MilestoneImportRequest, key: str
+    ) -> tuple[int, dict[str, Any], bool]:
+        project_id = _entity_id(project_id, "project_id")
+        plan, digest = self._parse_milestone_import(payload)
+        with self._read() as conn:
+            domain.get_project(conn, project_id)
+            try:
+                with self._lease(conn, project_id) as lease:
+                    result = milestone_sync.execute_milestone_import(
+                        conn,
+                        lease,
+                        project_id,
+                        plan,
+                        digest,
+                        sync_status=bool(payload.sync_status),
+                        idempotency_key=key,
+                    )
+            except IdempotencyConflictError as exc:
+                raise ApiError(
+                    409,
+                    CONFLICT,
+                    milestone_sync.MILESTONE_SYNC_MESSAGES["IDEMPOTENCY_CONFLICT"],
+                    details={
+                        "reason_code": "IDEMPOTENCY_KEY_REUSED",
+                        "sync_code": "IDEMPOTENCY_CONFLICT",
+                        "existing_command_id": exc.existing_command_id,
+                    },
+                ) from None
+            except leader.LeaderBusyError as exc:
+                raise ApiError(
+                    409,
+                    CONFLICT,
+                    milestone_sync.MILESTONE_SYNC_MESSAGES["LEASE_BUSY"],
+                    details={
+                        "reason_code": "LEADER_BUSY",
+                        "sync_code": "LEASE_BUSY",
+                        "scope": exc.scope,
+                        "holder_id": exc.holder_id,
+                        "epoch": exc.epoch,
+                        "expires_at": exc.expires_at,
+                    },
+                ) from None
+            except leader.StaleLeaderError:
+                raise ApiError(
+                    409,
+                    CONFLICT,
+                    milestone_sync.MILESTONE_SYNC_MESSAGES["LEASE_LOST"],
+                    details={
+                        "reason_code": "LEADER_STALE",
+                        "sync_code": "LEASE_LOST",
+                    },
+                ) from None
+        body = {
+            "schema_version": result["schema_version"],
+            "dry_run": False,
+            "sync_status": result["sync_status"],
+            "plan_sha256": result["plan_sha256"],
+            "command": _command_dto(result["command"]),
+            "replayed": result["replayed"],
+            "counts": result["counts"],
+            "changes": result["changes"],
+        }
+        return 200, body, bool(result["replayed"])
+
 
 # ---------------------------------------------------------------------------
 # Router
@@ -2301,6 +2424,43 @@ def build_command_router(
             raise
         except NotFoundError:
             raise ApiError(404, NOT_FOUND, _NOT_FOUND_MESSAGE) from None
+        except milestone_sync.MilestoneSyncError as exc:
+            if exc.code == "PROJECT_NOT_FOUND":
+                raise ApiError(
+                    404,
+                    NOT_FOUND,
+                    _NOT_FOUND_MESSAGE,
+                    details={"sync_code": exc.code},
+                ) from None
+            if exc.code == "FILE_TOO_LARGE":
+                raise ApiError(
+                    413,
+                    "PAYLOAD_TOO_LARGE",
+                    exc.message,
+                    details={"sync_code": exc.code},
+                ) from None
+            if exc.code in {
+                "IDEMPOTENCY_CONFLICT",
+                "LEASE_BUSY",
+                "LEASE_LOST",
+                "COMMAND_NOT_CONFIRMED",
+            }:
+                raise ApiError(
+                    409,
+                    CONFLICT,
+                    exc.message,
+                    details={"sync_code": exc.code},
+                ) from None
+            raise ApiError(
+                422,
+                VALIDATION_FAILED,
+                exc.message,
+                details={
+                    "sync_code": exc.code,
+                    "index": exc.index,
+                    "field": exc.field,
+                },
+            ) from None
         except IdempotencyConflictError as exc:
             raise ApiError(
                 409,
@@ -2484,6 +2644,22 @@ def build_command_router(
     @router.delete("/projects/{project_id}/milestones/{milestone_id}/tasks/{task_id}")
     def unassign_milestone_task(project_id: str, milestone_id: str, task_id: str, request: Request) -> Any:
         return _respond(lambda: service.unassign_milestone_task(project_id, milestone_id, task_id, _idempotency_key(request)))
+
+    @router.post("/projects/{project_id}/milestones/import/preview")
+    def preview_milestone_import(
+        project_id: str, payload: MilestoneImportRequest
+    ) -> Any:
+        return _run(lambda: service.preview_milestone_import(project_id, payload))
+
+    @router.post("/projects/{project_id}/milestones/import")
+    def import_milestones(
+        project_id: str, request: Request, payload: MilestoneImportRequest
+    ) -> Any:
+        return _respond(
+            lambda: service.import_milestones(
+                project_id, payload, _idempotency_key(request)
+            )
+        )
 
     # -- CEO / scheduler / approvals ----------------------------------------------
 

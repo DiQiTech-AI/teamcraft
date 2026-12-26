@@ -37,6 +37,8 @@ const I18N = {
     "toast.presetReset": "角色预设已恢复默认",
     "toast.reconciled": "人工接管已提交",
     "toast.milestoneSaved": "里程碑已保存",
+    "toast.milestoneExported": "已导出 {count} 个里程碑规划",
+    "toast.milestoneImported": "导入完成：新增 {create} · 更新 {update} · 未变更 {unchanged}",
     "toast.taskUnassigned": "已解除任务里程碑归属",
     "toast.tokenCleared": "已清除本地会话令牌",
     "signal.waitingConnect": "等待连接",
@@ -324,6 +326,27 @@ const I18N = {
     "plans.empty": "尚未建立里程碑，可先创建阶段，再归属现有任务。",
     "plans.card.milestones": "项目里程碑",
     "plans.action.new": "新建里程碑",
+    "plans.action.export": "导出规划",
+    "plans.action.import": "导入规划",
+    "plans.import.title": "导入里程碑规划",
+    "plans.import.hint": "采用增量合并：按标题匹配并更新描述与排序，默认保留本地阶段状态、不删除本地阶段、不解绑已关联任务。",
+    "plans.import.fileLabel": "选择规划 JSON 文件（≤ 1 MiB）",
+    "plans.import.jsonLabel": "或直接粘贴规划 JSON",
+    "plans.import.placeholder": "粘贴 schema_version 1 的里程碑规划 JSON…",
+    "plans.import.syncStatus": "同步阶段状态（覆盖本地 status）",
+    "plans.import.preview": "预览变更",
+    "plans.import.confirm": "确认导入",
+    "plans.import.digest": "规划摘要 SHA-256：{digest}",
+    "plans.import.countCreate": "新增 {count}",
+    "plans.import.countUpdate": "更新 {count}",
+    "plans.import.countUnchanged": "未变更 {count}",
+    "plans.import.countLocalOnly": "本地保留 {count}",
+    "plans.import.noChanges": "无需要变更的阶段。",
+    "plans.import.action.create": "新增",
+    "plans.import.action.update": "更新",
+    "plans.import.emptyInput": "请先选择 JSON 文件或粘贴里程碑规划内容。",
+    "plans.import.fileTooLarge": "规划内容超过 1 MiB 大小限制。",
+    "plans.import.errorGeneric": "里程碑规划操作失败，请检查内容后重试。",
     "plans.card.tasks": "任务与依赖",
     "plans.summary.totalStages": "共 {count} 个阶段",
     "plans.summary.completed": "已完成 {count}",
@@ -571,6 +594,8 @@ const I18N = {
     "toast.presetReset": "Role preset reset to default",
     "toast.reconciled": "Human reconcile submitted",
     "toast.milestoneSaved": "Milestone saved",
+    "toast.milestoneExported": "Exported {count} milestones",
+    "toast.milestoneImported": "Import complete: {create} created · {update} updated · {unchanged} unchanged",
     "toast.taskUnassigned": "Task unassigned from milestone",
     "toast.tokenCleared": "Local session token cleared",
     "signal.waitingConnect": "Waiting to connect",
@@ -858,6 +883,27 @@ const I18N = {
     "plans.empty": "No milestones yet. Create a stage first, then assign existing tasks.",
     "plans.card.milestones": "Project Milestones",
     "plans.action.new": "New Milestone",
+    "plans.action.export": "Export Plan",
+    "plans.action.import": "Import Plan",
+    "plans.import.title": "Import Milestone Plan",
+    "plans.import.hint": "Incremental merge by title: updates descriptions and positions, preserves local statuses by default, never deletes local stages, and never unbinds tasks.",
+    "plans.import.fileLabel": "Choose plan JSON file (<= 1 MiB)",
+    "plans.import.jsonLabel": "Or paste plan JSON",
+    "plans.import.placeholder": "Paste schema_version 1 milestone plan JSON...",
+    "plans.import.syncStatus": "Sync stage status (overwrite local status)",
+    "plans.import.preview": "Preview Changes",
+    "plans.import.confirm": "Confirm Import",
+    "plans.import.digest": "Plan SHA-256: {digest}",
+    "plans.import.countCreate": "Create {count}",
+    "plans.import.countUpdate": "Update {count}",
+    "plans.import.countUnchanged": "Unchanged {count}",
+    "plans.import.countLocalOnly": "Local only {count}",
+    "plans.import.noChanges": "No stages require changes.",
+    "plans.import.action.create": "Create",
+    "plans.import.action.update": "Update",
+    "plans.import.emptyInput": "Select a JSON file or paste a milestone plan first.",
+    "plans.import.fileTooLarge": "Plan content exceeds the 1 MiB size limit.",
+    "plans.import.errorGeneric": "Milestone plan operation failed. Check the content and try again.",
     "plans.card.tasks": "Tasks & Dependencies",
     "plans.summary.totalStages": "{count} stages",
     "plans.summary.completed": "Completed {count}",
@@ -1899,6 +1945,7 @@ function overview() {
 const SVG_NS = ["http", "://www.w3.org/2000/svg"].join("");
 const MAX_MILESTONE_TITLE_BYTES = 512;
 const MAX_MILESTONE_DESC_BYTES = 4096;
+const MILESTONE_IMPORT_MAX_BYTES = 1048576;
 const milestoneUiStateByProject = new Map();
 const depUiStateByProject = new Map();
 
@@ -2367,6 +2414,223 @@ function renderDependencyChips(depIds, model, showSatisfaction) {
   }
   return wrap;
 }
+async function exportMilestonePlan(btn) {
+  if (!project) return;
+  if (btn) btn.disabled = true;
+  try {
+    const resp = await api("/projects/" + enc(project) + "/milestones/export");
+    const blob = new Blob([resp.canonical_json || ""], {type: "application/json;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const link = el("a");
+    link.href = url;
+    link.download = "milestones-plan.json";
+    link.style.display = "none";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast(t("toast.milestoneExported", {count: resp.count ?? 0}), "ok");
+  } catch (err) {
+    showToast(err.message || t("plans.import.errorGeneric"), "bad");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function openMilestoneImportModal() {
+  if (!project) return;
+  const wrap = el("div", null, "milestone-import-modal");
+  wrap.append(el("p", t("plans.import.hint"), "muted milestone-import-hint"));
+
+  const fileLabel = el("label", null, "milestone-import-field");
+  fileLabel.append(el("span", t("plans.import.fileLabel")));
+  const fileInput = el("input");
+  fileInput.type = "file";
+  fileInput.accept = ".json,application/json";
+  fileLabel.append(fileInput);
+
+  const jsonLabel = el("label", null, "milestone-import-field");
+  jsonLabel.append(el("span", t("plans.import.jsonLabel")));
+  const textarea = el("textarea", null, "milestone-import-textarea");
+  textarea.rows = 10;
+  textarea.spellcheck = false;
+  textarea.placeholder = t("plans.import.placeholder");
+  jsonLabel.append(textarea);
+
+  const syncLabel = el("label", null, "checkbox-toggle");
+  const syncBox = el("input");
+  syncBox.type = "checkbox";
+  syncBox.checked = false;
+  syncLabel.append(syncBox, el("span", t("plans.import.syncStatus")));
+
+  const errBox = el("p", "", "milestone-import-error");
+  errBox.setAttribute("role", "alert");
+  errBox.hidden = true;
+
+  const previewBox = el("div", null, "milestone-import-preview");
+  previewBox.hidden = true;
+
+  let previewState = null;
+
+  function showInlineError(msg) {
+    errBox.textContent = msg || "";
+    errBox.hidden = !msg;
+  }
+
+  function invalidatePreview() {
+    previewState = null;
+    confirmBtn.disabled = true;
+    previewBox.replaceChildren();
+    previewBox.hidden = true;
+  }
+
+  function renderPreview(res) {
+    previewBox.replaceChildren();
+    const digestStr = String(res.plan_sha256 || "").slice(0, 12);
+    previewBox.append(
+      el("div", t("plans.import.digest", {digest: digestStr}), "milestone-import-digest mono")
+    );
+    const counts = res.counts || {};
+    const pills = el("div", null, "milestone-import-pills");
+    pills.append(
+      el("span", t("plans.import.countCreate", {count: counts.create || 0}), "tag working"),
+      el("span", t("plans.import.countUpdate", {count: counts.update || 0}), "tag warn"),
+      el("span", t("plans.import.countUnchanged", {count: counts.unchanged || 0}), "tag ok"),
+      el("span", t("plans.import.countLocalOnly", {count: counts.local_only || 0}), "tag idle")
+    );
+    previewBox.append(pills);
+
+    const changes = Array.isArray(res.changes) ? res.changes : [];
+    if (!changes.length) {
+      previewBox.append(el("p", t("plans.import.noChanges"), "muted milestone-import-empty"));
+    } else {
+      const list = el("ul", null, "milestone-import-changes");
+      for (const ch of changes) {
+        const li = el("li", null, "milestone-import-change-item");
+        const actKey = ch.action === "create" ? "plans.import.action.create" : "plans.import.action.update";
+        const actCls = ch.action === "create" ? "tag working" : "tag warn";
+        li.append(
+          el("span", t(actKey), actCls),
+          el("strong", ch.title || "", "milestone-import-change-title")
+        );
+        if (Array.isArray(ch.fields) && ch.fields.length) {
+          li.append(el("span", ch.fields.join(", "), "muted milestone-import-fields mono"));
+        }
+        list.append(li);
+      }
+      previewBox.append(list);
+    }
+    previewBox.hidden = false;
+  }
+
+  const actions = el("div", null, "row milestone-import-actions");
+  const previewBtn = button(t("plans.import.preview"), async () => {
+    showInlineError("");
+    const raw = textarea.value;
+    const syncFlag = Boolean(syncBox.checked);
+    if (!raw.trim()) {
+      invalidatePreview();
+      showInlineError(t("plans.import.emptyInput"));
+      return;
+    }
+    if (utf8ByteLength(raw) > MILESTONE_IMPORT_MAX_BYTES) {
+      invalidatePreview();
+      showInlineError(t("plans.import.fileTooLarge"));
+      return;
+    }
+    previewBtn.disabled = true;
+    confirmBtn.disabled = true;
+    try {
+      const token = sessionStorage.getItem("tc.token") || "";
+      const res = await api("/projects/" + enc(project) + "/milestones/import/preview", {
+        method: "POST",
+        body: JSON.stringify({raw_json: raw, sync_status: syncFlag}),
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": token
+        }
+      });
+      if (textarea.value !== raw || Boolean(syncBox.checked) !== syncFlag) {
+        return;
+      }
+      previewState = {
+        raw_json: raw,
+        sync_status: syncFlag,
+        idemKey: crypto.randomUUID(),
+        response: res
+      };
+      renderPreview(res);
+      confirmBtn.disabled = false;
+    } catch (err) {
+      invalidatePreview();
+      showInlineError(err.message || t("plans.import.errorGeneric"));
+    } finally {
+      previewBtn.disabled = false;
+    }
+  }, "ghost");
+  previewBtn.dataset.action = "milestone-import-preview";
+
+  const confirmBtn = button(t("plans.import.confirm"), async () => {
+    if (!previewState) return;
+    showInlineError("");
+    previewBtn.disabled = true;
+    confirmBtn.disabled = true;
+    const snapshot = previewState;
+    try {
+      const res = await writeApi(
+        "/projects/" + enc(project) + "/milestones/import",
+        {raw_json: snapshot.raw_json, sync_status: snapshot.sync_status},
+        snapshot.idemKey
+      );
+      closeModal();
+      await refresh();
+      const c = res.counts || {};
+      showToast(
+        t("toast.milestoneImported", {
+          create: c.create || 0,
+          update: c.update || 0,
+          unchanged: c.unchanged || 0
+        }),
+        "ok"
+      );
+    } catch (err) {
+      showInlineError(err.message || t("plans.import.errorGeneric"));
+      previewBtn.disabled = false;
+      confirmBtn.disabled = !previewState;
+    }
+  });
+  confirmBtn.dataset.action = "milestone-import-confirm";
+  confirmBtn.disabled = true;
+
+  fileInput.onchange = async () => {
+    invalidatePreview();
+    showInlineError("");
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    if (file.size > MILESTONE_IMPORT_MAX_BYTES) {
+      showInlineError(t("plans.import.fileTooLarge"));
+      return;
+    }
+    try {
+      const text = await file.text();
+      textarea.value = text;
+      invalidatePreview();
+    } catch (_err) {
+      showInlineError(t("plans.import.errorGeneric"));
+    }
+  };
+  textarea.oninput = () => {
+    invalidatePreview();
+  };
+  syncBox.onchange = () => {
+    invalidatePreview();
+  };
+
+  actions.append(previewBtn, confirmBtn);
+  wrap.append(fileLabel, jsonLabel, syncLabel, errBox, previewBox, actions);
+  modal(t("plans.import.title"), wrap);
+}
+
 function plans() {
   const model = buildMilestoneModel();
   const uiState = getMilestoneUiState();
@@ -2401,10 +2665,17 @@ function plans() {
   progRow.append(totalBar, el("strong", pctText, "milestone-pct"), el("span", progLabel, "muted"));
 
   summaryBody.append(stagePills, progRow);
+  const summaryActions = el("div", null, "milestone-summary-actions");
+  const exportBtn = button(t("plans.action.export"), () => exportMilestonePlan(exportBtn), "ghost");
+  exportBtn.dataset.action = "milestone-export";
+  const importBtn = button(t("plans.action.import"), () => openMilestoneImportModal(), "ghost");
+  importBtn.dataset.action = "milestone-import";
+  const newBtn = button(t("plans.action.new"), () => editor());
+  summaryActions.append(exportBtn, importBtn, newBtn);
   const summaryCard = card(
     t("plans.card.milestones"),
     summaryBody,
-    button(t("plans.action.new"), () => editor())
+    summaryActions
   );
   summaryCard.classList.add("milestone-summary-card");
 

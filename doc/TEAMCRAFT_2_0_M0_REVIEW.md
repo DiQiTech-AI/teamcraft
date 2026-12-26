@@ -3356,3 +3356,37 @@ CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind sc
 #### 四、范围与边界
 
 - 零数据库 Schema 迁移（仍为 v17），4 个协议固定文件、经典控制台与 `teamcraft/` 核心包均未修改；**M2–M6 34/34** 统计不变；**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立供应商账单对账 **DEFERRED** 均保持不变。
+
+### 12.98 总览页拓扑隐藏祖先穿透连线与 Next 里程碑导入/导出界面（2026-12-26）
+
+#### 一、前序 CI 基线补记
+
+- §12.97 提交 `201a13f`（跨机里程碑规划 CLI 导出与幂等导入）的 GitHub Actions run `51798929766` 已 **4/4 `success`**（`package`、`ubuntu-latest / Python 3.10 (M1-07 gate)`、`ubuntu-latest / Python 3.13 (baseline)`、`macos-latest / Python 3.13 (baseline)` 全部通过）。
+
+#### 二、交付范围与核心改动
+
+1. **总览页拓扑隐藏祖先穿透连线（`teamcraft/api/web/next/topology.js`、`topology.css`）**：
+   - 在 `computeLayout()` 中基于全量 `allMembers` 建立 `allByPane` 映射（优先保留可见成员）；当默认「仅活跃」（`activeOnly: true`）模式隐藏已完成或已释放的中间成员（例如 `ceo → dev (completed) → tester (active)`）时，沿 `from_pane_id` 带环路防护向上追溯至最近可见祖先并绘制有向穿透边（`data-bridged="true"`、`.topo-edge-spawn-bridged`、`marker-end="url(#topo-arrow-spawn)"`），支持多跳穿透且同边共存时直接边优先。
+   - 切换「包含历史」（`activeOnly: false`）后中间成员恢复可见，自动恢复直接边 `ceo → dev → tester` 且不产生多余捷径；深浅双主题样式清晰可见。
+2. **里程碑规划导出/导入 API 与纯标准库引擎（`teamcraft/milestone_sync.py`、`teamcraft/query.py`、`teamcraft/api/query.py`、`teamcraft/api/command.py`）**：
+   - 抽取纯标准库核心模块 `teamcraft/milestone_sync.py`（兼容 Python 3.10+、零 Schema 迁移、与 `teamctl.py` 的 `schema_version: 1` 契约完全一致），并经 `bash scripts/install.sh --force` 同步至离线 bundled core 与 `.manifest.json`。
+   - `GET /api/v1/projects/{project_id}/milestones/export`：严格只读（只读控制台与读写控制台均可用），返回 `plan_sha256`、`count`、`plan` 与逐字节确定性 `canonical_json`；敏感内容、重复标题、非 NFC 标题报 422 且绝不回显原文，超 1 MiB 报 413。
+   - `POST /api/v1/projects/{project_id}/milestones/import/preview` 与 `POST /api/v1/projects/{project_id}/milestones/import`：仅在读写模式下挂载（只读模式拒绝暴露）；预览接口经只读连接零写入返回变更统计与逐项字段差异；正式导入受 Bearer + Origin + CSRF + `Idempotency-Key` 保护，在项目 Leader 租约下单事务执行 `project.milestone.import` 命令，同键重放返回 `replayed=true` 与 `X-Idempotent-Replay: true`（零新增阶段事件），同键改内容或改 `sync_status` 返回 409 `IDEMPOTENCY_CONFLICT`。
+3. **Next「里程碑」页导入/导出界面（`teamcraft/api/web/next/app.js`、`style.css`、`index.html`）**：
+   - 在项目里程碑总览卡片头部新增「导出规划」（下载规范 `milestones-plan.json` 并提示导出数量）与「导入规划」按钮；导入弹窗支持文件选择（≤ 1 MiB）或直接粘贴 JSON、可选「同步阶段状态（覆盖本地 status）」复选框（默认不勾选）、强制「预览变更 → 确认导入」两步流程（编辑内容或切换同步开关立即清空预览并重新禁用确认按钮），错误内联脱敏展示；`zh`/`en` 双语字典 537/537 100% 对称，零 `innerHTML` 等危险 DOM sink；静态资源缓存版本升至 `?v=20261225e`。
+   - 同步更新 `tests/test_web_next_drawer.py` 第 59–60 行缓存版本静态断言为通用版本格式校验，避免后续缓存升级引发误报。
+
+#### 三、独立只读验收与 CEO 复核
+
+- **实现**：`dev_topo_ms_ui_neon`（`agy` `gemini-4-neon-medium`）完成全部 9 个生产实现文件；CEO 集成补齐 `tests/test_api_milestone_sync.py` 与 `tests/test_web_next_milestone_sync_and_topology.py` 并同步离线 core。
+- **独立只读 Tester 验收**：`tester_topo_ms_ui_qwen4`（OpenCode 本地 `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--task-kind scout --read-only --delivery report_only --standalone`，session `ses_d4fd3c928ffeK0vybLe7VfPnvM`）给出 **CONDITIONAL PASS**（0 Critical、0 Medium、1 High 回归 **H-1**：`tests/test_web_next_drawer.py:59-60` 仍硬编码旧版本 `?v=20261225d` / `?v=20261225b`）：
+  - 独立 Node 拓扑穿透探针 **9/9** 通过、独立 API 安全探针 **25/25** 通过、`zh`/`en` 字典 **537/537** 对称、strict-core Skill 契约 **153/153 OK**、主回归 61/62（唯一失败为 H-1）。
+- **H-1 修复后 CEO 全量复核**：
+  - `node --check`（`topology.js`、`app.js`）：PASS；
+  - `ruff check`（全部 7 个变更 Python 文件）：All checks passed；`git diff --check`：PASS；
+  - 9 模块（`test_api_milestone_sync`、`test_web_next_milestone_sync_and_topology`、`test_api_milestones`、`test_web_next_milestones`、`test_web_next_phase2`、`test_web_next_phase3`、`test_web_next_drawer`、`test_web_next_member_lifecycle`、`test_milestone_sync`）：**62/62 OK**（30.416s，0 失败、0 跳过，含真实无头 Chrome E2E）；
+  - `TEAMCRAFT_STRICT_CORE=1` Skill 契约套件：**153/153 OK**（31.393s，0 失败、0 跳过）。
+
+#### 四、范围与边界
+
+- 零数据库 Schema 迁移（仍为 v17），4 个协议固定文件与经典控制台未修改；**M2–M6 34/34** 统计不变；**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立供应商账单对账 **DEFERRED** 均保持不变；本轮提交推送后将触发新一轮 GitHub Actions CI。

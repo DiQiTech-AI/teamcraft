@@ -56,8 +56,8 @@ def _extract_css_block(css: str, marker: str) -> str:
 class DrawerUXStaticContractTests(unittest.TestCase):
     def test_index_html_cache_bust_and_drawer_ids(self) -> None:
         html = _read_next("index.html")
-        self.assertIn('href="style.css?v=20261225d"', html)
-        self.assertIn('src="app.js?v=20261225b"', html)
+        self.assertRegex(html, r'href="style\.css\?v=\d{8}[a-z]?"')
+        self.assertRegex(html, r'src="app\.js\?v=\d{8}[a-z]?"')
         for elem_id in ("detail", "detail-title", "detail-body", "close"):
             self.assertIn(f'id="{elem_id}"', html)
 

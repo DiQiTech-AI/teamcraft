@@ -137,6 +137,17 @@
   stroke: var(--border-strong);
 }
 
+.topo-edge-spawn-bridged {
+  stroke: var(--border-strong);
+  stroke-dasharray: 5 4;
+  stroke-opacity: 0.92;
+}
+
+:root[data-theme="light"] .topo-edge-spawn-bridged {
+  stroke: var(--ink-secondary);
+  stroke-opacity: 0.78;
+}
+
 .topo-edge-dep {
   stroke-dasharray: 6 4;
 }

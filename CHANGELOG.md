@@ -8,6 +8,7 @@
 
 ### Added
 
+- §12.98（2026-12-26）新增纯标准库 `teamcraft/milestone_sync.py`、Web API（只读 `GET /api/v1/projects/{project_id}/milestones/export`、只读预览 `POST .../milestones/import/preview`、单事务幂等 `POST .../milestones/import`）及 Next「里程碑」页导出下载与「预览 → 确认」导入弹窗（含可选同步状态开关与双语对称）；新增 `tests/test_api_milestone_sync.py` 与 `tests/test_web_next_milestone_sync_and_topology.py`。
 - §12.97（2026-12-25）新增 `teamctl milestone-export` 与 `teamctl milestone-import` 声明式跨机里程碑规划同步（`schema_version: 1` 确定性 JSON、NFC 精确标题匹配、默认保留本地状态 / `--sync-status` 显式覆盖、不删本地阶段不解绑任务、路径与敏感内容双端 fail-closed、私有隔离快照零写入只读与 Python 3.10+ / WAL 兼容、租约保护下单事务幂等导入），补充 [doc/milestones.md](doc/milestones.md) 指南与 `tests/test_milestone_sync.py` T01–T18 验收测试矩阵。
 - §12.96（2026-12-25）`c176279` 为 Next 详情抽屉新增遮罩点击外部关闭（含内部拖选守卫）、统一 `closeModal()` 及开关动画；`6669b27` 新增 CEO 自回声 Wake 抑制与经审计的 `teamctl wake-dismiss` 命令。
 - §12.95（2026-12-25）`1e24ef3` 新增 `teamctl direct-status`、`direct-review`、`direct-accept` 与 `worker-report-submit`。`project_root` 下的 `ship` 和 `scout` 可经独立复核受控结项（`verifying → done`），与 M4 worktree/PR/merge 流程互斥，无需数据库迁移。
@@ -75,6 +76,7 @@
 
 ### Fixed
 
+- §12.98（2026-12-26）修复 Next 总览页拓扑图在默认「仅活跃」模式隐藏已完成/已释放中间成员后 `ceo → tester` 谱系箭头断开的问题：`topology.js` 沿全量 `from_pane_id` 链带环路防护向上穿透至最近可见祖先并绘制 `.topo-edge-spawn-bridged` 有向箭头，切换「包含历史」时恢复直接边；同步放宽 `tests/test_web_next_drawer.py` 缓存版本号硬编码断言为通用格式校验。
 - §12.96（2026-12-25）`2dea4e7` 移除 `c176279` 在 `@keyframes drawer-in` / `drawer-in-reduced` 中重新引入的水平位移（恢复 `854eaea` 零点击目标漂移不变量），修复 5 项 Next Chrome E2E 超时失败并补充防回归静态契约与无降噪模式即时点击断言。
 - §12.95（2026-12-25）`9370eae` 修复里程碑测试的 `sys.modules` 预注册、`app.js` 静态 `t()` 调用及 `taskDetails` 的 `needs_human` 对账行。`66f9847`、`527df03` 恢复 macOS 减少动态效果模式下的工作与告警脉冲，补齐 CI 的 `HERDR_SOCKET_PATH` mock。
 - §12.93（2026-12-25）修复历史任务仍为 `verifying` 或 `running` 时终态成员误计为活跃的问题。`completed`、`released` 成员不再进入默认活跃拓扑或触发脉冲。

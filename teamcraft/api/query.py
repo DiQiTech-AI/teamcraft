@@ -77,6 +77,7 @@ from fastapi import APIRouter, Query
 from .. import delivery as delivery_core
 from .. import diagnostics as diagnostics_core
 from .. import domain as domain_core
+from .. import milestone_sync
 from .. import model_prices
 from .. import storage
 from .. import usage as usage_core
@@ -1765,6 +1766,28 @@ def build_query_router(
             payload = action()
         except NotFoundError:
             raise ApiError(404, NOT_FOUND, _NOT_FOUND_MESSAGE) from None
+        except milestone_sync.MilestoneSyncError as err:
+            if err.code == "FILE_TOO_LARGE":
+                raise ApiError(
+                    413,
+                    "PAYLOAD_TOO_LARGE",
+                    err.message,
+                    details={
+                        "sync_code": err.code,
+                        "index": err.index,
+                        "field": err.field,
+                    },
+                ) from None
+            raise ApiError(
+                422,
+                VALIDATION_FAILED,
+                err.message,
+                details={
+                    "sync_code": err.code,
+                    "index": err.index,
+                    "field": err.field,
+                },
+            ) from None
         except ValidationError:
             raise ApiError(422, VALIDATION_FAILED, _INVALID_QUERY_MESSAGE) from None
         except ConflictError:
@@ -1803,6 +1826,10 @@ def build_query_router(
     @router.get("/projects/{project_id}/milestones")
     def list_project_milestones(project_id: str) -> Any:
         return _run(lambda: service.list_milestones(project_id))
+
+    @router.get("/projects/{project_id}/milestones/export")
+    def export_project_milestones(project_id: str) -> Any:
+        return _run(lambda: service.export_milestones_plan(project_id))
 
     @router.get("/projects/{project_id}/tasks")
     def list_project_tasks(

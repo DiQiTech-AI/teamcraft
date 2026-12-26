@@ -2,7 +2,7 @@
 
 > 让 AI 各司其职，协作交付。
 
-更新日期：2026-12-25
+更新日期：2026-12-26
 
 本文件是项目当前状态快照（M6 及之后），只转述仓库已登记事实，不产生新的验收结论。逐项证据与历史见 [CHANGELOG.md](CHANGELOG.md)、[doc/TEAMCRAFT_2_0_M0_REVIEW.md](doc/TEAMCRAFT_2_0_M0_REVIEW.md)（§12.x 登记）与 [doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md](doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md)；使用方式见 [README.zh-CN.md](README.zh-CN.md) / [README.md](README.md)。
 
@@ -27,7 +27,8 @@
 - **直接工作区结项（§12.95）** `1e24ef3` 支持 `project_root` 任务经独立复核后从 `verifying` 转为 `done`，同步 45 个离线核心文件，独立核验 **648/648**。Next 成员页分列显示成员状态和任务状态，55 条取消记录中 47 条为「历史归档」、8 条为「放弃执行」。
 - **本项目进度（§12.95）** 已登记 5 个里程碑及待办依赖。19 个已验收任务经 `direct-review` 和 `direct-accept` 转为 `done`，其中里程碑 30 达到 **14/14（100%）**，里程碑 40 有 5 项完成。详见验收摘要 §2.12。
 - **抽屉修复与 Wake 降噪（§12.96，2026-12-25）** `c176279` 新增抽屉外部点击关闭与动画，`6669b27` 新增 CEO 自回声 Wake 抑制与审计命令 `teamctl wake-dismiss`。`2dea4e7` 修复 `c176279` 引入的抽屉入场水平点击目标漂移回归（恢复零位移纯渐入并补齐防回归契约与 Chrome E2E），独立只读 `tester_drawer_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`）PASS **50/50**（含 A/B 实测 560px → 0.0px 漂移消除）。GitHub Actions run `51790680894` @ `6c2b56a`（含 `2dea4e7`）已 **4/4 全绿**，详见验收摘要 §2.13。
-- **跨机里程碑规划同步（§12.97，2026-12-25）** 新增 `teamctl milestone-export` 与 `teamctl milestone-import`（零 Schema 迁移，v1 确定性 JSON 契约，NFC 精确标题匹配，默认保留本地状态、显式 `--sync-status` 覆盖，不删本地阶段、不解绑任务，路径/符号链接/硬链接/FIFO/敏感内容双端 fail-closed，导出与 `--dry-run` 严格只读且通过私有隔离快照兼容 Python 3.10+ 及活动 WAL，正式导入单事务幂等）。独立只读 `tester_ms_sync_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`）PASS：**25/25** 里程碑同步、**124/124** 回归、**153/153** strict-core Skill、真实 **CPython 3.10.22 18/18** 及 **59/59** 独立子进程 CLI 探针全绿，详见验收摘要 §2.14。
+- **跨机里程碑规划同步（§12.97，2026-12-25）** 新增 `teamctl milestone-export` 与 `teamctl milestone-import`（零 Schema 迁移，v1 确定性 JSON 契约，NFC 精确标题匹配，默认保留本地状态、显式 `--sync-status` 覆盖，不删本地阶段、不解绑任务，路径/符号链接/硬链接/FIFO/敏感内容双端 fail-closed，导出与 `--dry-run` 严格只读且通过私有隔离快照兼容 Python 3.10+ 及活动 WAL，正式导入单事务幂等）。独立只读 `tester_ms_sync_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`）PASS：**25/25** 里程碑同步、**124/124** 回归、**153/153** strict-core Skill、真实 **CPython 3.10.22 18/18** 及 **59/59** 独立子进程 CLI 探针全绿。GitHub Actions run `51798929766` @ `201a13f` **4/4 全绿**，详见验收摘要 §2.14。
+- **拓扑穿透连线与里程碑导入/导出界面（§12.98，2026-12-26）** Next 总览页拓扑图在默认「仅活跃」模式隐藏已完成/已释放中间成员时沿 `from_pane_id` 向上穿透连接最近可见祖先（切换「包含历史」恢复直接边）；新增纯标准库 `teamcraft/milestone_sync.py`、只读导出与预览/幂等导入 API 及 Next「里程碑」页导出下载与「预览 → 确认」双语导入弹窗（`zh`/`en` 537/537 对称，零危险 sink）。独立只读 `tester_topo_ms_ui_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--task-kind scout`）复核全部 11 文件功能/安全/契约通过（独立拓扑探针 9/9、独立 API 安全探针 25/25）并捕获 H-1（`tests/test_web_next_drawer.py` 旧缓存版本号硬编码断言）；修复后 CEO 复跑 9 模块（含真实 Chrome E2E）**62/62 OK**、strict-core Skill **153/153 OK**，详见验收摘要 §2.15。
 
 ## 代码与测试规模（本机可复核）
 
