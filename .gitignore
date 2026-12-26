@@ -14,3 +14,9 @@ __pycache__/
 /dist/
 /build/
 /*.egg-info/
+# Internal design, review, RFC, and host-probe docs stay local-only;
+# only user-facing usage and operational guides under doc/ are tracked publicly.
+/doc/*
+!/doc/TEAMCRAFT_BEST_PRACTICES.md
+!/doc/milestones.md
+!/doc/RELEASING.md
