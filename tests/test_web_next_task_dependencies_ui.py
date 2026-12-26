@@ -99,6 +99,12 @@ class TaskDependenciesUIStaticTests(unittest.TestCase):
             re.search(r'\bt\(\s*"[^"]*"\s*\+', runtime_block),
             "app.js must not dynamically concatenate translation keys",
         )
+        all_zh_keys = {
+            m.group(1) or m.group(2)
+            for m in re.finditer(r'(?:"([^"]+)"|\b([A-Za-z_]\w*))\s*:\s*"', zh_block)
+        }
+        used_keys = set(re.findall(r'\bt\(\s*"([^"]+)"', runtime_block))
+        self.assertEqual(used_keys - all_zh_keys, set(), "dangling i18n keys in app.js")
 
     def test_required_selectors_and_hooks_present(self) -> None:
         js = _read_next("app.js")
