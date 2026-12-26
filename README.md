@@ -6,7 +6,7 @@
   <strong>Specialized AI agents, working as one delivery team.</strong>
 </p>
 
-TeamCraft (`teamcraft`) is a local-first, stateful AI software team orchestrator built on [Herdr](https://github.com/DiQiTech-AI/herdr). Start with a single CEO agent, then assemble CTO, Developer, Designer, Tester, or custom specialists on demand—each running in its own pane with clear file ownership, live observability, and human-in-the-loop delivery control.
+TeamCraft (`teamcraft`) is a local-first, stateful AI software team orchestrator built on [Herdr](https://herder.sh/). Start with a single CEO agent, then assemble CTO, Developer, Designer, Tester, or custom specialists on demand—each running in its own pane with clear file ownership, live observability, and human-in-the-loop delivery control.
 
 <p align="center">
   <img src="assets/console-overview.png" alt="TeamCraft Operations Console Overview" width="100%">

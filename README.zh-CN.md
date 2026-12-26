@@ -6,7 +6,7 @@
   <strong>让 AI 各司其职，协作交付。</strong>
 </p>
 
-团匠（TeamCraft，`teamcraft`）是一个本地优先、有状态的 AI 软件研发团队编排工具，运行在 [Herdr](https://github.com/DiQiTech-AI/herdr) 之上。默认只启动一名 CEO 总工，再由 CEO 按需组建 CTO、研发、设计、测试或自定义专家——每名成员在独立 pane 中工作，拥有清晰的文件归属、实时可视化监控与人工把关的交付流程。
+团匠（TeamCraft，`teamcraft`）是一个本地优先、有状态的 AI 软件研发团队编排工具，运行在 [Herdr](https://herder.sh/) 之上。默认只启动一名 CEO 总工，再由 CEO 按需组建 CTO、研发、设计、测试或自定义专家——每名成员在独立 pane 中工作，拥有清晰的文件归属、实时可视化监控与人工把关的交付流程。
 
 <p align="center">
   <img src="assets/console-overview-zh.png" alt="团匠运行台首页总览" width="100%">
