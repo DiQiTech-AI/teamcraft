@@ -3474,3 +3474,31 @@ CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind sc
 #### 四、范围与边界
 
 - 零后端代码改动、零数据库 Schema 迁移（仍为 v17），4 个协议固定文件与经典控制台未修改；**M2–M6 34/34** 与 §3 既定未闭环边界保持不变；本轮提交推送后将触发新一轮 GitHub Actions CI，并解锁里程碑 80 最后一项待办 `[QA-1]`。
+
+### 12.102 `[QA-1]` Milestone 80 收官全量独立回归验收、CI 全绿与里程碑 80 结项（2026-12-26）
+
+#### 一、`8d1e935` CI 缺口修复与 `ecd98e3` 4/4 全绿
+
+- `8d1e935`（§12.101 `[UI-2]`）在 GitHub Actions run `51916462078` 的 `tests/test_usage_view.py::test_next_i18n_dictionary_parity_english_no_chinese_and_all_views` 中暴露 1 处真实缺口：新建任务弹窗取消按钮引用的 `t("common.cancel")` 未在 `I18N.zh` / `I18N.en` 中登记（2756/2757 通过，仅此 1 处）。
+- 提交 `ecd98e3` 补齐 `I18N.zh`/`I18N.en` 的 `"common.cancel"`（`"取消"` / `"Cancel"`），在 `tests/test_web_next_task_dependencies_ui.py` 增加 `used_keys - all_zh_keys == set()` 防回归悬挂键断言，并将 `index.html` 升至 `app.js?v=20261226d`（本地 `test_usage_view` + `test_web_next_task_dependencies_ui` 38/38 OK）。
+- GitHub Actions run `51919826566` @ `ecd98e3` **4/4 全部 `success`**（`package` 15s、`ubuntu-latest / Python 3.10` 9m9s、`ubuntu-latest / Python 3.13` 6m24s、`macos-latest / Python 3.13` 16m47s）。
+
+#### 二、`[QA-1]` Milestone 80 独立只读全量验收（`tester_qa1_qwen4`）
+
+由独立只读测试成员 `tester_qa1_qwen4`（OpenCode 本地 `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--task-kind scout --read-only --delivery report_only --standalone`，session `ses_d4e81d101ffefWcOKboB3P5L1T`）覆盖 Milestone 80 全部交付物（§12.97–§12.101 及 `ecd98e3`），判定 **PASS WITH LOW NOTES**（0 Critical、0 High、0 Medium；3 项 Low 均属任务书措辞/环境工具差异，**交付物零缺陷**）：
+
+- **仓库、静态与安全契约**：`git status -sb` 与 `git diff --check` 干净；`node --check` 覆盖 Next 全部 4 个 JS 文件（`app.js`/`config.js`/`relationships.js`/`topology.js`）4/4 通过；`ruff check` 覆盖 7 个关键 Python 文件 `All checks passed`；运行时 bundled 副本 `.agents/skills/teamcraft/scripts/core/teamcraft/milestone_sync.py` 与源 `teamcraft/milestone_sync.py` SHA-256（`1021cd16…020f3`）字节一致且吻合 `.manifest.json`；4 个 hash-pinned 协议/技能文件完好（里程碑区间 `6c2b56a..HEAD` 0 改动）；Classic 控制台 0 diff；`SCHEMA_VERSION = 17`；`I18N.zh` / `I18N.en` 全量对称且 `used_keys - all_zh_keys == set()` 零悬挂键。
+- **全量测试矩阵（合计 451 通过 / 0 失败 / 0 跳过）**：
+  - 里程碑与同步链路（`test_milestone_sync`、`test_api_milestone_sync`、`test_api_milestones`、`test_milestones_console`、`test_milestones_projection`、`test_install`）：**61/61 OK**；
+  - Next 控制台 Phase 1–3：**31/31 OK**；
+  - Next 真实无头 Chrome E2E（`drawer`、`member_lifecycle`、`milestones`）：**14/14 OK**；
+  - Next 真实无头 Chrome E2E 与契约（`milestone_sync_and_topology`、`task_dependencies_ui`、`usage_view`、`a7_reconcile_form`）：**57/57 OK**；
+  - `test_teamctl`（净化 `OPENCODE_CONFIG*` 环境）：**115/115 OK**；
+  - `TEAMCRAFT_STRICT_CORE=1` Skill 契约套件：**153/153 OK**；
+  - 本机真实 **CPython 3.10.22** `test_milestone_sync`：**20/20 OK**。
+- **运行中控制台只读探针（`127.0.0.1:8765`，PID `98665`）**：`GET /static/next/index.html` 与 `GET /static/next/app.js?v=20261226d` 均返回 HTTP 200、`Cache-Control: no-store`，返回体 SHA-256 与工作树字节一致，`common.cancel`、`openCreateTaskModal`、`openManageDependenciesModal`、`expected_version` 均在线生效。
+
+#### 三、Milestone 80 结项与边界声明
+
+- `tester_qa1_qwen4`（`b74ade01`）已通过审计结项转为 `done`；`[GATE-6]`（`8841c803`）上游已重连至 `b74ade01`，原 `[QA-1]` 占位任务（`0cb2c8c0`）归档；Milestone 80（`Web Console Next & Ops Hardening`，`299930b6`）正式标记为 **`completed`**。
+- **范围与边界不变**：零数据库 Schema 迁移（仍为 v17），4 个协议固定文件与经典控制台未修改；**M2–M6 34/34** 与 §3 既定外部未闭环项（Milestone 90：`[GATE-1]`–`[GATE-6]`）全部保持不变。

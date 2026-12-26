@@ -54,6 +54,7 @@
 
 ### Changed
 
+- §12.102（2026-12-26）`ecd98e3` 补齐 `app.js` 缺失的 `common.cancel` 双语键并在 `tests/test_web_next_task_dependencies_ui.py` 增加 i18n 悬挂键断言（`index.html` 升至 `app.js?v=20261226d`，GitHub Actions run `51919826566` 4/4 全绿）；`[QA-1]` 独立只读全量回归 **451/451 OK**（0 失败、0 跳过），Milestone 80（`Web Console Next & Ops Hardening`）正式结项。
 - §12.101（2026-12-26）`[UI-2]` 在 Next 控制台「任务依赖」页及任务抽屉新增界面内「新建任务」（支持标题/描述/类型/风险/优先级/可选里程碑归属/多选前置依赖与内容级稳定 `Idempotency-Key`）与「管理前置依赖」（实时拉取权威任务版本、携带 `expected_version` 增删前置依赖并实时联动刷新 SVG DAG、409 环路冲突与版本冲突内联报错，双语 634/634 对称，零后端改动）。
 - §12.100（2026-12-26）`[OPS-2]` 为 `POST /api/v1/projects/{project_id}/milestones/import` 与 `/import/preview` 增加流式有界体前置拦截（`_MAX_MILESTONE_IMPORT_BODY_BYTES = 2_200_000`，`Content-Length` 零分块 413 与 chunked 中断 413，同步对齐 `CommandService` 的 `is_file()` 与 `resolve().as_uri()`）；`[UI-1]` 为成员关系面板（`relationships.js`）增加隐藏/终态中间祖先穿透（`resolveLineage` + `.relation-direction-bridged`）并在总览拓扑图例新增 `.swatch-spawn-bridged` 穿透谱系项（双语 539/539 对称）；`f508650` 适度调大 Next 控制台表格文字字号。
 - §12.99（2026-12-26）`[OPS-1]` 重构 `.agents/skills/teamcraft/scripts/teamctl.py` 复用纯标准库共享核心 `teamcraft/milestone_sync.py`（净删 384 行重复校验/diff/导入代码），陈旧 bundled core 缺失该模块时 fail-closed 返回 `RUNTIME_REFUSED`，并在 `tests/test_milestone_sync.py` 补充 CLI ↔ 共享核心单源一致与跨通道幂等回归测试。
