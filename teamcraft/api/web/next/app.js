@@ -409,6 +409,47 @@ const I18N = {
     "deps.empty.allCancelled": "所有任务均已取消（取消勾选「隐藏已取消」可查看）。",
     "deps.empty.noUnassigned": "当前不存在未归属里程碑的任务。",
     "deps.empty.filterMismatch": "当前筛选条件下没有匹配的任务。",
+    "deps.action.newTask": "新建任务",
+    "deps.action.manageDeps": "管理依赖",
+    "deps.create.modalTitle": "新建任务",
+    "deps.create.titleLabel": "任务标题",
+    "deps.create.titlePlaceholder": "例如：实现登录表单校验",
+    "deps.create.descLabel": "任务描述（选填）",
+    "deps.create.descPlaceholder": "补充验收范围、上下文或注意事项…",
+    "deps.create.kindLabel": "类型",
+    "deps.create.kindShip": "交付 (ship)",
+    "deps.create.kindScout": "探索 (scout)",
+    "deps.create.riskLabel": "风险等级",
+    "deps.create.riskNormal": "普通 (normal)",
+    "deps.create.riskHigh": "高 (high)",
+    "deps.create.riskCritical": "极高 (critical)",
+    "deps.create.priorityLabel": "优先级",
+    "deps.create.milestoneLabel": "所属里程碑（选填）",
+    "deps.create.milestoneNone": "暂不归属",
+    "deps.create.depsLabel": "前置依赖（选填）",
+    "deps.create.depsEmpty": "当前项目暂无可勾选的前置任务。",
+    "deps.create.submit": "创建任务",
+    "deps.create.submitting": "创建中…",
+    "deps.create.titleRequired": "请填写任务标题。",
+    "deps.create.priorityInvalid": "优先级必须为整数。",
+    "deps.create.milestoneBindFailed": "任务已创建，但归属到所选里程碑失败：{message}",
+    "deps.manage.modalTitle": "管理前置依赖",
+    "deps.manage.loading": "正在读取任务最新状态与版本…",
+    "deps.manage.currentTitle": "当前前置依赖",
+    "deps.manage.currentEmpty": "该任务暂无前置依赖。",
+    "deps.manage.remove": "移除",
+    "deps.manage.addTitle": "添加前置依赖",
+    "deps.manage.addPlaceholder": "选择上游前置任务…",
+    "deps.manage.addBtn": "添加依赖",
+    "deps.manage.noCandidates": "暂无可添加的候选上游任务。",
+    "deps.manage.terminalHint": "当前任务状态为「{status}」，已终态不可增删前置依赖。",
+    "deps.manage.notEditableHint": "当前任务状态为「{status}」，仅待开始 / 就绪 / 阻塞状态允许增删前置依赖。",
+    "deps.manage.selectRequired": "请先选择一个上游前置任务。",
+    "deps.manage.cycleError": "无法添加：该依赖会形成环路（{message}）。",
+    "deps.manage.versionConflict": "任务状态已变化（版本冲突），已为你刷新最新状态，请确认后重试。",
+    "toast.taskCreated": "任务已创建",
+    "toast.depAdded": "已添加前置依赖",
+    "toast.depRemoved": "已移除前置依赖",
     "activity.filterPlaceholder": "筛选类型、任务或通知状态",
     "activity.filterAria": "筛选事件与通知",
     "activity.col.recipient": "接收成员",
@@ -968,6 +1009,47 @@ const I18N = {
     "deps.empty.allCancelled": "All tasks are cancelled (uncheck 'Hide cancelled' to view).",
     "deps.empty.noUnassigned": "No unassigned tasks right now.",
     "deps.empty.filterMismatch": "No tasks match the current filter.",
+    "deps.action.newTask": "New Task",
+    "deps.action.manageDeps": "Manage Deps",
+    "deps.create.modalTitle": "Create Task",
+    "deps.create.titleLabel": "Task Title",
+    "deps.create.titlePlaceholder": "e.g. Implement login form validation",
+    "deps.create.descLabel": "Description (optional)",
+    "deps.create.descPlaceholder": "Optional scope, context, or acceptance notes...",
+    "deps.create.kindLabel": "Kind",
+    "deps.create.kindShip": "Ship (ship)",
+    "deps.create.kindScout": "Scout (scout)",
+    "deps.create.riskLabel": "Risk",
+    "deps.create.riskNormal": "Normal (normal)",
+    "deps.create.riskHigh": "High (high)",
+    "deps.create.riskCritical": "Critical (critical)",
+    "deps.create.priorityLabel": "Priority",
+    "deps.create.milestoneLabel": "Milestone (optional)",
+    "deps.create.milestoneNone": "Unassigned",
+    "deps.create.depsLabel": "Upstream Dependencies (optional)",
+    "deps.create.depsEmpty": "No eligible upstream tasks in this project yet.",
+    "deps.create.submit": "Create Task",
+    "deps.create.submitting": "Creating...",
+    "deps.create.titleRequired": "Task title is required.",
+    "deps.create.priorityInvalid": "Priority must be an integer.",
+    "deps.create.milestoneBindFailed": "Task created, but milestone assignment failed: {message}",
+    "deps.manage.modalTitle": "Manage Dependencies",
+    "deps.manage.loading": "Loading latest task state and version...",
+    "deps.manage.currentTitle": "Current Upstream Dependencies",
+    "deps.manage.currentEmpty": "This task has no upstream dependencies.",
+    "deps.manage.remove": "Remove",
+    "deps.manage.addTitle": "Add Upstream Dependency",
+    "deps.manage.addPlaceholder": "Select an upstream task...",
+    "deps.manage.addBtn": "Add Dependency",
+    "deps.manage.noCandidates": "No eligible upstream tasks available to add.",
+    "deps.manage.terminalHint": "Task status is '{status}' (terminal); dependencies are read-only.",
+    "deps.manage.notEditableHint": "Task status is '{status}'; dependencies can only be edited when pending, ready, or blocked.",
+    "deps.manage.selectRequired": "Please select an upstream task first.",
+    "deps.manage.cycleError": "Cannot add: this dependency would form a cycle ({message}).",
+    "deps.manage.versionConflict": "Task version changed (conflict); refreshed latest state, please retry.",
+    "toast.taskCreated": "Task created",
+    "toast.depAdded": "Dependency added",
+    "toast.depRemoved": "Dependency removed",
     "activity.filterPlaceholder": "Filter event kind, task, or wake state",
     "activity.filterAria": "Filter events and notifications",
     "activity.col.recipient": "Recipient",
@@ -1485,6 +1567,7 @@ async function api(path, opts={}) {
     err.status = r.status;
     err.code = problem.code || "";
     err.rawMessage = problem.message || "";
+    err.details = problem.details || null;
     throw err;
   }
   return r.json();
@@ -1496,6 +1579,16 @@ async function writeApi(path, body, key) {
     body: JSON.stringify(body),
     headers: {
       "Content-Type": "application/json",
+      "X-CSRF-Token": token,
+      "Idempotency-Key": key || crypto.randomUUID()
+    }
+  });
+}
+async function deleteApi(path, key) {
+  const token = sessionStorage.getItem("tc.token") || "";
+  return api(path, {
+    method: "DELETE",
+    headers: {
       "X-CSRF-Token": token,
       "Idempotency-Key": key || crypto.randomUUID()
     }
@@ -1683,6 +1776,18 @@ function taskDetails(task) {
     [t("task.field.blockingPath"), blocking.map(x => x.title).join(" ← ") || t("common.none")],
     [t("task.field.taskId"), task.id]
   ]));
+  if (task.status !== "done" && task.status !== "cancelled") {
+    const actionRow = el("div", null, "task-detail-actions");
+    const manageDepsBtn = button(
+      t("deps.action.manageDeps"),
+      () => openManageDependenciesModal(task),
+      "ghost"
+    );
+    manageDepsBtn.dataset.action = "dep-manage";
+    manageDepsBtn.dataset.taskId = task.id;
+    actionRow.append(manageDepsBtn);
+    $("detail-body").append(actionRow);
+  }
   if (task.status==="needs_human") $("detail-body").append(reconcileForm(task));
 }
 const RECONCILE_RESOLUTIONS=["ready","blocked","failed"];
@@ -3049,6 +3154,424 @@ function renderDependencyGraphCard(model, hideCancelled) {
   body.append(legend, scrollWrap);
   return card(t("deps.graph.title"), body);
 }
+const TERMINAL_TASK_STATUSES = new Set(["done", "cancelled"]);
+const DEPENDENCY_EDITABLE_STATUSES = new Set(["pending", "ready", "blocked"]);
+
+function openCreateTaskModal() {
+  if (!project) return;
+  const form = el("form", null, "task-create-form");
+
+  const titleLabel = el("label", null, "task-create-field");
+  titleLabel.append(el("span", t("deps.create.titleLabel")));
+  const titleInput = el("input");
+  titleInput.type = "text";
+  titleInput.required = true;
+  titleInput.dataset.field = "title";
+  titleInput.placeholder = t("deps.create.titlePlaceholder");
+  titleLabel.append(titleInput);
+
+  const descLabel = el("label", null, "task-create-field");
+  descLabel.append(el("span", t("deps.create.descLabel")));
+  const descInput = el("textarea");
+  descInput.rows = 3;
+  descInput.dataset.field = "description";
+  descInput.placeholder = t("deps.create.descPlaceholder");
+  descLabel.append(descInput);
+
+  const metaGrid = el("div", null, "task-create-grid");
+
+  const kindLabel = el("label", null, "task-create-field");
+  kindLabel.append(el("span", t("deps.create.kindLabel")));
+  const kindSelect = el("select");
+  kindSelect.dataset.field = "kind";
+  kindSelect.append(
+    new Option(t("deps.create.kindShip"), "ship"),
+    new Option(t("deps.create.kindScout"), "scout")
+  );
+  kindSelect.value = "ship";
+  kindLabel.append(kindSelect);
+
+  const riskLabel = el("label", null, "task-create-field");
+  riskLabel.append(el("span", t("deps.create.riskLabel")));
+  const riskSelect = el("select");
+  riskSelect.dataset.field = "risk";
+  riskSelect.append(
+    new Option(t("deps.create.riskNormal"), "normal"),
+    new Option(t("deps.create.riskHigh"), "high"),
+    new Option(t("deps.create.riskCritical"), "critical")
+  );
+  riskSelect.value = "normal";
+  riskLabel.append(riskSelect);
+
+  const prioLabel = el("label", null, "task-create-field");
+  prioLabel.append(el("span", t("deps.create.priorityLabel")));
+  const prioInput = el("input");
+  prioInput.type = "number";
+  prioInput.step = "1";
+  prioInput.value = "50";
+  prioInput.dataset.field = "priority";
+  prioLabel.append(prioInput);
+
+  metaGrid.append(kindLabel, riskLabel, prioLabel);
+
+  const msLabel = el("label", null, "task-create-field");
+  msLabel.append(el("span", t("deps.create.milestoneLabel")));
+  const msSelect = el("select");
+  msSelect.dataset.field = "milestone_id";
+  msSelect.append(new Option(t("deps.create.milestoneNone"), ""));
+  const stages = Array.isArray(data?.stages) ? [...data.stages] : [];
+  stages.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+  for (const st of stages) {
+    msSelect.append(new Option(st.title || st.id, st.id));
+  }
+  msLabel.append(msSelect);
+
+  const depsSection = el("div", null, "task-create-field");
+  depsSection.append(el("span", t("deps.create.depsLabel"), "task-create-field-title"));
+  const pickerList = el("div", null, "dep-picker-list");
+  const eligibleTasks = Array.from(data?.tasks?.values() || [])
+    .filter(item => item.status !== "cancelled")
+    .sort((a, b) => String(a.title || a.id).localeCompare(String(b.title || b.id)));
+  const depCheckboxes = [];
+  if (!eligibleTasks.length) {
+    pickerList.append(el("p", t("deps.create.depsEmpty"), "muted dep-picker-empty"));
+  } else {
+    for (const item of eligibleTasks) {
+      const row = el("label", null, "dep-picker-item");
+      const cb = el("input");
+      cb.type = "checkbox";
+      cb.value = item.id;
+      depCheckboxes.push(cb);
+      row.append(cb, el("span", item.title || item.id, "dep-picker-title"), status(item.status));
+      pickerList.append(row);
+    }
+  }
+  depsSection.append(pickerList);
+
+  const errBox = el("p", "", "form-inline-error");
+  errBox.setAttribute("role", "alert");
+  errBox.hidden = true;
+
+  function showInlineError(msg) {
+    errBox.textContent = msg || "";
+    errBox.hidden = !msg;
+  }
+
+  const actions = el("div", null, "task-create-actions");
+  const cancelBtn = button(t("common.cancel"), () => closeModal(), "ghost");
+  const submitBtn = el("button", t("deps.create.submit"));
+  submitBtn.type = "submit";
+  submitBtn.dataset.action = "dep-create-submit";
+  actions.append(cancelBtn, submitBtn);
+
+  form.append(titleLabel, descLabel, metaGrid, msLabel, depsSection, errBox, actions);
+
+  let previousBody = null;
+  let idemKey = null;
+  let milestoneKey = null;
+
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    if (submitBtn.disabled) return;
+    showInlineError("");
+
+    const title = titleInput.value.trim();
+    if (!title) {
+      showInlineError(t("deps.create.titleRequired"));
+      titleInput.focus();
+      return;
+    }
+    const rawPriority = prioInput.value.trim();
+    const priority = rawPriority === "" ? 50 : Number(rawPriority);
+    if (!Number.isFinite(priority) || !Number.isInteger(priority)) {
+      showInlineError(t("deps.create.priorityInvalid"));
+      prioInput.focus();
+      return;
+    }
+    const dependencies = depCheckboxes.filter(cb => cb.checked).map(cb => cb.value);
+    const payload = {
+      project_id: project,
+      title,
+      description: descInput.value,
+      kind: kindSelect.value || "ship",
+      priority,
+      risk: riskSelect.value || "normal",
+      dependencies
+    };
+    const milestoneId = msSelect.value || "";
+    const bodySig = JSON.stringify(payload);
+    if (bodySig !== previousBody) {
+      previousBody = bodySig;
+      idemKey = crypto.randomUUID();
+      milestoneKey = crypto.randomUUID();
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = t("deps.create.submitting");
+    try {
+      const created = await writeApi("/tasks", payload, idemKey);
+      const createdTaskId = created?.task?.id;
+      if (milestoneId && createdTaskId) {
+        try {
+          await writeApi(
+            "/projects/" + enc(project) + "/milestones/" + enc(milestoneId) + "/tasks",
+            {task_id: createdTaskId},
+            milestoneKey
+          );
+        } catch (bindErr) {
+          closeModal();
+          await refresh();
+          showToast(
+            t("deps.create.milestoneBindFailed", {message: bindErr.message || ""}),
+            "warn"
+          );
+          return;
+        }
+      }
+      closeModal();
+      await refresh();
+      showToast(t("toast.taskCreated"), "ok");
+    } catch (err) {
+      showInlineError(err.message || t("error.requestFailed"));
+      submitBtn.disabled = false;
+      submitBtn.textContent = t("deps.create.submit");
+    }
+  };
+
+  modal(t("deps.create.modalTitle"), form);
+}
+
+function openManageDependenciesModal(task) {
+  if (!task || !task.id) return;
+  const wrap = el("div", null, "dep-manage-modal");
+
+  const header = el("div", null, "dep-manage-header");
+  const titleEl = el("strong", task.title || task.id, "dep-manage-task-title");
+  const statusSlot = el("span", null, "dep-manage-status-slot");
+  header.append(titleEl, statusSlot);
+
+  const errBox = el("p", "", "form-inline-error");
+  errBox.setAttribute("role", "alert");
+  errBox.hidden = true;
+
+  const statusNote = el("p", t("deps.manage.loading"), "muted dep-manage-note");
+
+  const currentSection = el("section", null, "dep-manage-current");
+  currentSection.append(el("h3", t("deps.manage.currentTitle")));
+  const currentList = el("div", null, "dep-manage-list");
+  currentSection.append(currentList);
+
+  const addSection = el("section", null, "dep-manage-add");
+  addSection.append(el("h3", t("deps.manage.addTitle")));
+  const addRow = el("div", null, "dep-manage-add-row");
+  const candSelect = el("select");
+  candSelect.dataset.field = "depends_on_id";
+  const addBtn = button(t("deps.manage.addBtn"), () => handleAdd());
+  addBtn.dataset.action = "dep-add";
+  addBtn.disabled = true;
+  candSelect.disabled = true;
+  addRow.append(candSelect, addBtn);
+  const addHint = el("p", "", "muted dep-manage-note");
+  addHint.hidden = true;
+  addSection.append(addRow, addHint);
+
+  wrap.append(header, errBox, statusNote, currentSection, addSection);
+
+  let freshTask = null;
+  let loading = true;
+  let busy = false;
+
+  function showInlineError(msg) {
+    errBox.textContent = msg || "";
+    errBox.hidden = !msg;
+  }
+
+  function renderBody() {
+    if (!wrap.isConnected) return;
+    const effectiveStatus = freshTask?.status || task.status;
+    titleEl.textContent = freshTask?.title || task.title || task.id;
+    statusSlot.replaceChildren(status(effectiveStatus));
+
+    const isTerminal = Boolean(freshTask && TERMINAL_TASK_STATUSES.has(freshTask.status));
+    const canEdit = Boolean(
+      !loading && freshTask && DEPENDENCY_EDITABLE_STATUSES.has(freshTask.status)
+    );
+
+    if (loading) {
+      statusNote.textContent = t("deps.manage.loading");
+      statusNote.hidden = false;
+    } else if (isTerminal) {
+      statusNote.textContent = t("deps.manage.terminalHint", {
+        status: labelOf(freshTask.status) || freshTask.status
+      });
+      statusNote.hidden = false;
+    } else if (freshTask && !canEdit) {
+      statusNote.textContent = t("deps.manage.notEditableHint", {
+        status: labelOf(freshTask.status) || freshTask.status
+      });
+      statusNote.hidden = false;
+    } else {
+      statusNote.textContent = "";
+      statusNote.hidden = true;
+    }
+
+    const currentDeps = Array.isArray(freshTask?.depends_on)
+      ? freshTask.depends_on
+      : Array.isArray(task.depends_on)
+        ? task.depends_on
+        : [];
+
+    currentList.replaceChildren();
+    if (!currentDeps.length) {
+      currentList.append(el("p", t("deps.manage.currentEmpty"), "muted dep-manage-empty"));
+    } else {
+      for (const upId of currentDeps) {
+        const upTask = data?.tasks?.get(upId);
+        const row = el("div", null, "dep-manage-row");
+        const info = el("div", null, "dep-manage-row-info");
+        info.append(
+          el("span", upTask?.title || upId, "dep-manage-row-title"),
+          status(upTask?.status)
+        );
+        row.append(info);
+        if (!isTerminal) {
+          const removeBtn = button(
+            t("deps.manage.remove"),
+            () => handleRemove(upId),
+            "ghost small-btn"
+          );
+          removeBtn.dataset.action = "dep-remove";
+          removeBtn.dataset.upstreamId = upId;
+          removeBtn.disabled = loading || busy || !canEdit;
+          row.append(removeBtn);
+        }
+        currentList.append(row);
+      }
+    }
+
+    if (isTerminal) {
+      addSection.hidden = true;
+      return;
+    }
+    addSection.hidden = false;
+
+    const depSet = new Set(currentDeps);
+    const candidates = Array.from(data?.tasks?.values() || [])
+      .filter(cand => cand.id !== task.id && !depSet.has(cand.id) && cand.status !== "cancelled")
+      .sort((a, b) => String(a.title || a.id).localeCompare(String(b.title || b.id)));
+
+    const prevSelection = candSelect.value;
+    candSelect.replaceChildren(new Option(t("deps.manage.addPlaceholder"), ""));
+    for (const cand of candidates) {
+      const label = (cand.title || cand.id) + " (" + (labelOf(cand.status) || cand.status) + ")";
+      candSelect.append(new Option(label, cand.id));
+    }
+    if (candidates.some(c => c.id === prevSelection)) {
+      candSelect.value = prevSelection;
+    } else {
+      candSelect.value = "";
+    }
+
+    const noCands = !candidates.length;
+    candSelect.disabled = loading || busy || !canEdit || noCands;
+    addBtn.disabled = loading || busy || !canEdit || noCands;
+    if (noCands && !loading) {
+      addHint.textContent = t("deps.manage.noCandidates");
+      addHint.hidden = false;
+    } else {
+      addHint.textContent = "";
+      addHint.hidden = true;
+    }
+  }
+
+  async function loadFreshTask(preserveError = false) {
+    loading = true;
+    if (!preserveError) showInlineError("");
+    renderBody();
+    try {
+      const fetched = await api("/tasks/" + enc(task.id));
+      freshTask = fetched;
+      loading = false;
+      renderBody();
+    } catch (err) {
+      loading = false;
+      showInlineError(err.message || t("error.requestFailed"));
+      renderBody();
+    }
+  }
+
+  async function handleAdd() {
+    if (loading || busy || !freshTask) return;
+    const upId = candSelect.value;
+    if (!upId) {
+      showInlineError(t("deps.manage.selectRequired"));
+      return;
+    }
+    showInlineError("");
+    busy = true;
+    renderBody();
+    try {
+      await writeApi(
+        "/tasks/" + enc(task.id) + "/dependencies",
+        {depends_on_id: upId, expected_version: freshTask.version},
+        crypto.randomUUID()
+      );
+      candSelect.value = "";
+      await refresh();
+      busy = false;
+      await loadFreshTask();
+      showToast(t("toast.depAdded"), "ok");
+    } catch (err) {
+      busy = false;
+      const reasonCode = err.details && err.details.reason_code;
+      if (err.status === 409 && reasonCode === "DEPENDENCY_CYCLE") {
+        showInlineError(
+          t("deps.manage.cycleError", {message: err.rawMessage || err.message || ""})
+        );
+        renderBody();
+      } else if (err.status === 409 && reasonCode === "VERSION_CONFLICT") {
+        showInlineError(t("deps.manage.versionConflict"));
+        await loadFreshTask(true);
+      } else {
+        showInlineError(err.message || t("error.requestFailed"));
+        renderBody();
+      }
+    }
+  }
+
+  async function handleRemove(upId) {
+    if (loading || busy || !freshTask) return;
+    showInlineError("");
+    busy = true;
+    renderBody();
+    try {
+      await deleteApi(
+        "/tasks/" + enc(task.id) + "/dependencies/" + enc(upId) +
+          "?expected_version=" + encodeURIComponent(String(freshTask.version)),
+        crypto.randomUUID()
+      );
+      await refresh();
+      busy = false;
+      await loadFreshTask();
+      showToast(t("toast.depRemoved"), "ok");
+    } catch (err) {
+      busy = false;
+      const reasonCode = err.details && err.details.reason_code;
+      if (err.status === 409 && reasonCode === "VERSION_CONFLICT") {
+        showInlineError(t("deps.manage.versionConflict"));
+        await loadFreshTask(true);
+      } else {
+        showInlineError(err.message || t("error.requestFailed"));
+        renderBody();
+      }
+    }
+  }
+
+  modal(t("deps.manage.modalTitle"), wrap);
+  renderBody();
+  loadFreshTask();
+}
+
 function dependenciesView() {
   const model = buildMilestoneModel();
   const uiState = getDepUiState();
@@ -3162,6 +3685,13 @@ function dependenciesView() {
 
     const rows = filtered.map(row => {
       const stageObj = model.assignmentMap.get(row.id);
+      const manageBtn = button(
+        t("deps.action.manageDeps"),
+        () => openManageDependenciesModal(resolveFullTask(row)),
+        "ghost small-btn"
+      );
+      manageBtn.dataset.action = "dep-manage";
+      manageBtn.dataset.taskId = row.id;
       return [
         bucketIndicator(row.status),
         button(row.title, () => taskDetails(resolveFullTask(row)), "link"),
@@ -3169,7 +3699,8 @@ function dependenciesView() {
         taskOwnersText(row),
         status(row.status),
         renderDependencyChips(row.depends_on, model, true),
-        renderDependencyChips(row.required_by, model, false)
+        renderDependencyChips(row.required_by, model, false),
+        manageBtn
       ];
     });
     tableSlot.replaceChildren(table([
@@ -3179,7 +3710,8 @@ function dependenciesView() {
       t("plans.col.owner"),
       t("plans.col.status"),
       t("deps.col.upstream"),
-      t("deps.col.downstream")
+      t("deps.col.downstream"),
+      t("plans.col.actions")
     ], rows, emptyMsg));
   }
 
@@ -3189,7 +3721,9 @@ function dependenciesView() {
   };
   applyDepFilter();
   tableWrap.append(bar, tableSlot);
-  const tableCard = card(t("deps.table.title"), tableWrap);
+  const newTaskBtn = button(t("deps.action.newTask"), () => openCreateTaskModal());
+  newTaskBtn.dataset.action = "dep-new-task";
+  const tableCard = card(t("deps.table.title"), tableWrap, newTaskBtn);
 
   return [summaryBar, graphCard, tableCard];
 }

@@ -3442,3 +3442,35 @@ CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind sc
 #### 四、范围与边界
 
 - 零数据库 Schema 迁移（仍为 v17），4 个协议固定文件与经典控制台未修改；**M2–M6 34/34** 与 §3 既定未闭环边界保持不变；本轮提交推送后将触发新一轮 GitHub Actions CI。
+
+### 12.101 `[UI-2]` 任务依赖页界面内新建任务与前置依赖管理（2026-12-26）
+
+#### 一、前序 CI 确认
+
+- `32e95b1`（§12.100 `[OPS-2]` + `[UI-1]`）GitHub Actions run `51910625903` **4/4 全部 `success`**（`package`、`ubuntu-latest 3.10`、`ubuntu-latest 3.13`、`macos-latest 3.13`）。
+
+#### 二、实现范围（零后端改动，严格限于 4 个文件）
+
+由 `dev_ui2_neon`（`agy` `gemini-4-neon-medium`）复用既有后端契约（`POST /api/v1/tasks`、`POST /api/v1/projects/{project_id}/milestones/{stage_id}/tasks`、`GET /api/v1/tasks/{task_id}`、`POST /api/v1/tasks/{task_id}/dependencies`、`DELETE /api/v1/tasks/{task_id}/dependencies/{depends_on_id}?expected_version={v}`）完成：
+
+- `teamcraft/api/web/next/app.js`：
+  - `api()` 透传 `problem.details` 至 `err.details`，新增 `deleteApi(path, key)` 携带 `X-CSRF-Token` 与唯一 `Idempotency-Key`。
+  - 「任务依赖」页卡片右上角新增「新建任务」按钮（`[data-action="dep-new-task"]`），任务依赖表右侧新增「操作」列「管理依赖」按钮（`[data-action="dep-manage"]`），并在 `taskDetails(task)` 抽屉（非终态任务）同步提供「管理依赖」入口（与 `needs_human` 的 `reconcileForm` 兼容共存）。
+  - 新增 `openCreateTaskModal()`：安全 DOM 表单（标题必填、描述、类型 `ship`/`scout`、风险 `normal`/`high`/`critical`、整数优先级默认 `50`、可选归属里程碑、非 `cancelled` 前置任务多选列表）、内联 `role="alert"` 报错、按 `JSON.stringify(payload)` 稳定复用 `Idempotency-Key` 防重提交；创建成功但里程碑绑定失败时走局部失败提示并刷新，防止重复建任务。
+  - 新增 `openManageDependenciesModal(task)`：打开即调用 `GET /api/v1/tasks/{task_id}` 拉取实时 `version`/`status`/`depends_on`，严格对齐后端 `DEPENDENCY_EDITABLE_STATUSES`（`pending`/`ready`/`blocked`）与终态只读提示；支持携带实时 `expected_version` 与唯一 `Idempotency-Key` 增删前置依赖；409 `DEPENDENCY_CYCLE` 内联报错不关闭弹窗，409 `VERSION_CONFLICT` 内联提示并自动重拉最新状态；变更后立即 `refresh()` 联动更新表格与 SVG DAG。
+  - `I18N.zh` / `I18N.en` 新增 41 组键 **634/634 完全对称**（占位符一致，英文区与运行时零中文、零 `t` 遮蔽、零动态拼接、零危险 DOM sink）。
+- `teamcraft/api/web/next/style.css`：新增 `.task-detail-actions`、`.task-create-form`、`.task-create-grid`、`.dep-picker-list`、`.form-inline-error`、`.dep-manage-modal`、`.dep-manage-list`、`.dep-manage-row`、`.dep-manage-add` 等兼容深浅双主题的紧凑样式。
+- `teamcraft/api/web/next/index.html`：将变更资产 `style.css` 与 `app.js` 缓存版本升至 `?v=20261226c`。
+- `tests/test_web_next_task_dependencies_ui.py`（新建）：覆盖静态契约（零危险 sink、零外部 URL、正则缓存版本校验、双语 634/634 对称、关键选择器与 `node --check`）及真实无头 Chrome E2E（新建任务+前置依赖+里程碑绑定、添加前置依赖与 SVG 边联动、409 环路冲突内联报错、移除前置依赖与 SQLite 状态校验）。
+
+#### 三、独立只读验收与 CEO 复核
+
+- **独立只读 Tester 验收**：`tester_ui2_qwen4`（OpenCode 本地 `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--task-kind scout --read-only --delivery report_only --standalone`，session `ses_d4ec1f2e9ffetjo3HuHyUvg13c`）判定 **PASS WITH LOW NOTES**（0 Critical、0 High、0 Medium；3 项非阻断 Low 备注）：
+  - `node --check`、`ruff check`、`git diff --check` 全绿；vm 沙箱实测 I18N **634/634** 对称；
+  - 7 个必检 Next 模块 **44/44 OK** + 附加 `test_web_next_phase1`（12/12）与 `test_web_a7_reconcile_form`（14/14），合计 **70/70 OK**（0 跳过、全部真实无头 Chrome E2E 实跑通过）。
+  - CEO 随手收口其 Low #1：将 `test_index_html_cache_versions` 改为正则断言 `r'href="style\.css\?v=\d{8}[a-z]?"'` / `r'src="app\.js\?v=\d{8}[a-z]?"'`，避免未来升版脆弱耦合。
+- **CEO 最终复核**：收口后复跑 `node --check`、`ruff check`、`git diff --check` 与 7 个 Next 测试模块 **44/44 OK**。
+
+#### 四、范围与边界
+
+- 零后端代码改动、零数据库 Schema 迁移（仍为 v17），4 个协议固定文件与经典控制台未修改；**M2–M6 34/34** 与 §3 既定未闭环边界保持不变；本轮提交推送后将触发新一轮 GitHub Actions CI，并解锁里程碑 80 最后一项待办 `[QA-1]`。
