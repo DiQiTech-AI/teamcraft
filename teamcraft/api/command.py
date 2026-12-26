@@ -172,6 +172,7 @@ import contextlib
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ValidationError as PydanticValidationError
 
 from .. import commands as commands_core
 from .. import delivery as delivery_core
@@ -221,6 +222,13 @@ MAX_ITEM_BYTES = 512
 MAX_ACTOR_BYTES = 1024
 MAX_REASON_BYTES = 1024
 MAX_LIST_ITEMS = 64
+#: Bounded outer HTTP body cap for milestone plan import/preview (~2.1 MiB):
+#: ensures a valid 1 MiB UTF-8 ``raw_json`` wrapped and escaped inside
+#: ``{"raw_json":"...","sync_status":false}`` is never rejected spuriously,
+#: while oversized payloads are aborted during streaming before full buffering.
+#: Decoded ``raw_json`` is still checked against the exact 1_048_576-byte cap
+#: by ``milestone_sync.parse_milestone_plan_text``.
+_MAX_MILESTONE_IMPORT_BODY_BYTES = 2_200_000
 
 #: Canonical command kinds owned by this surface.  ``recovery.retry_approved``
 #: and ``verification.approval`` are the exact kinds :mod:`teamcraft.recovery`
@@ -597,6 +605,63 @@ class MilestoneImportRequest(BaseModel):
     sync_status: bool = False
 
 
+def _milestone_import_payload_too_large() -> ApiError:
+    return ApiError(
+        413,
+        "PAYLOAD_TOO_LARGE",
+        milestone_sync.MILESTONE_SYNC_MESSAGES["FILE_TOO_LARGE"],
+        details={"sync_code": "FILE_TOO_LARGE"},
+    )
+
+
+async def _read_bounded_milestone_import_request(
+    request: Request,
+) -> MilestoneImportRequest:
+    """Stream and validate a milestone import/preview JSON body with a hard cap.
+
+    Rejects oversized requests before FastAPI buffers the full body in memory:
+    1. Rejects immediately when ``Content-Length > _MAX_MILESTONE_IMPORT_BODY_BYTES``
+       without reading any body chunk.
+    2. Streams chunks via ``request.stream()`` and aborts immediately once the
+       cumulative byte count exceeds ``_MAX_MILESTONE_IMPORT_BODY_BYTES``.
+    3. Strictly decodes UTF-8, parses a JSON object, and validates against
+       :class:`MilestoneImportRequest` (``extra="forbid"``), raising sanitized
+       422 errors without echoing raw input.
+    """
+
+    raw_length = request.headers.get("content-length")
+    if raw_length is not None:
+        try:
+            content_length = int(raw_length.strip())
+        except ValueError:
+            content_length = -1
+        if content_length > _MAX_MILESTONE_IMPORT_BODY_BYTES:
+            raise _milestone_import_payload_too_large()
+
+    chunks = bytearray()
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > _MAX_MILESTONE_IMPORT_BODY_BYTES:
+            raise _milestone_import_payload_too_large()
+        chunks.extend(chunk)
+
+    try:
+        text = bytes(chunks).decode("utf-8")
+        data = json.loads(text)
+    except (UnicodeDecodeError, ValueError):
+        raise ApiError(422, VALIDATION_FAILED, _INVALID_COMMAND_MESSAGE) from None
+    if not isinstance(data, dict):
+        raise ApiError(422, VALIDATION_FAILED, _INVALID_COMMAND_MESSAGE)
+
+    try:
+        return MilestoneImportRequest.model_validate(data)
+    except PydanticValidationError:
+        raise ApiError(422, VALIDATION_FAILED, _INVALID_COMMAND_MESSAGE) from None
+
+
 class ApprovalDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -706,7 +771,7 @@ class CommandService:
 
     @contextlib.contextmanager
     def _write(self) -> Iterator[TeamCraftConnection]:
-        if not self._db_path.exists():
+        if not self._db_path.is_file():
             raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE)
         try:
             conn = connect(self._db_path)
@@ -722,7 +787,7 @@ class CommandService:
 
     @contextlib.contextmanager
     def _read(self) -> Iterator[TeamCraftConnection]:
-        if not self._db_path.exists():
+        if not self._db_path.is_file():
             raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE)
         try:
             conn = connect(self._db_path)
@@ -737,7 +802,7 @@ class CommandService:
     def _read_only(self) -> Iterator[sqlite3.Connection]:
         if not self._db_path.is_file():
             raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE)
-        uri = self._db_path.as_uri() + "?mode=ro"
+        uri = self._db_path.resolve().as_uri() + "?mode=ro"
         try:
             conn = sqlite3.connect(uri, uri=True, isolation_level=None)
         except sqlite3.Error:
@@ -2646,15 +2711,17 @@ def build_command_router(
         return _respond(lambda: service.unassign_milestone_task(project_id, milestone_id, task_id, _idempotency_key(request)))
 
     @router.post("/projects/{project_id}/milestones/import/preview")
-    def preview_milestone_import(
-        project_id: str, payload: MilestoneImportRequest
+    async def preview_milestone_import(
+        project_id: str, request: Request
     ) -> Any:
+        payload = await _read_bounded_milestone_import_request(request)
         return _run(lambda: service.preview_milestone_import(project_id, payload))
 
     @router.post("/projects/{project_id}/milestones/import")
-    def import_milestones(
-        project_id: str, request: Request, payload: MilestoneImportRequest
+    async def import_milestones(
+        project_id: str, request: Request
     ) -> Any:
+        payload = await _read_bounded_milestone_import_request(request)
         return _respond(
             lambda: service.import_milestones(
                 project_id, payload, _idempotency_key(request)

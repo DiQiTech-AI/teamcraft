@@ -52,6 +52,7 @@
     "topo.unconfigured": "Unconfigured",
     "topo.svgAria": "Team member status and relationship topology",
     "topo.legend.spawn": "Spawn lineage",
+    "topo.legend.spawnBridged": "Bridged lineage",
     "topo.legend.depSatisfied": "Dependency met",
     "topo.legend.depWaiting": "Waiting upstream",
     "topo.legend.working": "Working",
@@ -798,6 +799,7 @@
       legend.append(item);
     };
     addLegendItem("swatch-spawn", tr("topo.legend.spawn"));
+    addLegendItem("swatch-spawn-bridged", tr("topo.legend.spawnBridged"));
     addLegendItem("swatch-dep-ok", tr("topo.legend.depSatisfied"));
     addLegendItem("swatch-dep-wait", tr("topo.legend.depWaiting"));
     addLegendItem("swatch-working", tr("topo.legend.working"));

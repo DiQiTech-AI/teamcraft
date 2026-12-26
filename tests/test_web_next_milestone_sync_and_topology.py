@@ -44,9 +44,14 @@ class NextMilestoneSyncAndTopologyStaticTests(unittest.TestCase):
     def test_i18n_symmetry_zero_sinks_cache_bust_and_node_check(self) -> None:
         app_js = _read_next("app.js")
         topo_js = _read_next("topology.js")
+        rel_js = _read_next("relationships.js")
         html = _read_next("index.html")
 
-        for name, content in (("app.js", app_js), ("topology.js", topo_js)):
+        for name, content in (
+            ("app.js", app_js),
+            ("topology.js", topo_js),
+            ("relationships.js", rel_js),
+        ):
             for sink in FORBIDDEN_SINKS:
                 self.assertNotIn(sink, content, f"forbidden sink {sink!r} in {name}")
 
@@ -58,23 +63,41 @@ class NextMilestoneSyncAndTopologyStaticTests(unittest.TestCase):
             re.findall(r'"([^"]+)":\s*"([^"]*)"', app_js[en_start:runtime_start])
         )
         self.assertEqual(set(zh_pairs), set(en_pairs))
+        for required_key in ("relations.bridgedPane", "topo.legend.spawnBridged"):
+            self.assertIn(required_key, zh_pairs)
+            self.assertIn(required_key, en_pairs)
         for key, zh_val in zh_pairs.items():
             self.assertEqual(
                 sorted(re.findall(r"\{(\w+)\}", zh_val)),
                 sorted(re.findall(r"\{(\w+)\}", en_pairs[key])),
                 f"placeholder mismatch for {key}",
             )
+            self.assertIsNone(
+                re.search(r"[\u4e00-\u9fff]", en_pairs[key]),
+                f"unexpected CJK in I18N.en[{key!r}]",
+            )
+        self.assertIsNone(
+            re.search(r"[\u4e00-\u9fff]", app_js[runtime_start:]),
+            "unexpected CJK in app.js runtime code",
+        )
+        self.assertIsNone(
+            re.search(r"[\u4e00-\u9fff]", rel_js),
+            "unexpected CJK in relationships.js",
+        )
 
         for pattern in (
             r'href="style\.css\?v=\d{8}[a-z]?"',
+            r'href="relationships\.css\?v=\d{8}[a-z]?"',
             r'href="topology\.css\?v=\d{8}[a-z]?"',
+            r'src="relationships\.js\?v=\d{8}[a-z]?"',
             r'src="topology\.js\?v=\d{8}[a-z]?"',
+            r'src="config\.js\?v=\d{8}[a-z]?"',
             r'src="app\.js\?v=\d{8}[a-z]?"',
         ):
             self.assertRegex(html, pattern)
 
         if shutil.which("node"):
-            for js_file in ("topology.js", "app.js"):
+            for js_file in ("relationships.js", "topology.js", "app.js"):
                 res = subprocess.run(
                     ["node", "--check", str(NEXT_DIR / js_file)],
                     capture_output=True,
@@ -138,6 +161,93 @@ console.log("topo-bridge-ok");
         )
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertEqual(proc.stdout.strip(), "topo-bridge-ok")
+
+    @unittest.skipUnless(shutil.which("node"), "node unavailable")
+    def test_relationships_resolve_lineage_bridged_multihop_dedup_and_cycle_safety(
+        self,
+    ) -> None:
+        rel_path = NEXT_DIR / "relationships.js"
+        script = f"""
+const assert = require("assert");
+const rel = require({json.dumps(str(rel_path))});
+
+const members = [
+  {{ name: "ceo", role: "ceo", phase: "prompt_submitted", pane_id: "w6:p3", from_pane_id: null }},
+  {{ name: "cto_done", role: "cto", phase: "completed", pane_id: "w6:pA", from_pane_id: "w6:p3" }},
+  {{ name: "dev_done", role: "developer", phase: "completed", pane_id: "w6:pB", from_pane_id: "w6:p3" }},
+  {{ name: "dev_multi_done", role: "developer", phase: "released", pane_id: "w6:pB2", from_pane_id: "w6:pA" }},
+  {{ name: "tester_live", role: "tester", phase: "prompt_submitted", pane_id: "w6:pC", from_pane_id: "w6:pB", task_title: "Live Tester 1" }},
+  {{ name: "tester_multi", role: "tester", phase: "prompt_submitted", pane_id: "w6:pC2", from_pane_id: "w6:pB2", task_title: "Live Tester 2" }},
+];
+
+// 1. Focusing CEO includes direct edges to done intermediates and 1-hop + multi-hop bridged edges
+const ceoEdges = rel.resolveLineage(members, "ceo");
+const ceoBridged = ceoEdges.filter(e => e.bridged);
+assert.deepStrictEqual(
+  ceoBridged.map(e => [e.parent.name, e.child.name, e.via]),
+  [
+    ["ceo", "tester_live", ["dev_done"]],
+    ["ceo", "tester_multi", ["cto_done", "dev_multi_done"]],
+  ]
+);
+assert(ceoBridged[0].evidence.includes("dev_done") && ceoBridged[0].evidence.includes("Live Tester 1"));
+assert(ceoBridged[1].evidence.includes("cto_done") && ceoBridged[1].evidence.includes("dev_multi_done"));
+
+// 2. Focusing tester_live includes direct edge from dev_done and bridged edge from ceo
+const liveEdges = rel.resolveLineage(members, "tester_live");
+assert.deepStrictEqual(
+  liveEdges.map(e => [e.parent.name, e.child.name, e.bridged]),
+  [
+    ["dev_done", "tester_live", false],
+    ["ceo", "tester_live", true],
+  ]
+);
+
+// 3. Focusing terminal intermediate dev_done preserves only direct parent & child edges with no duplicates
+const doneEdges = rel.resolveLineage(members, "dev_done");
+assert.deepStrictEqual(
+  doneEdges.map(e => [e.parent.name, e.child.name, e.bridged]),
+  [
+    ["ceo", "dev_done", false],
+    ["dev_done", "tester_live", false],
+  ]
+);
+
+// 4. Duplicate suppression when same pane_id has both terminal and live member (live wins in allByPane)
+const dupMembers = [
+  {{ name: "ceo", role: "ceo", phase: "prompt_submitted", pane_id: "p0", from_pane_id: null }},
+  {{ name: "dev_old", role: "developer", phase: "completed", pane_id: "p0", from_pane_id: null }},
+  {{ name: "worker", role: "tester", phase: "prompt_submitted", pane_id: "p1", from_pane_id: "p0" }},
+];
+const dupEdges = rel.resolveLineage(dupMembers, "ceo");
+assert.deepStrictEqual(
+  dupEdges.map(e => [e.parent.name, e.child.name, e.bridged]),
+  [["ceo", "worker", false]]
+);
+
+// 5. Cycle among terminal ancestors terminates cleanly without emitting a bridged edge
+const cyclic = [
+  {{ name: "ceo", role: "ceo", phase: "prompt_submitted", pane_id: "p0", from_pane_id: null }},
+  {{ name: "h1", role: "developer", phase: "completed", pane_id: "p1", from_pane_id: "p2" }},
+  {{ name: "h2", role: "developer", phase: "released", pane_id: "p2", from_pane_id: "p1" }},
+  {{ name: "orphan_live", role: "tester", phase: "prompt_submitted", pane_id: "p3", from_pane_id: "p1" }},
+];
+const cycEdges = rel.resolveLineage(cyclic, "orphan_live");
+assert.deepStrictEqual(
+  cycEdges.map(e => [e.parent.name, e.child.name, e.bridged]),
+  [["h1", "orphan_live", false]]
+);
+console.log("rel-bridge-ok");
+"""
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertEqual(proc.stdout.strip(), "rel-bridge-ok")
 
 
 @m306.requires_e2e
@@ -269,13 +379,16 @@ class NextMilestoneSyncAndTopologyChromeE2ETests(m306._E2EBase):
               const nodes = [...document.querySelectorAll('.topo-svg .topo-node')].map(n => n.dataset.member);
               const e1 = document.querySelector('path[data-edge="spawn:ceo->tester_live"]');
               const e2 = document.querySelector('path[data-edge="spawn:ceo->tester_multi"]');
+              const bridgedLegend = document.querySelector('.topo-legend .swatch-spawn-bridged');
               return {
                 nodes,
+                hasBridgedLegend: Boolean(bridgedLegend),
                 e1: e1 ? { bridged: e1.getAttribute('data-bridged'), cls: e1.getAttribute('class'), marker: e1.getAttribute('marker-end') } : null,
                 e2: e2 ? { bridged: e2.getAttribute('data-bridged'), cls: e2.getAttribute('class'), marker: e2.getAttribute('marker-end') } : null
               };
             })()"""
         )
+        self.assertTrue(active_info["hasBridgedLegend"])
         self.assertNotIn("dev_done", active_info["nodes"])
         self.assertNotIn("cto_done", active_info["nodes"])
         self.assertIsNotNone(active_info["e1"])
@@ -307,6 +420,53 @@ class NextMilestoneSyncAndTopologyChromeE2ETests(m306._E2EBase):
         self.assertIsNone(hist_info["d1Bridged"])
         self.assertIsNone(hist_info["d2Bridged"])
         self.assertFalse(hist_info["hasShortcut"])
+
+        # Switch to Members page and verify relationship panel bridged lineage across focus targets
+        self.page.click_css('button[data-view="agents"]')
+        self.page.wait(
+            "document.querySelector('.relation-picker') !== null",
+            what="members relationships panel rendered",
+        )
+
+        def _read_rel_rows(focus_name: str) -> list[dict[str, object]]:
+            self.assertEqual("ok", self.page.rpc("setSelect", ".relation-picker", focus_name))
+            return self.page.js(
+                """(() => [...document.querySelectorAll('.relation-list .relation-row')].map(row => {
+                  const eps = [...row.querySelectorAll('.relation-endpoint strong')].map(el => el.textContent);
+                  const dir = row.querySelector('.relation-direction');
+                  const ev = row.querySelector('.relation-evidence');
+                  return {
+                    source: eps[0] || '',
+                    target: eps[1] || '',
+                    bridged: row.getAttribute('data-bridged') === 'true',
+                    bridgedClass: Boolean(dir && dir.classList.contains('relation-direction-bridged')),
+                    evidence: ev ? ev.textContent : ''
+                  };
+                }))()"""
+            )
+
+        ceo_rows = _read_rel_rows("ceo")
+        ceo_bridged = [r for r in ceo_rows if r["bridged"]]
+        self.assertEqual(
+            sorted((r["source"], r["target"]) for r in ceo_bridged),
+            [("ceo", "tester_live"), ("ceo", "tester_multi")],
+        )
+        self.assertTrue(all(r["bridgedClass"] for r in ceo_bridged))
+
+        live_rows = _read_rel_rows("tester_live")
+        live_bridged = [r for r in live_rows if r["bridged"]]
+        self.assertEqual(
+            [(r["source"], r["target"]) for r in live_bridged],
+            [("ceo", "tester_live")],
+        )
+        self.assertTrue(live_bridged[0]["bridgedClass"])
+
+        done_rows = _read_rel_rows("dev_done")
+        self.assertFalse(any(r["bridged"] for r in done_rows))
+        self.assertEqual(
+            [(r["source"], r["target"]) for r in done_rows],
+            [("ceo", "dev_done"), ("dev_done", "tester_live")],
+        )
 
     def test_milestones_export_and_import_modal_full_e2e(self) -> None:
         self._login_next()

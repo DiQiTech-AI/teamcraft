@@ -451,6 +451,18 @@
   background: var(--border-strong);
 }
 
+.topo-legend-swatch.swatch-spawn-bridged {
+  width: 18px;
+  height: 0;
+  border-top: 2px dashed var(--border-strong);
+  opacity: 0.92;
+}
+
+:root[data-theme="light"] .topo-legend-swatch.swatch-spawn-bridged {
+  border-top-color: var(--ink-secondary);
+  opacity: 0.78;
+}
+
 .swatch-dep-ok {
   width: 18px;
   height: 0;

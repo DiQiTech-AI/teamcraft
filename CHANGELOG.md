@@ -54,6 +54,7 @@
 
 ### Changed
 
+- §12.100（2026-12-26）`[OPS-2]` 为 `POST /api/v1/projects/{project_id}/milestones/import` 与 `/import/preview` 增加流式有界体前置拦截（`_MAX_MILESTONE_IMPORT_BODY_BYTES = 2_200_000`，`Content-Length` 零分块 413 与 chunked 中断 413，同步对齐 `CommandService` 的 `is_file()` 与 `resolve().as_uri()`）；`[UI-1]` 为成员关系面板（`relationships.js`）增加隐藏/终态中间祖先穿透（`resolveLineage` + `.relation-direction-bridged`）并在总览拓扑图例新增 `.swatch-spawn-bridged` 穿透谱系项（双语 539/539 对称）；`f508650` 适度调大 Next 控制台表格文字字号。
 - §12.99（2026-12-26）`[OPS-1]` 重构 `.agents/skills/teamcraft/scripts/teamctl.py` 复用纯标准库共享核心 `teamcraft/milestone_sync.py`（净删 384 行重复校验/diff/导入代码），陈旧 bundled core 缺失该模块时 fail-closed 返回 `RUNTIME_REFUSED`，并在 `tests/test_milestone_sync.py` 补充 CLI ↔ 共享核心单源一致与跨通道幂等回归测试。
 - §12.95（2026-12-25）`9370eae` 将 USD 金额四舍五入至两位小数，保留模型单价与底层精度。Next 对调「用量与成本」与「事件与通知」，移除经典控制台入口，实时拓扑仅保留在总览。配置中心仅展示六个默认角色，移除重复角色表。
 - §12.95（2026-12-25）`1e24ef3` 将 Next 成员表扩为九列，分列展示成员生命周期和任务状态。新增 `task_cancel_context`，以「历史归档」或「放弃执行」补充取消原因，保留任务终态。

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -13,7 +14,14 @@ try:
     from fastapi.testclient import TestClient
 
     from teamcraft.api import create_app
-    from teamcraft.api.command import IDEMPOTENCY_HEADER, REPLAY_HEADER, CommandService
+    from teamcraft.api.command import (
+        _MAX_MILESTONE_IMPORT_BODY_BYTES,
+        IDEMPOTENCY_HEADER,
+        REPLAY_HEADER,
+        CommandService,
+        _read_bounded_milestone_import_request,
+    )
+    from teamcraft.api.errors import ApiError
     from teamcraft.query import QueryService
 
     _WEB_STACK_OK = True
@@ -434,6 +442,170 @@ class MilestoneSyncApiTests(unittest.TestCase):
         ):
             r_ro = ro_client.post(path, headers=ro_headers, json={"raw_json": raw})
             self.assertIn(r_ro.status_code, (404, 405), r_ro.text)
+
+    def test_content_length_preflight_rejects_oversized_preview_and_import(self) -> None:
+        before = self._counts()
+        oversized_len = str(_MAX_MILESTONE_IMPORT_BODY_BYTES + 1)
+
+        # Preview route: rejected by Content-Length before reading body
+        r_prev = self.client.post(
+            f"/api/v1/projects/{self.project.id}/milestones/import/preview",
+            headers={
+                **self._csrf(),
+                "Content-Type": "application/json",
+                "Content-Length": oversized_len,
+            },
+            content=b"{}",
+        )
+        self.assertEqual(r_prev.status_code, 413, r_prev.text)
+        prev_body = r_prev.json()
+        self.assertEqual(prev_body["code"], "PAYLOAD_TOO_LARGE")
+        self.assertEqual(prev_body["details"]["sync_code"], "FILE_TOO_LARGE")
+
+        # Import route: rejected by Content-Length before reading body
+        r_imp = self.client.post(
+            f"/api/v1/projects/{self.project.id}/milestones/import",
+            headers={
+                **self._write_headers("oversized-cl-1"),
+                "Content-Type": "application/json",
+                "Content-Length": oversized_len,
+            },
+            content=b"{}",
+        )
+        self.assertEqual(r_imp.status_code, 413, r_imp.text)
+        imp_body = r_imp.json()
+        self.assertEqual(imp_body["code"], "PAYLOAD_TOO_LARGE")
+        self.assertEqual(imp_body["details"]["sync_code"], "FILE_TOO_LARGE")
+
+        # Zero DB writes on either route
+        self.assertEqual(self._counts(), before)
+
+        # Direct unit assertion: Content-Length > cap never even enters request.stream()
+        stream_called = False
+
+        class _NeverReadRequest:
+            headers = {"content-length": oversized_len}
+
+            async def stream(self):
+                nonlocal stream_called
+                stream_called = True
+                yield b"{}"
+
+        with self.assertRaises(ApiError) as ctx:
+            asyncio.run(_read_bounded_milestone_import_request(_NeverReadRequest()))
+        self.assertEqual(ctx.exception.status_code, 413)
+        self.assertEqual(ctx.exception.code, "PAYLOAD_TOO_LARGE")
+        self.assertEqual(ctx.exception.details, {"sync_code": "FILE_TOO_LARGE"})
+        self.assertFalse(stream_called)
+
+    def test_streaming_chunk_cutoff_without_content_length_does_not_drain_stream(
+        self,
+    ) -> None:
+        chunk_size = 256 * 1024  # 256 KiB
+        total_chunks = 24  # 6 MiB (> 5 MiB)
+        yielded = 0
+
+        class _ChunkedRequest:
+            headers: dict[str, str] = {}
+
+            async def stream(self):
+                nonlocal yielded
+                for _ in range(total_chunks):
+                    yielded += 1
+                    yield b"x" * chunk_size
+
+        with self.assertRaises(ApiError) as ctx:
+            asyncio.run(_read_bounded_milestone_import_request(_ChunkedRequest()))
+
+        self.assertEqual(ctx.exception.status_code, 413)
+        self.assertEqual(ctx.exception.code, "PAYLOAD_TOO_LARGE")
+        self.assertEqual(ctx.exception.details, {"sync_code": "FILE_TOO_LARGE"})
+        # 2_200_000 / 262_144 = 8.39 -> must abort on the 9th chunk, well before 24
+        self.assertLess(yielded, total_chunks)
+        self.assertEqual(yielded, (_MAX_MILESTONE_IMPORT_BODY_BYTES // chunk_size) + 1)
+
+    def test_near_1mib_escaped_raw_json_succeeds_on_preview_and_import(self) -> None:
+        # Build a valid plan whose raw_json is near 1 MiB and rich in quotes/newlines
+        # so outer JSON escaping expands the HTTP body well past 1 MiB while staying
+        # under _MAX_MILESTONE_IMPORT_BODY_BYTES (~2.1 MiB).
+        chunk_desc = ('line "quoted" \\n\n' * 180).strip()
+        items = [
+            _item(f"Stage {idx:03d}", chunk_desc, "planned", idx * 10)
+            for idx in range(1, 240)
+        ]
+        plan = _plan_dict(*items)
+        raw_json = json.dumps(plan, ensure_ascii=False)
+        raw_bytes = len(raw_json.encode("utf-8"))
+        self.assertGreater(raw_bytes, 900_000)
+        self.assertLessEqual(raw_bytes, 1_048_576)
+
+        outer_payload = {"raw_json": raw_json, "sync_status": False}
+        outer_bytes = json.dumps(outer_payload, ensure_ascii=False).encode("utf-8")
+        self.assertGreater(len(outer_bytes), 1_048_576)
+        self.assertLess(len(outer_bytes), _MAX_MILESTONE_IMPORT_BODY_BYTES)
+
+        r_prev = self.client.post(
+            f"/api/v1/projects/{self.project.id}/milestones/import/preview",
+            headers={**self._csrf(), "Content-Type": "application/json"},
+            content=outer_bytes,
+        )
+        self.assertEqual(r_prev.status_code, 200, r_prev.text)
+        self.assertEqual(r_prev.json()["counts"]["create"], len(items))
+
+        r_imp = self.client.post(
+            f"/api/v1/projects/{self.project.id}/milestones/import",
+            headers={
+                **self._write_headers("near-1mib-ok-1"),
+                "Content-Type": "application/json",
+            },
+            content=outer_bytes,
+        )
+        self.assertEqual(r_imp.status_code, 200, r_imp.text)
+        self.assertEqual(r_imp.json()["counts"]["create"], len(items))
+
+    def test_outer_malformed_json_non_object_and_unknown_field_sanitized_422(
+        self,
+    ) -> None:
+        sentinel = "secret-sentinel-ops2-do-not-echo"
+        bad_bodies: list[tuple[str, bytes]] = [
+            ("invalid_utf8", b"\xff\xfe" + sentinel.encode("utf-8")),
+            ("invalid_json", f'{{"raw_json": "{sentinel}"'.encode("utf-8")),
+            ("non_object_list", json.dumps([sentinel]).encode("utf-8")),
+            ("non_object_string", json.dumps(sentinel).encode("utf-8")),
+            (
+                "unknown_outer_field",
+                json.dumps(
+                    {
+                        "raw_json": '{"schema_version":1,"milestones":[]}',
+                        "unexpected_field": sentinel,
+                    }
+                ).encode("utf-8"),
+            ),
+        ]
+        routes = (
+            (
+                "preview",
+                f"/api/v1/projects/{self.project.id}/milestones/import/preview",
+                {**self._csrf(), "Content-Type": "application/json"},
+            ),
+            (
+                "import",
+                f"/api/v1/projects/{self.project.id}/milestones/import",
+                {
+                    **self._write_headers("bad-outer-k-1"),
+                    "Content-Type": "application/json",
+                },
+            ),
+        )
+        before = self._counts()
+        for route_name, path, headers in routes:
+            for case_name, raw_body in bad_bodies:
+                with self.subTest(route=route_name, case=case_name):
+                    r = self.client.post(path, headers=headers, content=raw_body)
+                    self.assertEqual(r.status_code, 422, r.text)
+                    self.assertEqual(r.json()["code"], "VALIDATION_FAILED")
+                    self.assertNotIn(sentinel, r.text)
+        self.assertEqual(self._counts(), before)
 
 
 if __name__ == "__main__":

@@ -3412,3 +3412,33 @@ CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind sc
 #### 三、范围与边界
 
 - 零数据库 Schema 迁移（仍为 v17），4 个协议固定文件、经典控制台与 `teamcraft/` 核心包均未修改；**M2–M6 34/34** 与 §3 既定未闭环边界均保持不变；推送后将触发新一轮 GitHub Actions CI。
+
+### 12.100 `[OPS-2]` 与 `[UI-1]` 并行交付：导入流式 1 MiB 前置拦截、成员关系面板穿透与表格字号调优（2026-12-26）
+
+#### 一、前序提交与 CI 说明
+
+- `962f866`（§12.99 `[OPS-1]`）CI run `51896130741` 中 Linux 3/3（`package`、`ubuntu-latest 3.10`、`ubuntu-latest 3.13`）均为 `success`，`macos-latest` 因 `f508650` 推送触发 `cancel-in-progress` 取消，0 测试失败。
+- `f508650` 调大 Next 控制台所有页面表格文字、表头、表格内代码/胶囊/依赖徽标及副文案字号（`style.css` + `index.html?v=20261226a`，本地 7 模块 49/49 OK）；CI run `51901407565` 中 Linux 3/3 均为 `success`，`macos-latest` 出现 1 项与样式无关的既有子进程竞态失败（`test_verification_bounded_drain.py:223`，2745/2746）。
+
+#### 二、并行交付范围（互斥文件归属，零冲突）
+
+1. **`[OPS-2]` Web API 里程碑导入流式 1 MiB 请求体积前置拦截（由 `dev_ops2_neon`，`agy` `gemini-4-neon-medium` 实现）**：
+   - `teamcraft/api/command.py`：新增 `_MAX_MILESTONE_IMPORT_BODY_BYTES = 2_200_000`（保证合法 1 MiB `raw_json` 经外层 JSON 转义封装永不误杀，同时解码后仍由 `milestone_sync.parse_milestone_plan_text` 严格执行精确 `1_048_576` 字节上限）与异步流式有界读取 `_read_bounded_milestone_import_request(request)`：`Content-Length` 超限在不读取任何分块前立即返回 `413 PAYLOAD_TOO_LARGE`（`details.sync_code="FILE_TOO_LARGE"`）；无 `Content-Length` 或 chunked 传输在累计字节超限时立即中断 `request.stream()`，绝不将超大体全量缓冲进内存；外层非法 UTF-8 / 非法 JSON / 非对象 / 未知字段统一返回脱敏 `422 VALIDATION_FAILED`（零敏感串回显）。同步收口 §12.98 L-1：`CommandService._write`/`_read`/`_read_only` 统一采用 `is_file()` 校验，且 `_read_only` 使用 `resolve().as_uri() + "?mode=ro"`。
+   - `tests/test_api_milestone_sync.py`：新增 4 组测试，覆盖 `Content-Length` 零分块前置拦截、24×256 KiB 无 `Content-Length` 异步流第 9 块截断不耗尽流、近 1 MiB 含转义合法 `raw_json` 正常通过及外层非法/未知字段脱敏 422。
+2. **`[UI-1]` 成员关系面板隐藏祖先穿透与总览拓扑穿透图例（由 `dev_ui1_neon`，`agy` `gemini-4-neon-medium` 实现）**：
+   - `teamcraft/api/web/next/relationships.js` & `relationships.css`：对齐 `topology.js` 终态口径（`TERMINAL_PHASES = {"completed", "released"}`），抽取 `resolveLineage(members, focus)`，在保留直接 `from_pane_id` 边的基础上，支持非终态成员跨越 1 跳/多跳终态中间祖先（带环路防护与去重）追溯并渲染 `data-bridged="true"` 穿透关系行（`.relation-direction-bridged` 虚线徽标，evidence 展示经过的中间成员）；聚焦终态中间成员时仍只展示直接父子边。
+   - `teamcraft/api/web/next/topology.js` & `topology.css`：在总览拓扑图例中紧随「创建谱系」补充「穿透谱系」（`.swatch-spawn-bridged`，深浅双主题虚线样式）。
+   - `teamcraft/api/web/next/app.js` & `index.html`：`I18N.zh` / `I18N.en` 对称新增 `relations.bridgedPane` 与 `topo.legend.spawnBridged`（总计 **539/539** 对称，零中文泄漏、零 `t` 遮蔽、零危险 DOM sink），静态资源缓存版本升至 `?v=20261226b`。
+   - `tests/test_web_next_milestone_sync_and_topology.py`：新增 `relationships.js` 静态契约、Node 单元测试（1 跳/多跳穿透、终态聚焦、去重、环路安全）及真实无头 Chrome E2E（总览 `.swatch-spawn-bridged` 图例 + 成员页切换 `ceo` / `tester_live` / `dev_done` 校验穿透与直接关系行）。
+
+#### 三、独立只读联合验收与 CEO 复核
+
+- **独立只读 Tester 验收**：`tester_ops2_ui1_qwen4`（OpenCode 本地 `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--task-kind scout --read-only --delivery report_only --standalone`，session `ses_d4ef61734ffeBlywX7z2MXkjFf`）判定 **PASS**（0 Critical、0 High、0 Medium；4 项非阻断 Low/信息观察）：
+  - `node --check`（`relationships.js`、`topology.js`、`app.js`）：PASS；
+  - `ruff check`（`command.py`、`test_api_milestone_sync.py`、`test_web_next_milestone_sync_and_topology.py`）：All checks passed；
+  - 9 模块（`test_api_milestone_sync`、`test_api_milestones`、`test_web_next_milestone_sync_and_topology`、`test_web_next_phase1`–`phase3`、`test_web_next_milestones`、`test_web_next_member_lifecycle`、`test_web_next_drawer`）：**61/61 OK**（30.6s，0 跳过，全部真实 Chrome E2E 实跑通过）；`git diff --check` clean；双语 539/539 对称、Classic 零改动。
+- **CEO 独立复核**：9 模块复跑 **61/61 OK**（29.377s），`node --check`、`ruff check` 与 `git diff --check` 全绿。
+
+#### 四、范围与边界
+
+- 零数据库 Schema 迁移（仍为 v17），4 个协议固定文件与经典控制台未修改；**M2–M6 34/34** 与 §3 既定未闭环边界保持不变；本轮提交推送后将触发新一轮 GitHub Actions CI。

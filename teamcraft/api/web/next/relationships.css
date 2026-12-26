@@ -77,6 +77,22 @@
   clip-path: polygon(0 44%, 94% 44%, 94% 0, 100% 50%, 94% 100%, 94% 60%, 0 60%);
 }
 
+.relation-direction-bridged {
+  padding: 0.22rem 0.5rem;
+  border: 1px dashed var(--accent-border, var(--accent));
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.relation-direction-bridged::after {
+  height: 0;
+  margin-top: 4px;
+  background: none;
+  border-top: 2px dashed currentColor;
+  clip-path: none;
+}
+
 .relation-evidence {
   grid-column: 1 / -1;
   font: 0.74rem/1.5 var(--font-mono);
