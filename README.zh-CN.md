@@ -25,6 +25,16 @@
   - **非重叠文件所有权**：写任务必须声明互不重叠的 `--ownership` 范围，杜绝并发覆盖；评审与验收使用 `--read-only`，零写风险。
   - **安全恢复与人工把关**：恢复中断成员时先核对真实终端与会话事实，绝不盲目重发；CEO 负责拆解与复核，最终集成与发布由人确认。
 
+### 模型用量节省与任务依赖关系视图
+
+<p align="center">
+  <img src="assets/console-usage-zh.png" alt="团匠运行台模型用量与成本节省面板" width="100%">
+</p>
+
+<p align="center">
+  <img src="assets/console-dependencies-zh.png" alt="团匠运行台任务依赖与阶段关联关系图" width="100%">
+</p>
+
 ## 环境要求
 
 - **操作系统**：macOS 或 Linux（暂不支持原生 Windows）。

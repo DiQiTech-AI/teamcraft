@@ -26,6 +26,16 @@ TeamCraft (`teamcraft`) is a local-first, stateful AI software team orchestrator
   - **Safe recovery** inspects live terminal & native session facts before acting—never blindly resending ambiguous prompts.
   - **Human-gated delivery**: the CEO decomposes, delegates, and reviews evidence; humans confirm final integration and release.
 
+### Hybrid Cost Savings & Task Dependency Graph
+
+<p align="center">
+  <img src="assets/console-usage.png" alt="TeamCraft Usage and Estimated Cloud Cost Savings" width="100%">
+</p>
+
+<p align="center">
+  <img src="assets/console-dependencies.png" alt="TeamCraft Task Dependency Graph and Stage Relations" width="100%">
+</p>
+
 ## Requirements
 
 - **OS:** macOS or Linux (Windows is not currently supported).
