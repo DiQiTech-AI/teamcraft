@@ -635,6 +635,60 @@ class NextMilestoneSyncAndTopologyChromeE2ETests(m306._E2EBase):
         )
         self.assertEqual(domain.get_task(self.conn, self.bound_task_id).status, "running")
 
+    def test_fixed_role_colors_in_topology_members_and_relationships(self) -> None:
+        style_css = (NEXT_DIR / "style.css").read_text(encoding="utf-8")
+        for role_key in ("ceo", "cto", "dev", "design", "test", "doc", "custom"):
+            for suffix in ("fg", "bg", "card-bg", "border"):
+                token = f"--role-{role_key}-{suffix}:"
+                self.assertEqual(
+                    style_css.count(token),
+                    2,
+                    f"expected {token} in both dark and light themes",
+                )
+
+        self._login_next()
+        self.page.wait(
+            "document.querySelector('.topo-node.topo-role-ceo[data-member=\"ceo\"]') !== null && "
+            "document.querySelector('.topo-node.topo-role-test[data-member=\"tester_live\"]') !== null",
+            what="topology nodes carry fixed role classes",
+        )
+        topo_colors = self.page.js(
+            """(() => {
+              const ceoNode = document.querySelector('.topo-node.topo-role-ceo[data-member="ceo"]');
+              const testNode = document.querySelector('.topo-node.topo-role-test[data-member="tester_live"]');
+              const ceoName = ceoNode.querySelector('.topo-member-name.topo-role-ceo');
+              const testName = testNode.querySelector('.topo-member-name.topo-role-test');
+              const ceoBg = ceoNode.querySelector('.topo-node-bg');
+              const testBg = testNode.querySelector('.topo-node-bg');
+              const ceoStripe = ceoNode.querySelector('.topo-node-stripe');
+              const testStripe = testNode.querySelector('.topo-node-stripe');
+              return {
+                ceoNameFill: getComputedStyle(ceoName).fill,
+                ceoStripeFill: getComputedStyle(ceoStripe).fill,
+                ceoBgFill: getComputedStyle(ceoBg).fill,
+                testNameFill: getComputedStyle(testName).fill,
+                testStripeFill: getComputedStyle(testStripe).fill,
+                testBgFill: getComputedStyle(testBg).fill,
+                tableCeo: document.querySelector('main table button.link.role-name.role-ceo') !== null,
+                tableTest: document.querySelector('main table button.link.role-name.role-test') !== null
+              };
+            })()"""
+        )
+        self.assertEqual(topo_colors["ceoNameFill"], topo_colors["ceoStripeFill"])
+        self.assertEqual(topo_colors["testNameFill"], topo_colors["testStripeFill"])
+        self.assertNotEqual(topo_colors["ceoNameFill"], topo_colors["testNameFill"])
+        self.assertNotEqual(topo_colors["ceoBgFill"], topo_colors["testBgFill"])
+        self.assertTrue(topo_colors["tableCeo"])
+        self.assertTrue(topo_colors["tableTest"])
+
+        # Switch to Members view and confirm Relationships cards also carry fixed role colors
+        self.page.js("document.querySelector('#nav [data-view=agents]').click()")
+        self.page.wait(
+            "document.querySelector('.relation-endpoint.role-card.role-ceo strong.role-name.role-ceo') !== null",
+            what="relationships endpoint card uses fixed role color",
+        )
+        self.assertFalse(self.page.exceptions, self.page.exceptions)
+
 
 if __name__ == "__main__":
     unittest.main()

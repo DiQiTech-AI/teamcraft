@@ -43,16 +43,20 @@
   display: grid;
   gap: 0.22rem;
   padding: 0.65rem 0.85rem;
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-subtle);
+  background: var(--role-card-bg, var(--surface-elevated));
+  border: 1px solid var(--role-border, var(--border-subtle));
   border-radius: var(--radius-sm);
   overflow-wrap: anywhere;
+}
+
+.relation-endpoint.role-card {
+  border-left: 3px solid var(--role-fg, var(--border-strong));
 }
 
 .relation-endpoint strong {
   font-size: 0.86rem;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--role-fg, var(--ink));
 }
 
 .relation-endpoint small,

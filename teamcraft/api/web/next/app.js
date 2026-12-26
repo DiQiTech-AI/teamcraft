@@ -1705,7 +1705,7 @@ function membersTable(members, emptyMessage) {
     t("members.col.member"),t("members.col.role"),t("members.col.phase"),t("members.col.session"),t("members.col.task"),
     t("members.col.taskStatus"),t("members.col.model"),t("members.col.effort"),t("members.col.lastUpdate")
   ], members.map(m => [
-    button(m.name,()=>memberDetails(m),"link"),
+    button(m.name,()=>memberDetails(m),"link role-name role-" + normalizeRole(m.role_key || m.role).key),
     roleBadge(m.role),
     memberPhaseCell(m),
     el("span",observedSessionState(m),"session-label"),
@@ -1948,7 +1948,8 @@ function liveActivityFeed() {
     li.append(head, bodyBtn);
     if (linked) {
       const meta = el("div", null, "activity-feed-meta");
-      meta.append(roleBadge(linked.role_key || linked.role), el("span", linked.name));
+      const linkedRoleKey = normalizeRole(linked.role_key || linked.role).key;
+      meta.append(roleBadge(linked.role_key || linked.role), el("span", linked.name, "role-name role-" + linkedRoleKey));
       li.append(meta);
     }
     ul.append(li);
@@ -2208,6 +2209,26 @@ function taskOwnersText(taskItem) {
       ? taskItem.assignees.map(a => a.name).filter(Boolean)
       : (data?.members || []).filter(m => m.task_id === taskItem.id).map(m => m.name));
   return assignees.length ? assignees.join(t("common.listSep")) : t("task.field.unassigned");
+}
+function taskOwnersCell(taskItem) {
+  const full = data?.tasks?.get(taskItem.id) || taskItem;
+  const memberByName = new Map((data?.members || []).map(m => [m.name, m]));
+  const rawList = Array.isArray(full.assignees) && full.assignees.length
+    ? full.assignees
+    : (Array.isArray(taskItem.assignees) && taskItem.assignees.length
+      ? taskItem.assignees
+      : (data?.members || []).filter(m => m.task_id === taskItem.id));
+  const owners = rawList.filter(a => a && a.name);
+  if (!owners.length) return el("span", t("task.field.unassigned"), "muted");
+  const wrap = el("span", null, "owner-name-list");
+  owners.forEach((owner, idx) => {
+    if (idx > 0) wrap.append(document.createTextNode(t("common.listSep")));
+    const member = memberByName.get(owner.name);
+    const roleVal = owner.role_key || owner.role || member?.role_key || member?.role || "";
+    const roleKey = roleVal ? normalizeRole(roleVal).key : "";
+    wrap.append(el("span", owner.name, roleKey ? ("role-name role-" + roleKey) : ""));
+  });
+  return wrap;
 }
 function resolveFullTask(taskItem) {
   return data?.tasks?.get(taskItem.id) || taskItem;
@@ -2916,7 +2937,7 @@ function plans() {
           bucketIndicator(row.status),
           button(row.title, () => taskDetails(full), "link"),
           statusCell,
-          taskOwnersText(row),
+          taskOwnersCell(row),
           renderDependencyChips(full.depends_on, model, true),
           unassignBtn
         ];
@@ -2961,7 +2982,7 @@ function plans() {
         bucketIndicator(row.status),
         button(row.title, () => taskDetails(full), "link"),
         status(row.status),
-        taskOwnersText(row),
+        taskOwnersCell(row),
         renderDependencyChips(full.depends_on, model, true)
       ];
     }));
@@ -3698,7 +3719,7 @@ function dependenciesView() {
         bucketIndicator(row.status),
         button(row.title, () => taskDetails(resolveFullTask(row)), "link"),
         stageObj ? el("span", stageObj.title) : el("span", t("plans.unarchived"), "muted"),
-        taskOwnersText(row),
+        taskOwnersCell(row),
         status(row.status),
         renderDependencyChips(row.depends_on, model, true),
         renderDependencyChips(row.required_by, model, false),

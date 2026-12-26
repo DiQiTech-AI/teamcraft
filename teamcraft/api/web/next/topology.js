@@ -672,9 +672,11 @@
       const m = nodeItem.member;
       const li = domEl(
         "li",
-        "topo-list-item topo-tone-" + nodeItem.statusTone +
+        "topo-list-item role-card role-" + nodeItem.roleKey +
+          " topo-tone-" + nodeItem.statusTone +
           (nodeItem.alertKind ? " topo-has-alert" : "")
       );
+      li.setAttribute("data-role", nodeItem.roleKey);
       if (nodeItem.alertKind) {
         li.setAttribute("data-alert-kind", nodeItem.alertKind);
       }
@@ -682,7 +684,7 @@
       const header = domEl("div", "topo-list-head");
       const left = domEl("div", "topo-list-id");
       left.append(domEl("span", "role-badge role-" + nodeItem.roleKey, nodeItem.roleLabel));
-      const nameBtn = domEl("button", "link topo-list-name", m.name);
+      const nameBtn = domEl("button", "link topo-list-name role-name role-" + nodeItem.roleKey, m.name);
       nameBtn.type = "button";
       nameBtn.addEventListener("click", () => {
         if (typeof onSelectMember === "function") onSelectMember(m);
@@ -962,7 +964,8 @@
         const statusText = labelOfStatus(nodeItem.statusKey) || nodeItem.statusKey;
         const alertText = nodeItem.alertKind ? alertMessageFor(nodeItem.alertKind, tr) : "";
         const g = svgEl("g", {
-          class: "topo-node topo-tone-" + nodeItem.statusTone +
+          class: "topo-node topo-role-" + nodeItem.roleKey +
+            " topo-tone-" + nodeItem.statusTone +
             (nodeItem.alertKind ? " topo-has-alert" : "") +
             (state.selectedName === m.name ? " topo-selected" : ""),
           transform: "translate(" + nodeItem.x + " " + nodeItem.y + ")",
@@ -971,6 +974,7 @@
           "aria-label": nodeItem.roleLabel + " " + m.name + " · " + statusText +
             (alertText ? " · " + alertText : ""),
           "data-member": m.name,
+          "data-role": nodeItem.roleKey,
           "data-alert-kind": nodeItem.alertKind || null
         });
 
@@ -1028,7 +1032,7 @@
         }, nodeItem.roleLabel));
 
         g.appendChild(svgEl("text", {
-          class: "topo-member-name",
+          class: "topo-member-name topo-role-" + nodeItem.roleKey,
           x: 28 + badgeW + 7,
           y: 25
         }, clipText(m.name, 15)));

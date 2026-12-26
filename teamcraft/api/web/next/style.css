@@ -56,6 +56,42 @@
   --status-idle-bg: rgba(148, 163, 184, 0.10);
   --status-idle-border: rgba(148, 163, 184, 0.28);
 
+  /* Fixed per-role identity palette (name text, badge, and card tint) */
+  --role-ceo-fg: #2dd4bf;
+  --role-ceo-bg: rgba(45, 212, 191, 0.14);
+  --role-ceo-card-bg: #0e2226;
+  --role-ceo-border: rgba(45, 212, 191, 0.45);
+
+  --role-cto-fg: #818cf8;
+  --role-cto-bg: rgba(129, 140, 248, 0.15);
+  --role-cto-card-bg: #171a30;
+  --role-cto-border: rgba(129, 140, 248, 0.46);
+
+  --role-dev-fg: #38bdf8;
+  --role-dev-bg: rgba(56, 189, 248, 0.14);
+  --role-dev-card-bg: #0f2030;
+  --role-dev-border: rgba(56, 189, 248, 0.45);
+
+  --role-design-fg: #c084fc;
+  --role-design-bg: rgba(192, 132, 252, 0.15);
+  --role-design-card-bg: #1e162c;
+  --role-design-border: rgba(192, 132, 252, 0.46);
+
+  --role-test-fg: #34d399;
+  --role-test-bg: rgba(52, 211, 153, 0.14);
+  --role-test-card-bg: #0f241f;
+  --role-test-border: rgba(52, 211, 153, 0.45);
+
+  --role-doc-fg: #fbbf24;
+  --role-doc-bg: rgba(251, 191, 36, 0.14);
+  --role-doc-card-bg: #231d11;
+  --role-doc-border: rgba(251, 191, 36, 0.45);
+
+  --role-custom-fg: #fb923c;
+  --role-custom-bg: rgba(251, 146, 60, 0.14);
+  --role-custom-card-bg: #251912;
+  --role-custom-border: rgba(251, 146, 60, 0.45);
+
   /* Radii, Shadows & Layout Dimensions */
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -128,6 +164,41 @@
   --status-idle-fg: #475569;
   --status-idle-bg: rgba(100, 116, 139, 0.10);
   --status-idle-border: rgba(100, 116, 139, 0.28);
+
+  --role-ceo-fg: #0f766e;
+  --role-ceo-bg: rgba(15, 118, 110, 0.11);
+  --role-ceo-card-bg: #f0fdfa;
+  --role-ceo-border: rgba(15, 118, 110, 0.38);
+
+  --role-cto-fg: #4338ca;
+  --role-cto-bg: rgba(67, 56, 202, 0.10);
+  --role-cto-card-bg: #eef2ff;
+  --role-cto-border: rgba(67, 56, 202, 0.38);
+
+  --role-dev-fg: #0369a1;
+  --role-dev-bg: rgba(3, 105, 161, 0.10);
+  --role-dev-card-bg: #f0f9ff;
+  --role-dev-border: rgba(3, 105, 161, 0.38);
+
+  --role-design-fg: #7e22ce;
+  --role-design-bg: rgba(126, 34, 206, 0.10);
+  --role-design-card-bg: #faf5ff;
+  --role-design-border: rgba(126, 34, 206, 0.38);
+
+  --role-test-fg: #047857;
+  --role-test-bg: rgba(4, 120, 87, 0.10);
+  --role-test-card-bg: #ecfdf5;
+  --role-test-border: rgba(4, 120, 87, 0.38);
+
+  --role-doc-fg: #b45309;
+  --role-doc-bg: rgba(180, 83, 9, 0.10);
+  --role-doc-card-bg: #fffbeb;
+  --role-doc-border: rgba(180, 83, 9, 0.38);
+
+  --role-custom-fg: #c2410c;
+  --role-custom-bg: rgba(194, 65, 12, 0.10);
+  --role-custom-card-bg: #fff7ed;
+  --role-custom-border: rgba(194, 65, 12, 0.38);
 
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
   --shadow-drawer: -12px 0 32px rgba(15, 23, 42, 0.14);
@@ -1080,7 +1151,56 @@ tbody tr:last-child td {
   border-color: var(--status-cloud-border);
 }
 
-/* Unified Role Short Badges */
+/* Unified Fixed Role Colors (Badge, Name Text, and Card Surface) */
+.role-ceo {
+  --role-fg: var(--role-ceo-fg);
+  --role-bg: var(--role-ceo-bg);
+  --role-card-bg: var(--role-ceo-card-bg);
+  --role-border: var(--role-ceo-border);
+}
+
+.role-cto {
+  --role-fg: var(--role-cto-fg);
+  --role-bg: var(--role-cto-bg);
+  --role-card-bg: var(--role-cto-card-bg);
+  --role-border: var(--role-cto-border);
+}
+
+.role-dev {
+  --role-fg: var(--role-dev-fg);
+  --role-bg: var(--role-dev-bg);
+  --role-card-bg: var(--role-dev-card-bg);
+  --role-border: var(--role-dev-border);
+}
+
+.role-design {
+  --role-fg: var(--role-design-fg);
+  --role-bg: var(--role-design-bg);
+  --role-card-bg: var(--role-design-card-bg);
+  --role-border: var(--role-design-border);
+}
+
+.role-test {
+  --role-fg: var(--role-test-fg);
+  --role-bg: var(--role-test-bg);
+  --role-card-bg: var(--role-test-card-bg);
+  --role-border: var(--role-test-border);
+}
+
+.role-doc {
+  --role-fg: var(--role-doc-fg);
+  --role-bg: var(--role-doc-bg);
+  --role-card-bg: var(--role-doc-card-bg);
+  --role-border: var(--role-doc-border);
+}
+
+.role-custom {
+  --role-fg: var(--role-custom-fg);
+  --role-bg: var(--role-custom-bg);
+  --role-card-bg: var(--role-custom-card-bg);
+  --role-border: var(--role-custom-border);
+}
+
 .role-badge {
   display: inline-flex;
   align-items: center;
@@ -1091,58 +1211,34 @@ tbody tr:last-child td {
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.03em;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-elevated);
-  color: var(--ink-secondary);
+  border: 1px solid var(--role-border, var(--border-strong));
+  background: var(--role-bg, var(--surface-elevated));
+  color: var(--role-fg, var(--ink-secondary));
   white-space: nowrap;
 }
 
-.role-badge.role-ceo {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
+.role-name,
+button.link.role-name {
+  color: var(--role-fg, var(--ink));
+  font-weight: 600;
 }
 
-.role-badge.role-cto {
-  color: var(--status-cloud-fg);
-  background: var(--status-cloud-bg);
-  border-color: var(--status-cloud-border);
+button.link.role-name:hover {
+  color: var(--role-fg, var(--accent));
+  text-decoration: underline;
 }
 
-.role-badge.role-dev {
-  color: var(--status-working-fg);
-  background: var(--status-working-bg);
-  border-color: var(--status-working-border);
+.role-card {
+  background: var(--role-card-bg, var(--surface-elevated));
+  border-color: var(--role-border, var(--border-subtle));
+  border-left: 3px solid var(--role-fg, var(--border-strong));
 }
 
-.role-badge.role-design {
-  color: #c084fc;
-  background: rgba(192, 132, 252, 0.12);
-  border-color: rgba(192, 132, 252, 0.35);
-}
-
-:root[data-theme="light"] .role-badge.role-design {
-  color: #7e22ce;
-  background: rgba(147, 51, 234, 0.10);
-  border-color: rgba(147, 51, 234, 0.30);
-}
-
-.role-badge.role-test {
-  color: var(--status-ok-fg);
-  background: var(--status-ok-bg);
-  border-color: var(--status-ok-border);
-}
-
-.role-badge.role-doc {
-  color: var(--status-warn-fg);
-  background: var(--status-warn-bg);
-  border-color: var(--status-warn-border);
-}
-
-.role-badge.role-custom {
-  color: var(--status-idle-fg);
-  background: var(--status-idle-bg);
-  border-color: var(--status-idle-border);
+.owner-name-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem;
 }
 
 /* Reasoning Effort Badges */

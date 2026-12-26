@@ -11,9 +11,35 @@
     return result;
   }
 
-  function endpoint(name, detail) {
-    const result = node("div", "relation-endpoint");
-    result.append(node("strong", "", name), node("small", "", detail));
+  const ROLE_KEYS = {
+    ceo: "ceo",
+    cto: "cto",
+    developer: "dev",
+    dev: "dev",
+    designer: "design",
+    design: "design",
+    tester: "test",
+    test: "test",
+    qa: "test",
+    doc: "doc",
+    docs: "doc",
+    documentation: "doc",
+    custom: "custom"
+  };
+
+  function normalizeRoleKey(role) {
+    const raw = String(role || "").trim().toLowerCase();
+    if (!raw) return "";
+    return ROLE_KEYS[raw] || "custom";
+  }
+
+  function endpoint(name, detail, role) {
+    const roleKey = normalizeRoleKey(role);
+    const cardClass = roleKey ? ("relation-endpoint role-card role-" + roleKey) : "relation-endpoint";
+    const nameClass = roleKey ? ("role-name role-" + roleKey) : "";
+    const result = node("div", cardClass);
+    if (roleKey) result.setAttribute("data-role", roleKey);
+    result.append(node("strong", nameClass, name), node("small", "", detail));
     return result;
   }
 
@@ -163,18 +189,20 @@
       }
       for (const edge of resolveLineage(members, focus)) {
         diagram.append(link(
-          endpoint(edge.parent.name, edge.parent.role),
+          endpoint(edge.parent.name, edge.parent.role, edge.parent.role_key || edge.parent.role),
           edge.bridged ? tr("relations.bridgedPane") : tr("relations.spawnedPane"),
-          endpoint(edge.child.name, edge.child.role),
+          endpoint(edge.child.name, edge.child.role, edge.child.role_key || edge.child.role),
           edge.evidence,
           { bridged: edge.bridged }
         ));
       }
       const taskNode = task => {
         const owners = members.filter(member => member.task_id === task.id);
+        const primaryRole = owners.length ? (owners[0].role_key || owners[0].role) : "";
         return endpoint(
           owners.map(member => member.name).join(tr("common.listSep")) || tr("relations.unassigned"),
-          task.title
+          task.title,
+          primaryRole
         );
       };
       for (const task of tasks.values()) {

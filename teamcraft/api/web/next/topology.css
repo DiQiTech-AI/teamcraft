@@ -172,68 +172,107 @@
   fill: var(--status-warn-fg);
 }
 
-/* Node Cards */
+/* Node Cards — Fixed Role Identity Color + Live Status Dot/Alerts */
 .topo-node {
   cursor: pointer;
   outline: none;
   transition: opacity 0.16s ease;
 }
 
+.topo-node.topo-role-ceo {
+  --role-fg: var(--role-ceo-fg);
+  --role-bg: var(--role-ceo-bg);
+  --role-card-bg: var(--role-ceo-card-bg);
+  --role-border: var(--role-ceo-border);
+}
+
+.topo-node.topo-role-cto {
+  --role-fg: var(--role-cto-fg);
+  --role-bg: var(--role-cto-bg);
+  --role-card-bg: var(--role-cto-card-bg);
+  --role-border: var(--role-cto-border);
+}
+
+.topo-node.topo-role-dev {
+  --role-fg: var(--role-dev-fg);
+  --role-bg: var(--role-dev-bg);
+  --role-card-bg: var(--role-dev-card-bg);
+  --role-border: var(--role-dev-border);
+}
+
+.topo-node.topo-role-design {
+  --role-fg: var(--role-design-fg);
+  --role-bg: var(--role-design-bg);
+  --role-card-bg: var(--role-design-card-bg);
+  --role-border: var(--role-design-border);
+}
+
+.topo-node.topo-role-test {
+  --role-fg: var(--role-test-fg);
+  --role-bg: var(--role-test-bg);
+  --role-card-bg: var(--role-test-card-bg);
+  --role-border: var(--role-test-border);
+}
+
+.topo-node.topo-role-doc {
+  --role-fg: var(--role-doc-fg);
+  --role-bg: var(--role-doc-bg);
+  --role-card-bg: var(--role-doc-card-bg);
+  --role-border: var(--role-doc-border);
+}
+
+.topo-node.topo-role-custom {
+  --role-fg: var(--role-custom-fg);
+  --role-bg: var(--role-custom-bg);
+  --role-card-bg: var(--role-custom-card-bg);
+  --role-border: var(--role-custom-border);
+}
+
 .topo-node-bg {
-  fill: var(--surface-card);
-  stroke: var(--border-strong);
-  stroke-width: 1.25;
+  fill: var(--role-card-bg, var(--surface-card));
+  stroke: var(--role-border, var(--border-strong));
+  stroke-width: 1.35;
   transition: stroke 0.15s ease, fill 0.15s ease, stroke-width 0.15s ease;
+}
+
+.topo-node-stripe {
+  fill: var(--role-fg, var(--border-strong));
 }
 
 .topo-node:hover .topo-node-bg,
 .topo-node:focus-visible .topo-node-bg,
 .topo-node.topo-selected .topo-node-bg {
-  fill: var(--surface-elevated);
-  stroke: var(--accent);
-  stroke-width: 1.8;
+  stroke: var(--role-fg, var(--accent));
+  stroke-width: 1.9;
 }
 
-/* Status tone visual encoding */
-.topo-tone-working .topo-node-stripe,
+/* Status tone visual encoding (status dot + alert stroke) */
 .topo-tone-working .topo-status-dot {
   fill: var(--status-working-fg);
 }
 
-.topo-tone-working .topo-node-bg {
-  stroke: var(--status-working-border);
-}
-
-.topo-tone-ok .topo-node-stripe,
 .topo-tone-ok .topo-status-dot {
   fill: var(--status-ok-fg);
 }
 
-.topo-tone-ok .topo-node-bg {
-  stroke: var(--status-ok-border);
-}
-
-.topo-tone-warn .topo-node-stripe,
 .topo-tone-warn .topo-status-dot {
   fill: var(--status-warn-fg);
 }
 
-.topo-tone-warn .topo-node-bg {
+.topo-tone-warn.topo-has-alert .topo-node-bg {
   stroke: var(--status-warn-fg);
   stroke-width: 1.65;
 }
 
-.topo-tone-bad .topo-node-stripe,
 .topo-tone-bad .topo-status-dot {
   fill: var(--status-bad-fg);
 }
 
-.topo-tone-bad .topo-node-bg {
+.topo-tone-bad.topo-has-alert .topo-node-bg {
   stroke: var(--status-bad-fg);
   stroke-width: 1.65;
 }
 
-.topo-tone-idle .topo-node-stripe,
 .topo-tone-idle .topo-status-dot {
   fill: var(--status-idle-fg);
 }
@@ -321,8 +360,8 @@
 
 /* Role badges inside SVG */
 .topo-role-pill {
-  fill: var(--surface-elevated);
-  stroke: var(--border-strong);
+  fill: var(--role-bg, var(--surface-elevated));
+  stroke: var(--role-border, var(--border-strong));
   stroke-width: 1;
 }
 
@@ -330,44 +369,36 @@
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 700;
-  fill: var(--ink-secondary);
+  fill: var(--role-fg, var(--ink-secondary));
 }
 
-.topo-role-pill.topo-role-ceo { fill: var(--accent-soft); stroke: var(--accent-border); }
-.topo-role-text.topo-role-ceo { fill: var(--accent); }
+.topo-role-pill.topo-role-ceo { fill: var(--role-ceo-bg); stroke: var(--role-ceo-border); }
+.topo-role-text.topo-role-ceo { fill: var(--role-ceo-fg); }
 
-.topo-role-pill.topo-role-cto { fill: var(--status-cloud-bg); stroke: var(--status-cloud-border); }
-.topo-role-text.topo-role-cto { fill: var(--status-cloud-fg); }
+.topo-role-pill.topo-role-cto { fill: var(--role-cto-bg); stroke: var(--role-cto-border); }
+.topo-role-text.topo-role-cto { fill: var(--role-cto-fg); }
 
-.topo-role-pill.topo-role-dev { fill: var(--status-working-bg); stroke: var(--status-working-border); }
-.topo-role-text.topo-role-dev { fill: var(--status-working-fg); }
+.topo-role-pill.topo-role-dev { fill: var(--role-dev-bg); stroke: var(--role-dev-border); }
+.topo-role-text.topo-role-dev { fill: var(--role-dev-fg); }
 
-.topo-role-pill.topo-role-design { fill: rgba(192, 132, 252, 0.14); stroke: rgba(192, 132, 252, 0.40); }
-.topo-role-text.topo-role-design { fill: #c084fc; }
+.topo-role-pill.topo-role-design { fill: var(--role-design-bg); stroke: var(--role-design-border); }
+.topo-role-text.topo-role-design { fill: var(--role-design-fg); }
 
-:root[data-theme="light"] .topo-role-pill.topo-role-design {
-  fill: rgba(147, 51, 234, 0.10);
-  stroke: rgba(147, 51, 234, 0.34);
-}
-:root[data-theme="light"] .topo-role-text.topo-role-design {
-  fill: #7e22ce;
-}
+.topo-role-pill.topo-role-test { fill: var(--role-test-bg); stroke: var(--role-test-border); }
+.topo-role-text.topo-role-test { fill: var(--role-test-fg); }
 
-.topo-role-pill.topo-role-test { fill: var(--status-ok-bg); stroke: var(--status-ok-border); }
-.topo-role-text.topo-role-test { fill: var(--status-ok-fg); }
+.topo-role-pill.topo-role-doc { fill: var(--role-doc-bg); stroke: var(--role-doc-border); }
+.topo-role-text.topo-role-doc { fill: var(--role-doc-fg); }
 
-.topo-role-pill.topo-role-doc { fill: var(--status-warn-bg); stroke: var(--status-warn-border); }
-.topo-role-text.topo-role-doc { fill: var(--status-warn-fg); }
-
-.topo-role-pill.topo-role-custom { fill: var(--status-idle-bg); stroke: var(--status-idle-border); }
-.topo-role-text.topo-role-custom { fill: var(--status-idle-fg); }
+.topo-role-pill.topo-role-custom { fill: var(--role-custom-bg); stroke: var(--role-custom-border); }
+.topo-role-text.topo-role-custom { fill: var(--role-custom-fg); }
 
 /* Node typography */
 .topo-member-name {
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 650;
-  fill: var(--ink);
+  fill: var(--role-fg, var(--ink));
 }
 
 .topo-status-text {
@@ -508,18 +539,15 @@
 .topo-list-item {
   padding: 0.75rem 0.9rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  border-left: 3px solid var(--border-strong);
-  background: var(--surface-elevated);
+  border: 1px solid var(--role-border, var(--border-subtle));
+  border-left: 3px solid var(--role-fg, var(--border-strong));
+  background: var(--role-card-bg, var(--surface-elevated));
   display: grid;
   gap: 0.45rem;
 }
 
-.topo-list-item.topo-tone-working { border-left-color: var(--status-working-fg); }
-.topo-list-item.topo-tone-ok { border-left-color: var(--status-ok-fg); }
-.topo-list-item.topo-tone-warn { border-left-color: var(--status-warn-fg); }
-.topo-list-item.topo-tone-bad { border-left-color: var(--status-bad-fg); }
-.topo-list-item.topo-tone-idle { border-left-color: var(--status-idle-fg); }
+.topo-list-item.topo-tone-warn.topo-has-alert { border-color: var(--status-warn-fg); }
+.topo-list-item.topo-tone-bad.topo-has-alert { border-color: var(--status-bad-fg); }
 
 .topo-list-head {
   display: flex;
