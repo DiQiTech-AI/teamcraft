@@ -32,7 +32,6 @@ import sys
 import stat
 import tempfile
 import time
-import unicodedata
 from datetime import datetime
 from dataclasses import dataclass
 from typing import Any, Iterator, Mapping, Sequence
@@ -278,6 +277,11 @@ try:  # Direct-workspace audited closure; kept optional for a stale bundled core
     from teamcraft import direct_acceptance as _direct_acceptance  # noqa: E402
 except (ImportError, AttributeError):  # pragma: no cover - only with a stale bundled core
     _direct_acceptance = None
+
+try:  # §12.98 shared milestone sync core; kept optional for a stale bundled core.
+    from teamcraft import milestone_sync as _milestone_sync  # noqa: E402
+except ImportError:  # pragma: no cover - only with a stale bundled core
+    _milestone_sync = None
 
 
 STATE_VERSION = 1
@@ -7295,14 +7299,6 @@ def task_ready(args: argparse.Namespace) -> int:
 _MILESTONE_SYNC_SCHEMA = 1
 _MILESTONE_SYNC_DATABASE_VERSION = 17
 _MILESTONE_SYNC_MAX_BYTES = 1_048_576
-_MILESTONE_SYNC_STATUSES = frozenset(
-    {"planned", "active", "blocked", "completed"}
-)
-_MILESTONE_SYNC_TOP_KEYS = frozenset({"schema_version", "milestones"})
-_MILESTONE_SYNC_ITEM_KEYS = frozenset(
-    {"title", "description", "status", "position"}
-)
-_MILESTONE_SYNC_FIELD_ORDER = ("title", "description", "status", "position")
 _MILESTONE_SYNC_BLOCKED_COMPONENTS = frozenset(
     {".teamcraft", ".herdr-team", ".git"}
 )
@@ -7340,6 +7336,8 @@ class MilestoneSyncError(TeamctlError):
         index: int | None = None,
         field: str | None = None,
     ) -> None:
+        if code not in _MILESTONE_SYNC_MESSAGES:
+            code = "IMPORT_FAILED"
         self.code = code
         self.index = index
         self.field = field
@@ -7356,14 +7354,16 @@ class MilestoneSyncError(TeamctlError):
         }
 
 
-class _MilestoneDuplicateKey(ValueError):
-    pass
-
-
 def _milestone_sync_error(
     code: str, *, index: int | None = None, field: str | None = None
 ) -> MilestoneSyncError:
     return MilestoneSyncError(code, index=index, field=field)
+
+
+def _require_milestone_sync() -> Any:
+    if _milestone_sync is None:
+        raise _milestone_sync_error("RUNTIME_REFUSED")
+    return _milestone_sync
 
 
 def _milestone_sync_path_parts(relative_file: str) -> tuple[str, ...]:
@@ -7569,285 +7569,12 @@ def _write_milestone_plan(
                     pass
 
 
-def _milestone_json_depth(raw: str) -> int:
-    depth = 0
-    maximum = 0
-    quoted = False
-    escaped = False
-    for character in raw:
-        if quoted:
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == '"':
-                quoted = False
-            continue
-        if character == '"':
-            quoted = True
-        elif character in "[{":
-            depth += 1
-            maximum = max(maximum, depth)
-            if maximum > 8:
-                return maximum
-        elif character in "]}":
-            depth -= 1
-            if depth < 0:
-                return 9
-    return maximum
-
-
-def _milestone_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _MilestoneDuplicateKey
-        result[key] = value
-    return result
-
-
-def _reject_milestone_constant(_value: str) -> None:
-    raise ValueError
-
-
-def _contains_surrogate(value: Any) -> bool:
-    if isinstance(value, str):
-        return any(0xD800 <= ord(character) <= 0xDFFF for character in value)
-    if isinstance(value, list):
-        return any(_contains_surrogate(item) for item in value)
-    if isinstance(value, dict):
-        return any(
-            _contains_surrogate(key) or _contains_surrogate(item)
-            for key, item in value.items()
-        )
-    return False
-
-
-_MILESTONE_SENSITIVE_PATTERNS = (
-    re.compile(
-        r"(?i)(?:password|passwd|secret|api[_-]?key|access[_-]?token|"
-        r"refresh[_-]?token|token)\s*="
-    ),
-    re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_.=-]+"),
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\b(?:sk-|ghp_|gho_|AKIA)"),
-    re.compile(r"://[^/\s:@]+:[^/\s@]+@"),
-    re.compile(r"(?:^|[\s\"'(=])/(?!/)[^\s<>\"']+"),
-    re.compile(r"(?i)\b[A-Z]:[\\/][^\r\n\s<>\"']*"),
-    re.compile(r"\\\\[^\\\s]+\\[^\\\s]+"),
-    re.compile(r"(?i)(?:attempt_id|session_id|task_id|terminal_id)\s*="),
-)
-
-
-def _milestone_sensitive(value: str) -> bool:
-    return any(pattern.search(value) is not None for pattern in _MILESTONE_SENSITIVE_PATTERNS)
-
-
-def _validate_milestone_plan(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict) or frozenset(value) != _MILESTONE_SYNC_TOP_KEYS:
-        raise _milestone_sync_error("INVALID_PLAN")
-    version = value.get("schema_version")
-    if isinstance(version, bool) or not isinstance(version, int):
-        raise _milestone_sync_error("UNSUPPORTED_SCHEMA", field="schema_version")
-    if version != _MILESTONE_SYNC_SCHEMA:
-        raise _milestone_sync_error("UNSUPPORTED_SCHEMA", field="schema_version")
-    milestones = value.get("milestones")
-    if not isinstance(milestones, list) or len(milestones) > 500:
-        raise _milestone_sync_error("INVALID_PLAN", field="milestones")
-    normalized: list[dict[str, Any]] = []
-    titles: set[str] = set()
-    for index, item in enumerate(milestones):
-        if (
-            not isinstance(item, dict)
-            or frozenset(item) != _MILESTONE_SYNC_ITEM_KEYS
-        ):
-            raise _milestone_sync_error("INVALID_PLAN", index=index)
-        title = item.get("title")
-        description = item.get("description")
-        status = item.get("status")
-        position = item.get("position")
-        if (
-            not isinstance(title, str)
-            or not 1 <= len(title) <= 200
-            or not title.strip()
-            or title != title.strip()
-            or title != unicodedata.normalize("NFC", title)
-            or any(
-                unicodedata.category(character) in {"Cc", "Cs", "Zl", "Zp"}
-                for character in title
-            )
-        ):
-            raise _milestone_sync_error(
-                "INVALID_PLAN", index=index, field="title"
-            )
-        if (
-            not isinstance(description, str)
-            or len(description) > 8192
-            or any(
-                ord(character) == 0x7F
-                or 0x80 <= ord(character) <= 0x9F
-                or (
-                    ord(character) < 0x20
-                    and character not in {"\n", "\t"}
-                )
-                for character in description
-            )
-            or any(
-                0xD800 <= ord(character) <= 0xDFFF
-                for character in description
-            )
-        ):
-            raise _milestone_sync_error(
-                "INVALID_PLAN", index=index, field="description"
-            )
-        if not isinstance(status, str) or status not in _MILESTONE_SYNC_STATUSES:
-            raise _milestone_sync_error(
-                "INVALID_PLAN", index=index, field="status"
-            )
-        if (
-            isinstance(position, bool)
-            or not isinstance(position, int)
-            or not 0 <= position <= 2_147_483_647
-        ):
-            raise _milestone_sync_error(
-                "INVALID_PLAN", index=index, field="position"
-            )
-        if title in titles:
-            raise _milestone_sync_error(
-                "DUPLICATE_TITLE", index=index, field="title"
-            )
-        titles.add(title)
-        for field, text in (("title", title), ("description", description)):
-            if _milestone_sensitive(text):
-                raise _milestone_sync_error(
-                    "SENSITIVE_CONTENT", index=index, field=field
-                )
-        normalized.append(
-            {
-                "title": title,
-                "description": description,
-                "status": status,
-                "position": position,
-            }
-        )
-    normalized.sort(key=lambda item: (item["position"], item["title"]))
-    return {
-        "schema_version": _MILESTONE_SYNC_SCHEMA,
-        "milestones": normalized,
-    }
-
-
-def _canonical_milestone_plan(value: Any) -> tuple[dict[str, Any], bytes, str]:
-    plan = _validate_milestone_plan(value)
-    content = (
-        json.dumps(
-            plan,
-            ensure_ascii=False,
-            indent=2,
-            allow_nan=False,
-        )
-        + "\n"
-    ).encode("utf-8")
-    if len(content) > _MILESTONE_SYNC_MAX_BYTES:
-        raise _milestone_sync_error("FILE_TOO_LARGE")
-    return plan, content, hashlib.sha256(content).hexdigest()
-
-
 def _read_milestone_plan(
     root: Path, relative_file: str
 ) -> tuple[dict[str, Any], bytes, str]:
+    sync_core = _require_milestone_sync()
     raw = _read_milestone_plan_bytes(root, relative_file)
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raise _milestone_sync_error("INVALID_UTF8")
-    try:
-        text = raw.decode("utf-8", errors="strict")
-    except UnicodeDecodeError:
-        raise _milestone_sync_error("INVALID_UTF8") from None
-    if _milestone_json_depth(text) > 8:
-        raise _milestone_sync_error("INVALID_JSON")
-    try:
-        value = json.loads(
-            text,
-            object_pairs_hook=_milestone_pairs,
-            parse_constant=_reject_milestone_constant,
-        )
-    except (_MilestoneDuplicateKey, ValueError, RecursionError, json.JSONDecodeError):
-        raise _milestone_sync_error("INVALID_JSON") from None
-    if _contains_surrogate(value):
-        raise _milestone_sync_error("INVALID_JSON")
-    return _canonical_milestone_plan(value)
-
-
-def _milestone_local_index(
-    milestones: Sequence[Any],
-    file_titles: set[str],
-    *,
-    exporting: bool = False,
-) -> tuple[dict[str, Any], list[Any]]:
-    by_title: dict[str, Any] = {}
-    ordered = list(milestones)
-    for index, milestone in enumerate(ordered):
-        title = milestone.title
-        normalized = (
-            unicodedata.normalize("NFC", title.strip())
-            if isinstance(title, str)
-            else ""
-        )
-        if normalized in by_title:
-            raise _milestone_sync_error(
-                "DUPLICATE_TITLE", index=index, field="title"
-            )
-        if title != normalized and (exporting or normalized in file_titles):
-            raise _milestone_sync_error(
-                "AMBIGUOUS_TITLE", index=index, field="title"
-            )
-        by_title[normalized] = milestone
-    return by_title, ordered
-
-
-def _milestone_import_diff(
-    plan: dict[str, Any],
-    local_milestones: Sequence[Any],
-    *,
-    sync_status: bool,
-) -> tuple[dict[str, int], list[dict[str, Any]], list[tuple[Any, dict[str, Any], list[str]]]]:
-    file_items = plan["milestones"]
-    file_titles = {item["title"] for item in file_items}
-    local, ordered_local = _milestone_local_index(
-        local_milestones, file_titles
-    )
-    counts = {"create": 0, "update": 0, "unchanged": 0, "local_only": 0}
-    changes: list[dict[str, Any]] = []
-    actions: list[tuple[Any, dict[str, Any], list[str]]] = []
-    for item in file_items:
-        current = local.get(item["title"])
-        if current is None:
-            fields = list(_MILESTONE_SYNC_FIELD_ORDER)
-            counts["create"] += 1
-            changes.append(
-                {"title": item["title"], "action": "create", "fields": fields}
-            )
-            actions.append((None, item, fields))
-            continue
-        fields = []
-        if current.description != item["description"]:
-            fields.append("description")
-        if sync_status and current.status != item["status"]:
-            fields.append("status")
-        if current.position != item["position"]:
-            fields.append("position")
-        if fields:
-            counts["update"] += 1
-            changes.append(
-                {"title": item["title"], "action": "update", "fields": fields}
-            )
-            actions.append((current, item, fields))
-        else:
-            counts["unchanged"] += 1
-    counts["local_only"] = sum(
-        milestone.title not in file_titles for milestone in ordered_local
-    )
-    return counts, changes, actions
+    return sync_core.parse_milestone_plan_bytes(raw)
 
 
 def _milestone_import_output(
@@ -8025,6 +7752,12 @@ def _map_milestone_sync_exception(error: BaseException) -> MilestoneSyncError:
         seen.add(id(current))
         if isinstance(current, MilestoneSyncError):
             return current
+        if _milestone_sync is not None and isinstance(
+            current, _milestone_sync.MilestoneSyncError
+        ):
+            return MilestoneSyncError(
+                current.code, index=current.index, field=current.field
+            )
         if isinstance(current, _IdempotencyConflictError):
             return _milestone_sync_error("IDEMPOTENCY_CONFLICT")
         if isinstance(current, _leader.LeaderBusyError):
@@ -8039,6 +7772,7 @@ def _map_milestone_sync_exception(error: BaseException) -> MilestoneSyncError:
 
 def milestone_export(args: argparse.Namespace) -> int:
     try:
+        sync_core = _require_milestone_sync()
         root = resolve_project_root(args.cwd)
         _preflight_milestone_output(root, args.file, force=bool(args.force))
         store = StateStore(root)
@@ -8047,23 +7781,14 @@ def milestone_export(args: argparse.Namespace) -> int:
             project_id = _readonly_milestone_project(
                 conn, root, getattr(args, "project_id", None)
             )
-            local = _milestones.project_milestones(conn, project_id)
-        _milestone_local_index(local, set(), exporting=True)
-        value = {
-            "schema_version": _MILESTONE_SYNC_SCHEMA,
-            "milestones": [
-                {
-                    "title": milestone.title,
-                    "description": milestone.description,
-                    "status": milestone.status,
-                    "position": milestone.position,
-                }
-                for milestone in local
-            ],
-        }
-        plan, content, digest = _canonical_milestone_plan(value)
+            exported = sync_core.export_project_milestones_plan(
+                conn, project_id
+            )
         _write_milestone_plan(
-            root, args.file, content, force=bool(args.force)
+            root,
+            args.file,
+            exported["canonical_json"].encode("utf-8"),
+            force=bool(args.force),
         )
     except Exception as error:
         raise _map_milestone_sync_exception(error) from None
@@ -8071,8 +7796,8 @@ def milestone_export(args: argparse.Namespace) -> int:
         "schema_version": _MILESTONE_SYNC_SCHEMA,
         "operation": "milestone-export",
         "file": args.file,
-        "plan_sha256": digest,
-        "count": len(plan["milestones"]),
+        "plan_sha256": exported["plan_sha256"],
+        "count": exported["count"],
     }
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     return 0
@@ -8087,81 +7812,24 @@ def _execute_milestone_import(
     sync_status: bool,
     idempotency_key: str,
 ) -> dict[str, Any]:
-    with _storage.transaction(conn):
-        _leader.require_project_lease(conn, lease, project_id)
-        _domain.get_project(conn, project_id)
-        submission = _commands.submit_command(
-            conn,
-            idempotency_key=idempotency_key,
-            kind="project.milestone.import",
-            payload_json=_dump(
-                {
-                    "project_id": project_id,
-                    "schema_version": _MILESTONE_SYNC_SCHEMA,
-                    "plan_sha256": digest,
-                    "sync_status": bool(sync_status),
-                }
-            ),
-            evidence_json=_dump({"project_id": project_id}),
-        )
-        command = submission.command
-        if submission.reused:
-            if command.state != "confirmed":
-                raise _milestone_sync_error("COMMAND_NOT_CONFIRMED")
-            try:
-                stored = json.loads(command.result_json or "")
-                counts = stored["counts"]
-                changes = stored["changes"]
-            except (ValueError, KeyError, TypeError):
-                raise _milestone_sync_error("IMPORT_FAILED") from None
-            return _milestone_import_output(
-                dry_run=False,
-                sync_status=sync_status,
-                digest=digest,
-                command_id=command.id,
-                replayed=True,
-                counts=counts,
-                changes=changes,
-            )
-        _commands.claim_command(conn, command.id)
-        local = _milestones.project_milestones(conn, project_id)
-        counts, changes, actions = _milestone_import_diff(
-            plan, local, sync_status=sync_status
-        )
-        for current, item, fields in actions:
-            if current is None:
-                _milestones.create_milestone(
-                    conn,
-                    project_id,
-                    item["title"],
-                    description=item["description"],
-                    status=item["status"],
-                    position=item["position"],
-                )
-                continue
-            updates = {
-                field: item[field]
-                for field in fields
-                if field != "title"
-            }
-            _milestones.update_milestone(
-                conn, project_id, current.id, **updates
-            )
-        confirmed = _commands.confirm_command(
-            conn,
-            command.id,
-            result_json=_dump({"counts": counts, "changes": changes}),
-        )
-        _leader.require_project_lease(conn, lease, project_id)
-        return _milestone_import_output(
-            dry_run=False,
-            sync_status=sync_status,
-            digest=digest,
-            command_id=confirmed.id,
-            replayed=False,
-            counts=counts,
-            changes=changes,
-        )
+    res = _require_milestone_sync().execute_milestone_import(
+        conn,
+        lease,
+        project_id,
+        plan,
+        digest,
+        sync_status=sync_status,
+        idempotency_key=idempotency_key,
+    )
+    return _milestone_import_output(
+        dry_run=False,
+        sync_status=sync_status,
+        digest=digest,
+        command_id=res["command"].id,
+        replayed=bool(res["replayed"]),
+        counts=res["counts"],
+        changes=res["changes"],
+    )
 
 
 def milestone_import(args: argparse.Namespace) -> int:
@@ -8181,8 +7849,10 @@ def milestone_import(args: argparse.Namespace) -> int:
                         conn, root, getattr(args, "project_id", None)
                     )
                     local = _milestones.project_milestones(conn, project_id)
-            counts, changes, _actions = _milestone_import_diff(
-                plan, local, sync_status=sync_status
+            counts, changes, _actions = (
+                _require_milestone_sync().build_milestone_import_diff(
+                    plan, local, sync_status=sync_status
+                )
             )
             result = _milestone_import_output(
                 dry_run=True,

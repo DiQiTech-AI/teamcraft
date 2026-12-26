@@ -20,7 +20,8 @@ import unicodedata
 import unittest
 from unittest import mock
 
-from teamcraft import commands, domain, leader, milestones, storage
+from teamcraft import commands, domain, leader, milestone_sync, milestones, storage
+from teamcraft.errors import IdempotencyConflictError
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -835,6 +836,139 @@ class MilestoneSyncTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertEqual(json.loads(process.stdout)["counts"]["create"], 1)
         self.assertFalse((offline_project / ".teamcraft").exists())
+
+    def test_cli_and_shared_core_single_source_export_and_idempotency(self) -> None:
+        source_root = self._root("single-source-export")
+        target_root = self._root("single-source-import")
+        source_pid, _ = self._seed(
+            source_root,
+            self._item("Beta", "第二阶段", "blocked", 20),
+            self._item("Alpha", "第一阶段", "active", 10),
+        )
+        cli_exported = self._ok(
+            "milestone-export", "--cwd", str(source_root), "--file", "plan.json"
+        )
+        exported_bytes = (source_root / "plan.json").read_bytes()
+        conn = storage.connect(self._db(source_root))
+        try:
+            core_exported = milestone_sync.export_project_milestones_plan(
+                conn, source_pid
+            )
+        finally:
+            conn.close()
+        self.assertEqual(
+            exported_bytes, core_exported["canonical_json"].encode("utf-8")
+        )
+        self.assertEqual(cli_exported["plan_sha256"], core_exported["plan_sha256"])
+        self.assertEqual(cli_exported["count"], core_exported["count"])
+
+        shutil.copyfile(source_root / "plan.json", target_root / "plan.json")
+        cli_imported = self._ok(
+            "milestone-import",
+            "--cwd",
+            str(target_root),
+            "--file",
+            "plan.json",
+            "--idempotency-key",
+            "shared-cli-first",
+        )
+        self.assertFalse(cli_imported["replayed"])
+        target_pid = self.teamctl.StateStore(target_root).ensure_project()
+        plan, _raw, digest = milestone_sync.parse_milestone_plan_bytes(exported_bytes)
+        conn = storage.connect(self._db(target_root))
+        try:
+            lease = leader.acquire_or_renew(
+                conn, leader.project_scope(target_pid), "core-replay-holder", ttl_seconds=60
+            )
+            try:
+                core_replay = milestone_sync.execute_milestone_import(
+                    conn,
+                    lease,
+                    target_pid,
+                    plan,
+                    digest,
+                    sync_status=False,
+                    idempotency_key="shared-cli-first",
+                )
+                self.assertTrue(core_replay["replayed"])
+                self.assertEqual(core_replay["command"].id, cli_imported["command_id"])
+                self.assertEqual(core_replay["counts"], cli_imported["counts"])
+                self.assertEqual(core_replay["changes"], cli_imported["changes"])
+
+                with self.assertRaises(IdempotencyConflictError):
+                    milestone_sync.execute_milestone_import(
+                        conn,
+                        lease,
+                        target_pid,
+                        plan,
+                        digest,
+                        sync_status=True,
+                        idempotency_key="shared-cli-first",
+                    )
+
+                core_first = milestone_sync.execute_milestone_import(
+                    conn,
+                    lease,
+                    target_pid,
+                    plan,
+                    digest,
+                    sync_status=False,
+                    idempotency_key="shared-core-first",
+                )
+                self.assertFalse(core_first["replayed"])
+            finally:
+                leader.release(conn, lease.scope, lease.holder_id, epoch=lease.epoch)
+        finally:
+            conn.close()
+
+        cli_replay = self._ok(
+            "milestone-import",
+            "--cwd",
+            str(target_root),
+            "--file",
+            "plan.json",
+            "--idempotency-key",
+            "shared-core-first",
+        )
+        self.assertTrue(cli_replay["replayed"])
+        self.assertEqual(cli_replay["command_id"], core_first["command"].id)
+        self._error(
+            "IDEMPOTENCY_CONFLICT",
+            "milestone-import",
+            "--cwd",
+            str(target_root),
+            "--file",
+            "plan.json",
+            "--sync-status",
+            "--idempotency-key",
+            "shared-core-first",
+        )
+
+    def test_stale_bundled_core_fails_closed_without_writing_files(self) -> None:
+        export_root = self._root("stale-export")
+        self._seed(export_root, self._item("Stage", "desc", "active", 10))
+        import_root = self._root("stale-import")
+        self._write_plan(import_root, "plan.json", self._item("Stage", position=10))
+        with mock.patch.object(self.teamctl, "_milestone_sync", None):
+            self._error(
+                "RUNTIME_REFUSED",
+                "milestone-export",
+                "--cwd",
+                str(export_root),
+                "--file",
+                "exported.json",
+            )
+            self._error(
+                "RUNTIME_REFUSED",
+                "milestone-import",
+                "--cwd",
+                str(import_root),
+                "--file",
+                "plan.json",
+                "--dry-run",
+            )
+        self.assertFalse((export_root / "exported.json").exists())
+        self.assertFalse((import_root / ".teamcraft").exists())
 
 
 if __name__ == "__main__":

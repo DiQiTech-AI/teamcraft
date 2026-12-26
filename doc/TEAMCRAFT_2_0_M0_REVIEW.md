@@ -3389,4 +3389,26 @@ CEO 以 `teamctl launch --role test --use-role-preset --read-only --task-kind sc
 
 #### 四、范围与边界
 
-- 零数据库 Schema 迁移（仍为 v17），4 个协议固定文件与经典控制台未修改；**M2–M6 34/34** 统计不变；**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立供应商账单对账 **DEFERRED** 均保持不变；本轮提交推送后将触发新一轮 GitHub Actions CI。
+- 零数据库 Schema 迁移（仍为 v17），4 个协议固定文件与经典控制台未修改；**M2–M6 34/34** 统计不变；**A5 BLOCKED**、**A7** 真实云端触发至人工接管 E2E **PENDING**、**M5-06** 真实本地 2-bit 对照 **DEFERRED**、**GAP-7 OPEN**、独立供应商账单对账 **DEFERRED** 均保持不变；GitHub Actions run `51885235289` @ `a1f7aee` 已 **4/4 `success`**。
+
+### 12.99 `[OPS-1]` CLI `teamctl` 复用共享核心 `teamcraft/milestone_sync.py`（2026-12-26）
+
+#### 一、交付范围与核心改动
+
+- **单源重构（`.agents/skills/teamcraft/scripts/teamctl.py`）**：由 `dev_ops1_neon`（`agy` `gemini-4-neon-medium`）通过可选 `try/except ImportError` 安全导入 `teamcraft.milestone_sync`（`_milestone_sync`）并新增 `_require_milestone_sync()`（陈旧预 §12.98 bundled core 下 fail-closed 返回 `RUNTIME_REFUSED` 脱敏 JSON），净删减 384 行重复代码（移除重复的 JSON 深度/重复键/代理字符检查、敏感内容正则、schema v1 校验、规范 JSON 序列化、NFC 索引、diff 计算与单事务导入循环及不再使用的 `unicodedata` 导入），统一委托至纯标准库共享模块 `teamcraft/milestone_sync.py`。
+- 保留 CLI 专属的本地文件系统安全路径检查（`dir_fd`/`O_NOFOLLOW`/`fstat`/`st_nlink==1`/原子发布）与私有临时只读 SQLite 快照逻辑；`_map_milestone_sync_exception` 同时识别核心与 CLI `MilestoneSyncError` 并维持脱敏 stderr JSON 契约。
+- **契约测试（`tests/test_milestone_sync.py`）**：在保留全部 T01–T18 基础上新增 2 项测试，验证（1）CLI 与共享核心导出字节及 `plan_sha256` 逐字节一致且跨通道共享 `project.milestone.import` 幂等键与冲突语义；（2）陈旧 bundled core（`_milestone_sync=None`）在导出与预览路径均 fail-closed 返回 `RUNTIME_REFUSED` 且零写入。
+
+#### 二、独立只读验收与 CEO 复核
+
+- **独立只读 Tester 验收**：`tester_ops1_qwen4`（OpenCode 本地 `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--task-kind scout --read-only --delivery report_only --standalone`，session `ses_d4f7b499cffe1x6ZQBiE4PYaKh`）判定 **PASS**（0 Critical、0 High、0 Medium；3 项 Low/信息观察）：
+  - `ruff check`（0.16.4）与 `git diff --check` 全绿；
+  - 4 模块（`test_milestone_sync` 20 + `test_teamctl_milestones` 7 + `test_api_milestone_sync` 5 + `test_teamctl` 115，清除父 OpenCode 环境变量后）：**147/147 OK**（0 跳过）；
+  - `TEAMCRAFT_STRICT_CORE=1` Skill 契约套件：**153/153 OK**（0 跳过）；
+  - 本机真实 **CPython 3.10.22** 复跑 `tests.test_milestone_sync`：**20/20 OK**；
+  - 隔离探针验证敏感文本/非法 JSON 脱敏无回显，以及真实预 §12.98 陈旧 bundle 在导出/预览/正式导入路径均返回 `RUNTIME_REFUSED` 且零写入。
+- **CEO 独立复核**：`ruff check` 与 `git diff --check` 通过；4 模块 **147/147 OK**（21.787s），`TEAMCRAFT_STRICT_CORE=1` Skill 契约套件 **153/153 OK**（33.776s）。
+
+#### 三、范围与边界
+
+- 零数据库 Schema 迁移（仍为 v17），4 个协议固定文件、经典控制台与 `teamcraft/` 核心包均未修改；**M2–M6 34/34** 与 §3 既定未闭环边界均保持不变；推送后将触发新一轮 GitHub Actions CI。
