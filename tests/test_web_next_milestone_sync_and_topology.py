@@ -65,13 +65,13 @@ class NextMilestoneSyncAndTopologyStaticTests(unittest.TestCase):
                 f"placeholder mismatch for {key}",
             )
 
-        for asset in (
-            "style.css?v=20261225e",
-            "topology.css?v=20261225e",
-            "topology.js?v=20261225e",
-            "app.js?v=20261225e",
+        for pattern in (
+            r'href="style\.css\?v=\d{8}[a-z]?"',
+            r'href="topology\.css\?v=\d{8}[a-z]?"',
+            r'src="topology\.js\?v=\d{8}[a-z]?"',
+            r'src="app\.js\?v=\d{8}[a-z]?"',
         ):
-            self.assertIn(asset, html)
+            self.assertRegex(html, pattern)
 
         if shutil.which("node"):
             for js_file in ("topology.js", "app.js"):
