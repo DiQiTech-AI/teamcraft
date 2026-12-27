@@ -3,21 +3,38 @@ name: CI
 # M1-07 prerequisite gate (Owner decision 2026-11-02): Python 3.10 + Linux CI
 # must be green here before ANY CLI/Skill state-authority or runtime wiring
 # change may land.  The ubuntu-latest + Python 3.10 leg is MANDATORY; the
-# macos-latest + Python 3.13 and ubuntu-latest + Python 3.13 legs are baseline
-# only.  Do not weaken or skip the Linux/3.10 leg.
+# ubuntu-latest + Python 3.13 leg is baseline only.  Do not weaken or skip the
+# Linux/3.10 leg.
 #
-# The suite runs on every branch push, every pull request, and on demand.
+# The macos-latest + Python 3.13 baseline leg runs in a separate workflow
+# (.github/workflows/macos-baseline.yml) on PRs, nightly schedule, and manual
+# dispatch so GitHub hosted macOS arm64 runner capacity timeouts do not fail
+# routine pushes to main.
 #
 # Browser E2E note (tests/test_web_m306.py): the suite discovers an installed
 # Chromium-family browser via TEAMCRAFT_E2E_CHROME or PATH.  GitHub-hosted
-# Ubuntu images ship google-chrome and macOS images include Apple-bundled
-# Chrome; on a runner without one the suite skips itself.  Tests are not
-# modified and are never forcibly skipped by this workflow.
+# Ubuntu images ship google-chrome; on a runner without one the suite skips
+# itself.  Tests are not modified and are never forcibly skipped by this
+# workflow.
 
 "on":
   push:
     branches: ["**"]
+    paths-ignore:
+      - "assets/**"
+      - "README.md"
+      - "README.*.md"
+      - "doc/**"
+      - "CHANGELOG.md"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "assets/**"
+      - "README.md"
+      - "README.*.md"
+      - "doc/**"
+      - "CHANGELOG.md"
+      - "LICENSE"
   workflow_dispatch:
 
 permissions:
@@ -38,9 +55,6 @@ jobs:
           - os: ubuntu-latest
             python-version: "3.10"
             required: mandatory
-          - os: macos-latest
-            python-version: "3.13"
-            required: baseline
           - os: ubuntu-latest
             python-version: "3.13"
             required: baseline

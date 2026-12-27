@@ -1,0 +1,93 @@
+name: macOS Baseline
+
+# Standalone macOS + Python 3.13 baseline verification.
+# Kept separate from .github/workflows/ci.yml so GitHub hosted macOS arm64
+# runner capacity timeouts do not turn routine branch pushes red, while still
+# verifying macOS on pull requests, nightly schedule, and pre-release manual
+# dispatch.
+
+"on":
+  pull_request:
+    paths-ignore:
+      - "assets/**"
+      - "README.md"
+      - "README.*.md"
+      - "doc/**"
+      - "CHANGELOG.md"
+      - "LICENSE"
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-macos:
+    name: macos-latest / Python 3.13 (baseline)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project with test extras
+        run: python -m pip install '.[test]'
+
+      - name: Ruff lint (P1.7 quality gate)
+        run: ruff check .
+
+      - name: Set up Node (bundled JS syntax check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Bundled JS syntax check (node --check)
+        run: |
+          for f in teamcraft/api/web/*.js; do
+            echo "node --check $f"
+            node --check "$f"
+          done
+
+      - name: mypy type check (advisory, non-blocking)
+        continue-on-error: true
+        run: |
+          python -m pip install "mypy>=1.8"
+          mypy teamcraft/errors.py
+
+      - name: Full unittest suite (core, pytest-free)
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Skill contract suite
+        run: python -B -m unittest discover -s .agents/skills/teamcraft/tests -v
+
+      - name: Package install check
+        run: |
+          python -m pip install .
+          probe=$(mktemp -d)
+          (cd "$probe" && python -c "import teamcraft; v = teamcraft.SCHEMA_VERSION; assert isinstance(v, int) and v > 0, v; assert callable(teamcraft.initialize_project_root); print('installed package import ok, schema_version =', v)")
+
+      - name: Installer smoke (isolated target)
+        run: |
+          target=$(mktemp -d)
+          bash scripts/install.sh --target "$target" --dry-run
+          bash scripts/install.sh --target "$target"
+          test -f "$target/.agents/skills/teamcraft/scripts/teamctl.py"
+          test -f "$target/.agents/skills/teamcraft/SKILL.md"
+          (cd "$target" && python -B -m unittest discover -s .agents/skills/teamcraft/tests -v)
+
+      - name: Compile package
+        run: python -m compileall -q teamcraft
+
+      - name: Check diff whitespace
+        run: git diff --check

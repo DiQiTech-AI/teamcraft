@@ -54,7 +54,7 @@ git status --porcelain
 
 补充要求：
 
-- **真实 CI**：`.github/workflows/ci.yml` 的 Linux + Python 3.10 强制项与 macOS + Python 3.13 基线项均应通过；本地无法覆盖的平台以 CI 结果为准。
+- **真实 CI**：`.github/workflows/ci.yml` 的 Linux + Python 3.10 强制项与 `.github/workflows/macos-baseline.yml` 的 macOS + Python 3.13 基线项（可在发布前手动 `workflow_dispatch` 触发）均应通过；本地无法覆盖的平台以 CI 结果为准。
 - **可选但推荐**：`python3 -m pip install '.[test]'` 后在隔离目录做一次安装冒烟，确认 `import teamcraft` 与入口点可用。
 - 测试必须覆盖发布提交本身的改动（例如版本号和 CHANGELOG），而不是更早的提交。
 
