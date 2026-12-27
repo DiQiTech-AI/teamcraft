@@ -872,6 +872,7 @@ def _strict_usage_rows(
     missing = []
     # Lazy, read at most once per projection.
     route_catalog = None
+    local_opencode_providers: frozenset[str] = frozenset()
     route_catalog_read = False
     for aid, tid, status, finished, created, member_role in attempts:
         group = groups[aid]
@@ -949,7 +950,9 @@ def _strict_usage_rows(
             if not route_catalog_read:
                 route_catalog_read = True
                 route_catalog = usage._project_route_catalog(conn, project_id)
-            place = usage._locality_fallback_place(route_catalog, sealed)
+                local_opencode_providers = usage._project_local_opencode_providers(conn, project_id)
+            place = usage._locality_fallback_place(
+                route_catalog, sealed, local_providers=local_opencode_providers)
         if sealed:
             projected[sealed] = usage._with_billing(
                 replace(sealed, locality=place), bills)
@@ -964,9 +967,11 @@ def _strict_usage_rows(
                 if not route_catalog_read:
                     route_catalog_read = True
                     route_catalog = usage._project_route_catalog(conn, project_id)
+                    local_opencode_providers = usage._project_local_opencode_providers(conn, project_id)
                 unavailable = replace(
                     unavailable,
-                    locality=usage._locality_fallback_place(route_catalog, unavailable))
+                    locality=usage._locality_fallback_place(
+                        route_catalog, unavailable, local_providers=local_opencode_providers))
             missing.append(unavailable)
     return ([(projected[r], r) for r in rows if r in projected]
             + [(r, None) for r in missing])

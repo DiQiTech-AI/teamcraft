@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 from contextlib import nullcontext
@@ -10,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from urllib.parse import urlparse
 
 from . import escalation, events, storage
 from .clock import Clock, SystemClock
@@ -762,6 +764,13 @@ def latest_price_snapshot(conn: storage.TeamCraftConnection, project_id: str,
                                          s.price_version))
 
 
+# Harnesses whose reported ``input_tokens`` ALREADY includes ``cache_tokens``:
+# - ``codex`` (OpenAI Responses API: ``input_tokens`` includes ``cached_input_tokens``)
+# - ``opencode`` (``opencode_usage`` projects ``input_tokens = i + c + w``, ``cache_tokens = c``)
+# By contrast, ``agy`` and ``claude`` report uncached ``input_tokens`` separately from ``cache_tokens``.
+_CACHE_INCLUSIVE_INPUT_HARNESSES = frozenset({"codex", "opencode"})
+
+
 def estimate_cost_microunits(record: UsageRecord, snapshot: PriceSnapshot
                              ) -> int | None:
     """Conservative estimated cost for one record under one price version."""
@@ -774,16 +783,27 @@ def estimate_cost_microunits(record: UsageRecord, snapshot: PriceSnapshot
         return None
     if record.currency is not None and record.currency != snapshot.currency:
         return None
-    total = 0
-    for field_name, rate_key in (("input_tokens", "input"),
-                                ("output_tokens", "output"),
-                                ("cache_tokens", "cache")):
-        amount = getattr(record, field_name)
-        rate = snapshot.rates[rate_key]
-        # Any NULL quantity or NULL rate makes the whole estimate untrustable — missing is missing, never zero.
-        if amount is None or rate is None:
-            return None
-        total += amount * rate
+    input_tokens = record.input_tokens
+    output_tokens = record.output_tokens
+    cache_tokens = record.cache_tokens
+    input_rate = snapshot.rates["input"]
+    output_rate = snapshot.rates["output"]
+    cache_rate = snapshot.rates["cache"]
+    # Any NULL quantity or NULL rate makes the whole estimate untrustable — missing is missing, never zero.
+    if (input_tokens is None or output_tokens is None or cache_tokens is None
+            or input_rate is None or output_rate is None or cache_rate is None):
+        return None
+    billable_input = (
+        input_tokens - cache_tokens
+        if (record.harness in _CACHE_INCLUSIVE_INPUT_HARNESSES
+            and input_tokens >= cache_tokens)
+        else input_tokens
+    )
+    total = (
+        billable_input * input_rate
+        + output_tokens * output_rate
+        + cache_tokens * cache_rate
+    )
     # Microunits-per-million-tokens rates applied to token counts, rounded up to whole microunits.
     return -(-total // 1_000_000)
 
@@ -843,7 +863,73 @@ def _project_route_catalog(conn: storage.TeamCraftConnection, project_id: str):
         return None
 
 
-def _locality_fallback_place(catalog: Any, record: UsageRecord | None) -> str | None:
+_MAX_OPENCODE_CONFIG_BYTES = 256 * 1024
+
+
+def _is_loopback_base_url(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    raw = value.strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _project_local_opencode_providers(
+    conn: storage.TeamCraftConnection, project_id: str
+) -> frozenset[str]:
+    """Read-only: OpenCode providers in `<repo_path>/opencode.json` pointing at loopback."""
+    try:
+        row = conn.execute(
+            "SELECT repo_path FROM projects WHERE id = ?",
+            (project_id,)).fetchone()
+        repo_path = "" if row is None or not row[0] else str(row[0])
+        if not repo_path:
+            return frozenset()
+        cfg_path = Path(repo_path) / "opencode.json"
+        if cfg_path.is_symlink() or not cfg_path.is_file():
+            return frozenset()
+        if cfg_path.stat().st_size > _MAX_OPENCODE_CONFIG_BYTES:
+            return frozenset()
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return frozenset()
+        providers_map = data.get("provider")
+        if not isinstance(providers_map, dict):
+            return frozenset()
+        local_names: set[str] = set()
+        for name, cfg in providers_map.items():
+            if not isinstance(name, str) or not name.strip() or not isinstance(cfg, dict):
+                continue
+            opts = cfg.get("options")
+            base_url = opts.get("baseURL") if isinstance(opts, dict) else None
+            if base_url is None:
+                base_url = cfg.get("baseURL")
+            if _is_loopback_base_url(base_url):
+                local_names.add(name.strip())
+        return frozenset(local_names)
+    except Exception:  # Silent by contract: unknown locality stays NULL
+        return frozenset()
+
+
+def _locality_fallback_place(
+    catalog: Any,
+    record: UsageRecord | None,
+    *,
+    local_providers: frozenset[str] | None = None,
+) -> str | None:
     """Locality fallback for one record WITHOUT frozen evidence (pure, read-only)."""
 
     if record is None or record.harness is None:
@@ -864,6 +950,9 @@ def _locality_fallback_place(catalog: Any, record: UsageRecord | None) -> str | 
         if len(matches) == 1:
             place = matches[0].locality
             return place if place in USAGE_LOCALITIES else None
+    if (record.harness == "opencode" and record.provider is not None
+            and local_providers and record.provider in local_providers):
+        return "local"
     if record.model is not None and model_prices.is_cloud_model(
             record.model, harness=record.harness):
         return "cloud"
@@ -958,6 +1047,7 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
     result = list(harness_usage.split_strict_advisory(independent)[0])
     # Lazy, read at most once per projection: the explicit route catalog is only needed when some Attempt has no frozen locality evidence at all.
     route_catalog = None
+    local_opencode_providers: frozenset[str] = frozenset()
     route_catalog_read = False
     for aid, status, finished, created, member_role in attempts:
         rows = groups[aid]
@@ -1039,7 +1129,9 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
             if not route_catalog_read:
                 route_catalog_read = True
                 route_catalog = _project_route_catalog(conn, project_id)
-            place = _locality_fallback_place(route_catalog, sealed)
+                local_opencode_providers = _project_local_opencode_providers(conn, project_id)
+            place = _locality_fallback_place(
+                route_catalog, sealed, local_providers=local_opencode_providers)
         if sealed and selected(sealed):
             result.append(_with_billing(replace(sealed, locality=place), bills))
         elif status in domain.TERMINAL_ATTEMPT_STATUSES or requested or marker is not None:
@@ -1053,8 +1145,11 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
                 if not route_catalog_read:
                     route_catalog_read = True
                     route_catalog = _project_route_catalog(conn, project_id)
+                    local_opencode_providers = _project_local_opencode_providers(conn, project_id)
                 missing = replace(
-                    missing, locality=_locality_fallback_place(route_catalog, missing))
+                    missing,
+                    locality=_locality_fallback_place(
+                        route_catalog, missing, local_providers=local_opencode_providers))
             result.append(missing)
     return tuple(r for r in result if locality is None or r.locality == locality)
 

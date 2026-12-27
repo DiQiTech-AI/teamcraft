@@ -101,8 +101,20 @@ const I18N = {
     "usage.rows.col.outcome": "尝试结果",
     "usage.savings.title": "节省面板（estimated）",
     "usage.savings.empty": "暂无可用数据",
+    "usage.savings.badgeSaved": "预估节省 {pct}",
+    "usage.savings.badgeLocal": "本地占比 {pct}%",
+    "usage.savings.badgeNoLocal": "暂无本地用量",
     "usage.savings.localTokens": "本地 tokens",
     "usage.savings.cloudTokens": "云端 tokens",
+    "usage.savings.localShareSub": "本地承担 {tokens}（{pct}%）",
+    "usage.savings.cloudShareSub": "云端消耗 {tokens}（{pct}%）",
+    "usage.savings.allCloudSub": "若全部走云端 ≈ {amount}",
+    "usage.savings.tokenShareLabel": "本地用量占比",
+    "usage.savings.tokenShareSub": "共 {total} tokens",
+    "usage.savings.noLocalSub": "暂未检测到本地模型用量",
+    "usage.savings.localBar": "本地 {tokens}（{pct}%）",
+    "usage.savings.cloudBar": "云端 {tokens}（{pct}%）",
+    "usage.savings.totalBar": "总用量 {tokens}",
     "usage.savings.avoidedExactOnly": "节省预估费用（exact-only · estimated）",
     "usage.savings.avoided": "节省预估费用",
     "usage.savings.cloudExactOnly": "云端预估费用（exact-only · estimated）",
@@ -752,8 +764,20 @@ const I18N = {
     "usage.rows.col.outcome": "Outcome",
     "usage.savings.title": "Savings Panel (estimated)",
     "usage.savings.empty": "No available data",
+    "usage.savings.badgeSaved": "Est. saved {pct}",
+    "usage.savings.badgeLocal": "Local {pct}%",
+    "usage.savings.badgeNoLocal": "No local usage",
     "usage.savings.localTokens": "Local tokens",
     "usage.savings.cloudTokens": "Cloud tokens",
+    "usage.savings.localShareSub": "Local handled {tokens} ({pct}%)",
+    "usage.savings.cloudShareSub": "Cloud used {tokens} ({pct}%)",
+    "usage.savings.allCloudSub": "If all-cloud ≈ {amount}",
+    "usage.savings.tokenShareLabel": "Local token share",
+    "usage.savings.tokenShareSub": "Total {total} tokens",
+    "usage.savings.noLocalSub": "No local model usage detected yet",
+    "usage.savings.localBar": "Local {tokens} ({pct}%)",
+    "usage.savings.cloudBar": "Cloud {tokens} ({pct}%)",
+    "usage.savings.totalBar": "Total {tokens}",
     "usage.savings.avoidedExactOnly": "Estimated avoided cost (exact-only · estimated)",
     "usage.savings.avoided": "Estimated avoided cost",
     "usage.savings.cloudExactOnly": "Estimated cloud cost (exact-only · estimated)",
@@ -2134,6 +2158,8 @@ function resolveOverviewCostSummary(u) {
   const exactCount = typeof totals?.exact_count === "number" ? totals.exact_count : null;
   const recordCount = typeof u?.record_count === "number" ? u.record_count : 0;
 
+  const allCloudEquiv = (avoided != null && cloudEquiv != null) ? (avoided + cloudEquiv) : cloudEquiv;
+
   return {
     costMain,
     costSourceTag,
@@ -2143,7 +2169,7 @@ function resolveOverviewCostSummary(u) {
     avoided,
     avoidedText: avoided != null ? formatShortCurrency(avoided, currency, "≈ ") : null,
     isExactOnlyAvoided,
-    cloudEquivText: cloudEquiv != null ? formatShortCurrency(cloudEquiv, currency, "≈ ") : null,
+    cloudEquivText: allCloudEquiv != null ? formatShortCurrency(allCloudEquiv, currency, "≈ ") : null,
     localTok,
     cloudTok,
     hasSplit,
@@ -4430,48 +4456,124 @@ function usageSavingsPanel(s, estimates) {
   const isExactOnlyCloud = strictCloud == null && useExactOnly && es.estimated_cloud_cost_microunits != null;
   const isExactOnlyRatio = strictRatio == null && useExactOnly && es.estimated_saved_ratio != null;
 
-  const rows = [];
-  if (s.local_tokens && s.local_tokens.known_count > 0) {
-    rows.push([t("usage.savings.localTokens"), formatTokenCount(s.local_tokens.known_sum)]);
+  const hasLocal = Boolean(s.local_tokens && s.local_tokens.known_count > 0);
+  const hasCloud = Boolean(s.cloud_tokens && s.cloud_tokens.known_count > 0);
+  const localSum = hasLocal ? s.local_tokens.known_sum : 0;
+  const cloudSum = hasCloud ? s.cloud_tokens.known_sum : 0;
+  const totalSplit = localSum + cloudSum;
+  const localPct = totalSplit > 0 ? Math.round((localSum / totalSplit) * 100) : 0;
+  const cloudPct = totalSplit > 0 ? Math.max(0, 100 - localPct) : 0;
+  const localText = hasLocal ? formatTokenCount(localSum) : "0";
+  const cloudText = hasCloud ? formatTokenCount(cloudSum) : "0";
+  const allCloudCost = (cost != null && cloudCost != null) ? (cost + cloudCost) : null;
+
+  const hasAnyData = hasLocal || hasCloud || cost != null || cloudCost != null || ratio != null;
+  if (!hasAnyData) {
+    return card(t("usage.savings.title"), el("p", t("usage.savings.empty"), "muted"));
   }
-  if (s.cloud_tokens && s.cloud_tokens.known_count > 0) {
-    rows.push([t("usage.savings.cloudTokens"), formatTokenCount(s.cloud_tokens.known_sum)]);
-  }
-  if (cost != null) {
-    rows.push([
-      isExactOnlyCost ? t("usage.savings.avoidedExactOnly") : t("usage.savings.avoided"),
-      usageMicrounitsText(cost, currency)
-    ]);
-  }
-  if (cloudCost != null) {
-    rows.push([
-      isExactOnlyCloud ? t("usage.savings.cloudExactOnly") : t("usage.savings.cloud"),
-      usageMicrounitsText(cloudCost, currency)
-    ]);
-  }
-  const body = el("div", null, "block");
-  if (rows.length) body.append(fields(rows));
+
+  let headerBadge;
   if (ratio != null) {
-    const pct = (ratio * 100).toFixed(1) + "%";
-    const ratioLine = el("div", null, "row");
-    ratioLine.append(
-      el("span", isExactOnlyRatio ? t("usage.savings.ratioExactOnly") : t("usage.savings.ratio")),
-      el("strong", pct, "savings-ratio")
-    );
-    body.append(ratioLine);
+    headerBadge = el("span", t("usage.savings.badgeSaved", {pct: (ratio * 100).toFixed(1) + "%"}), "tag ok");
+  } else if (hasLocal && totalSplit > 0) {
+    headerBadge = el("span", t("usage.savings.badgeLocal", {pct: localPct}), "tag ok");
+  } else {
+    headerBadge = el("span", t("usage.savings.badgeNoLocal"), "tag idle");
   }
+
+  const body = el("div", null, "usage-savings-body");
+  const kpiGrid = el("div", null, "usage-savings-grid");
+
+  // KPI 1: Savings Ratio (or Local Token Share when monetary ratio unavailable)
+  const ratioBox = el("div", null, "usage-savings-kpi" + (ratio != null || hasLocal ? " is-highlight" : ""));
+  const ratioLabel = ratio != null
+    ? (isExactOnlyRatio ? t("usage.savings.ratioExactOnly") : t("usage.savings.ratio"))
+    : (hasLocal ? t("usage.savings.tokenShareLabel") : t("usage.savings.ratio"));
+  const ratioValueText = ratio != null
+    ? (ratio * 100).toFixed(1) + "%"
+    : (hasLocal && totalSplit > 0 ? localPct + "%" : "—");
+  const ratioSubText = allCloudCost != null
+    ? t("usage.savings.allCloudSub", {amount: formatShortCurrency(allCloudCost, currency || "USD", "")})
+    : (totalSplit > 0
+      ? t("usage.savings.tokenShareSub", {total: formatTokenCount(totalSplit)})
+      : t("usage.savings.noLocalSub"));
+  ratioBox.append(
+    el("span", ratioLabel, "usage-savings-label"),
+    el("strong", ratioValueText, "usage-savings-val savings-ratio"),
+    el("small", ratioSubText, "usage-savings-sub")
+  );
+
+  // KPI 2: Avoided Cloud Cost (Local)
+  const avoidedBox = el("div", null, "usage-savings-kpi");
+  const avoidedVal = el(
+    "strong",
+    cost != null ? formatShortCurrency(cost, currency || "USD", "≈ ") : "—",
+    "usage-savings-val is-local"
+  );
+  if (cost != null) avoidedVal.setAttribute("title", usageMicrounitsText(cost, currency));
+  avoidedBox.append(
+    el("span", isExactOnlyCost ? t("usage.savings.avoidedExactOnly") : t("usage.savings.avoided"), "usage-savings-label"),
+    avoidedVal,
+    el("small",
+      hasLocal
+        ? t("usage.savings.localShareSub", {tokens: localText, pct: localPct})
+        : t("usage.savings.noLocalSub"),
+      "usage-savings-sub")
+  );
+
+  // KPI 3: Estimated Cloud Cost
+  const cloudBox = el("div", null, "usage-savings-kpi");
+  const cloudVal = el(
+    "strong",
+    cloudCost != null ? formatShortCurrency(cloudCost, currency || "USD", "≈ ") : "—",
+    "usage-savings-val is-cloud"
+  );
+  if (cloudCost != null) cloudVal.setAttribute("title", usageMicrounitsText(cloudCost, currency));
+  cloudBox.append(
+    el("span", isExactOnlyCloud ? t("usage.savings.cloudExactOnly") : t("usage.savings.cloud"), "usage-savings-label"),
+    cloudVal,
+    el("small",
+      t("usage.savings.cloudShareSub", {tokens: cloudText, pct: cloudPct}),
+      "usage-savings-sub")
+  );
+
+  kpiGrid.append(ratioBox, avoidedBox, cloudBox);
+  body.append(kpiGrid);
+
+  // Proportional local vs cloud visual bar
+  if (totalSplit > 0) {
+    const splitWrap = el("div", null, "usage-savings-split");
+    const bar = el("div", null, "overview-locality-bar");
+    const localSeg = el("div", "", "overview-locality-seg is-local");
+    localSeg.style.width = localPct + "%";
+    const cloudSeg = el("div", "", "overview-locality-seg is-cloud");
+    cloudSeg.style.width = cloudPct + "%";
+    bar.append(localSeg, cloudSeg);
+
+    const caption = el("div", null, "overview-locality-caption");
+    const itemsLeft = el("div", null, "overview-locality-items");
+    itemsLeft.append(
+      el("span", t("usage.savings.localBar", {tokens: localText, pct: localPct}), "overview-locality-item is-local"),
+      el("span", t("usage.savings.cloudBar", {tokens: cloudText, pct: cloudPct}), "overview-locality-item is-cloud")
+    );
+    caption.append(
+      itemsLeft,
+      el("span", t("usage.savings.totalBar", {tokens: formatTokenCount(totalSplit)}), "muted")
+    );
+    splitWrap.append(bar, caption);
+    body.append(splitWrap);
+  }
+
   if (useExactOnly) {
     const excl = es.excluded_unavailable_records || 0;
     const note = excl > 0
       ? t("usage.savings.noteExcl", {local: es.exact_local_records || 0,
           cloud: es.exact_cloud_records || 0, excl: excl})
       : t("usage.savings.noteNoExcl");
-    body.append(el("p", note, "muted"));
+    body.append(el("p", note, "muted usage-savings-note"));
   }
-  if (!rows.length && ratio == null) {
-    body.append(el("p", t("usage.savings.empty"), "muted"));
-  }
-  return card(t("usage.savings.title"), body);
+
+  return card(t("usage.savings.title"), body, headerBadge);
 }
 function usageView() {
   const u = data.usage;
@@ -4520,8 +4622,7 @@ function usageView() {
     card(t("usage.card.byModel"), usageGroupTable(bd.by_model)),
     card(t("usage.card.byHarnessModel"), usageGroupTable(bd.by_harness_model)),
     card(t("usage.card.details") + (u.has_more || pageOffset > 0 ? t("usage.card.detailsMore") : ""),
-      detailsBody),
-    usageDataQualityCard(u.data_quality, u.estimates)];
+      detailsBody)];
 }
 const MAX_RATE_MICROUNITS = 1000000000000n;
 const USD_DECIMAL_RE = /^\d+(?:\.\d{1,6})?$/;

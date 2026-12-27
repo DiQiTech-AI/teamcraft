@@ -96,9 +96,8 @@ class UsageUnitsAndPaginationStaticTests(unittest.TestCase):
         self.assertIn("nextBtn.disabled = !u.has_more;", usage_block)
         savings_pos = usage_block.index("usageSavingsPanel(u.savings, u.estimates)")
         detail_pos = usage_block.index("usageRowsTable(u.items)")
-        dq_pos = usage_block.index("usageDataQualityCard(u.data_quality, u.estimates)")
         self.assertLess(savings_pos, detail_pos)
-        self.assertLess(detail_pos, dq_pos)
+        self.assertNotIn("usageDataQualityCard(", usage_block)
 
         # i18n keys in both zh and en
         zh_start = js.index("zh: {")

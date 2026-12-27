@@ -910,31 +910,24 @@ class NextUsageAssetTests(unittest.TestCase):
     def test_data_quality_governance_ui_assets_next_and_classic(self) -> None:
         next_js = self.read("app.js")
         for token in (
-            "usageDataQualityCard",
-            "数据质量与口径说明",
-            "data_quality",
-            "exact_only_tokens",
-            "unavailable_breakdown",
-            "exact_cloud_cost",
             "non_model",
             "unavailable_reason",
             "非模型本地校验/命令",
-            "exact-only 云端费用预估（estimated，不计入严格节省）",
+            "exact_cloud_cost",
         ):
             self.assertIn(token, next_js, f"next/app.js missing {token!r}")
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, next_js)
 
-        # Data quality & governance card must render at the bottom
-        # of the Usage & Cost page (after savings and usage detail rows).
+        # Data quality & methodology card is intentionally omitted from usageView()
+        # (kept clean with the redesigned visual savings panel above detail rows).
         next_usage_start = next_js.index("function usageView()")
         next_usage_end = next_js.index("function paint()", next_usage_start)
         next_usage_body = next_js[next_usage_start:next_usage_end]
         next_savings_pos = next_usage_body.index("usageSavingsPanel(u.savings, u.estimates)")
         next_detail_pos = next_usage_body.index("usageRowsTable(u.items)")
-        next_dq_pos = next_usage_body.index("usageDataQualityCard(u.data_quality, u.estimates)")
         self.assertLess(next_savings_pos, next_detail_pos)
-        self.assertLess(next_detail_pos, next_dq_pos)
+        self.assertNotIn("usageDataQualityCard(", next_usage_body)
 
     def test_savings_panel_exact_only_ui_assets(self) -> None:
         next_js = self.read("app.js")
@@ -1177,7 +1170,7 @@ class UsageTableEstimatedCostApiTests(unittest.TestCase):
                 observed_at="2026-12-10T08:00:00+00:00",
             ),
         )
-        # 1. Exact USD estimable (1M*2M + 500k*4M + 200k*500k = 4_100_000 microunits)
+        # 1. Exact USD estimable (codex input includes cache: (1M-200k)*2M + 500k*4M + 200k*500k = 3_700_000 microunits)
         usage.record_usage(
             self.conn,
             pid,
@@ -1329,7 +1322,7 @@ class UsageTableEstimatedCostApiTests(unittest.TestCase):
         # Separate estimated_cost_by_currency keeps USD and EUR separate
         est_by_cur = totals["estimated_cost_by_currency"]
         self.assertEqual(set(est_by_cur.keys()), {"USD", "EUR"})
-        self.assertEqual(est_by_cur["USD"]["known_sum"], 4_100_000)
+        self.assertEqual(est_by_cur["USD"]["known_sum"], 3_700_000)
         self.assertEqual(est_by_cur["USD"]["known_count"], 1)
         self.assertEqual(est_by_cur["USD"]["price_versions"], ["v-usd-1"])
         self.assertEqual(est_by_cur["EUR"]["known_sum"], 1_000_000)
@@ -1374,7 +1367,7 @@ class UsageTableEstimatedCostApiTests(unittest.TestCase):
         self._assert_coverage_invariant(task_body["totals"])
         att_dto = task_body["per_attempt"][attempt.id]
         self.assertEqual(set(att_dto), set(task_body["totals"]))
-        self.assertEqual(att_dto["estimated_cost_by_currency"]["USD"]["known_sum"], 4_100_000)
+        self.assertEqual(att_dto["estimated_cost_by_currency"]["USD"]["known_sum"], 3_700_000)
         self.assertEqual(att_dto["estimated_cost_by_currency"]["EUR"]["known_sum"], 1_000_000)
         self._assert_coverage_invariant(att_dto)
         # Strict item fields untouched, estimated_cost attached at top level
