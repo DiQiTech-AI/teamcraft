@@ -276,16 +276,33 @@ class MilestonesAndDependenciesChromeE2ETests(m306._E2EBase):
         ids = self._seed_plan_fixture()
         self._login_next()
 
-        # 1. Overview renders hero milestone card at the very top, followed by 4 KPI cards
+        # 1. Overview renders executive hero grid (milestone progress + cost/savings) at the top,
+        #    with NO per-milestone stage cards and NO duplicate bottom members table, followed by 4 clickable KPI cards
         kpi_count = self.page.js("document.querySelectorAll('.metrics .metric').length")
         self.assertEqual(kpi_count, 4)
-        strip_visible = self.page.js(
-            "document.querySelector('#main > .milestone-strip:first-child') !== null && "
-            "document.querySelector('.milestone-strip + .metrics') !== null && "
+        hero_ok = self.page.js(
+            "document.querySelector('#main > .overview-hero-grid:first-child') !== null && "
+            "document.querySelector('.overview-hero-grid > .milestone-strip') !== null && "
+            "document.querySelector('.overview-hero-grid > .overview-cost-card') !== null && "
+            "document.querySelector('.overview-hero-grid + .metrics') !== null && "
             "document.querySelector('.milestone-hero-track[role=\"progressbar\"]') !== null && "
-            "document.querySelectorAll('.milestone-stage-rail .milestone-stage-chip').length >= 1"
+            "document.querySelectorAll('.milestone-stage-rail, .milestone-stage-chip').length === 0 && "
+            "document.querySelectorAll('#main > .card table').length === 0 && "
+            "document.querySelector('.overview-alerts-box') !== null"
         )
-        self.assertTrue(strip_visible)
+        self.assertTrue(hero_ok)
+        # Clicking Cost & Savings card navigates to Usage page
+        self.page.click_css(".overview-cost-card")
+        self.page.wait(
+            "document.querySelector('#nav [data-view=usage]')?.getAttribute('aria-current') === 'page'",
+            what="navigated to usage view from overview cost card",
+        )
+        # Return to Overview and navigate to Milestones via hero CTA
+        self.page.click_css('#nav button[data-view="overview"]')
+        self.page.wait(
+            "document.querySelector('.overview-hero-grid > .milestone-strip') !== null",
+            what="returned to overview",
+        )
         self.page.click_button("查看全部 →")
         self.page.wait(
             "document.querySelector('#nav [data-view=milestones]')?.getAttribute('aria-current') === 'page'",

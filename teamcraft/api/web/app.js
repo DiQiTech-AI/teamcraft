@@ -226,11 +226,34 @@ const I18N = {
     "overview.kpi.alertsSub": "需人工 {needsHuman} · 阻塞 {blocked} · 失败 {failed}",
     "overview.kpi.alertsClear": "运行平稳，无异常告警",
     "overview.kpi.usage": "用量与本地化",
+    "overview.kpi.savings": "费用节省 / 用量",
     "overview.kpi.usageExact": "{count} 条 exact",
     "overview.kpi.usageSub": "本地 {local} · 云端 {cloud}",
     "overview.kpi.usageUnreported": "未上报（非 0）",
-    "overview.card.liveFeed": "实时活动与告警流",
-    "overview.action.viewEvents": "查看全部事件",
+    "overview.cost.title": "项目开销与费用节省",
+    "overview.cost.viewUsage": "查看用量 →",
+    "overview.cost.overallLabel": "项目整体开销",
+    "overview.cost.savingsLabel": "本地模型费用节省",
+    "overview.cost.totalTokens": "总 Token：{tokens}",
+    "overview.cost.avoidedSub": "节省云端 {amount}",
+    "overview.cost.avoidedExactSub": "仅 exact 节省 {amount}",
+    "overview.cost.localHandled": "本地处理 {tokens}",
+    "overview.cost.noBaseline": "暂无云端对比基准",
+    "overview.cost.exactBadge": "精确 {exact}/{total}",
+    "overview.cost.unreportedBadge": "未上报（非 0）",
+    "overview.cost.localShare": "本地 {tokens}（{pct}%）",
+    "overview.cost.cloudShare": "云端 {tokens}",
+    "overview.cost.cloudEquiv": "等价云端 {amount}",
+    "overview.cost.noTokens": "暂无 Token 统计（未上报不计为 0）",
+    "overview.cost.estimatedNote": "定价估算",
+    "overview.cost.reportedNote": "接口上报",
+    "overview.alerts.badgeCount": "{count} 项告警",
+    "overview.alerts.badgeClear": "运行平稳",
+    "overview.alerts.clearText": "当前无阻断、失败或异常告警",
+    "overview.alerts.more": "查看全部 {count} 项待处理告警 →",
+    "overview.alerts.wakeTitle": "通知异常 · {member}",
+    "overview.card.liveFeed": "实时活动与告警",
+    "overview.action.viewEvents": "查看全部 →",
     "overview.feed.empty": "暂无近期活动或告警",
     "overview.feed.alertTag": "告警",
     "overview.feed.wakeTag": "通知",
@@ -270,6 +293,7 @@ const I18N = {
     "topo.list.dependsOn": "前置依赖",
     "topo.list.blocks": "解锁下游",
     "topo.list.noLinks": "暂无直接关联",
+    "topo.action.viewMembers": "查看成员 →",
     "overview.stage.progress": "{done} / {total} 项任务已验收",
     "overview.stage.noActive": "暂无进行中的里程碑",
     "overview.stage.none": "尚未建立项目里程碑",
@@ -277,7 +301,7 @@ const I18N = {
     "overview.attention.clear": "当前没有阻塞任务或异常通知",
     "overview.card.milestone": "当前里程碑",
     "overview.action.viewPlan": "查看计划",
-    "overview.milestones.title": "项目里程碑",
+    "overview.milestones.title": "项目里程碑进度",
     "overview.milestones.stagesDone": "{done} / {total} 阶段完成",
     "overview.milestones.viewAll": "查看全部 →",
     "overview.milestones.empty": "尚未建立项目里程碑，可在里程碑页面规划交付阶段。",
@@ -836,11 +860,34 @@ const I18N = {
     "overview.kpi.alertsSub": "Needs Human {needsHuman} · Blocked {blocked} · Failed {failed}",
     "overview.kpi.alertsClear": "Healthy — no active alerts",
     "overview.kpi.usage": "Usage & Locality",
+    "overview.kpi.savings": "Savings & Usage",
     "overview.kpi.usageExact": "{count} exact",
     "overview.kpi.usageSub": "Local {local} · Cloud {cloud}",
     "overview.kpi.usageUnreported": "Unreported (not 0)",
+    "overview.cost.title": "Cost & Savings",
+    "overview.cost.viewUsage": "View Usage →",
+    "overview.cost.overallLabel": "Overall Cost",
+    "overview.cost.savingsLabel": "Local Cost Savings",
+    "overview.cost.totalTokens": "Total tokens: {tokens}",
+    "overview.cost.avoidedSub": "Saved cloud {amount}",
+    "overview.cost.avoidedExactSub": "Exact-only saved {amount}",
+    "overview.cost.localHandled": "Local handled {tokens}",
+    "overview.cost.noBaseline": "No cloud baseline yet",
+    "overview.cost.exactBadge": "Exact {exact}/{total}",
+    "overview.cost.unreportedBadge": "Unreported (not 0)",
+    "overview.cost.localShare": "Local {tokens} ({pct}%)",
+    "overview.cost.cloudShare": "Cloud {tokens}",
+    "overview.cost.cloudEquiv": "Cloud equiv. {amount}",
+    "overview.cost.noTokens": "No token telemetry yet (unreported is not 0)",
+    "overview.cost.estimatedNote": "Estimated",
+    "overview.cost.reportedNote": "Reported",
+    "overview.alerts.badgeCount": "{count} alerts",
+    "overview.alerts.badgeClear": "Healthy",
+    "overview.alerts.clearText": "No blocked, failed, or pending alerts",
+    "overview.alerts.more": "View all {count} pending alerts →",
+    "overview.alerts.wakeTitle": "Wake alert · {member}",
     "overview.card.liveFeed": "Live Activity & Alerts",
-    "overview.action.viewEvents": "View All Events",
+    "overview.action.viewEvents": "View All →",
     "overview.feed.empty": "No recent activity or alerts",
     "overview.feed.alertTag": "Alert",
     "overview.feed.wakeTag": "Wake",
@@ -880,6 +927,7 @@ const I18N = {
     "topo.list.dependsOn": "Depends on",
     "topo.list.blocks": "Unblocks",
     "topo.list.noLinks": "No direct links",
+    "topo.action.viewMembers": "View Members →",
     "overview.stage.progress": "{done} / {total} tasks accepted",
     "overview.stage.noActive": "No active milestone",
     "overview.stage.none": "No project milestones yet",
@@ -1974,8 +2022,253 @@ function liveActivityFeed() {
   }
   return ul;
 }
+function makeCardClickable(node, onActivate) {
+  node.classList.add("overview-clickable-card");
+  node.tabIndex = 0;
+  node.addEventListener("click", ev => {
+    if (ev.target.closest("button, a, input, select, textarea")) return;
+    onActivate();
+  });
+  node.addEventListener("keydown", ev => {
+    if (ev.target !== node) return;
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      onActivate();
+    }
+  });
+}
+function formatShortCurrency(microunits, currency, prefix="~") {
+  if (typeof microunits !== "number" || !Number.isFinite(microunits)) return null;
+  if (currency === "USD") return prefix + "$" + formatUsdAmount(microunits);
+  return prefix + microunits + " " + (currency || "");
+}
+function resolveOverviewCostSummary(u) {
+  const totals = u?.totals || null;
+  const s = u?.savings || null;
+  const es = u?.estimates?.exact_savings || null;
+  const ec = u?.estimates?.exact_cloud_cost || null;
+
+  let costMain = t("overview.kpi.usageUnreported");
+  let costSourceTag = "";
+  const repBy = totals?.cost_by_currency || {};
+  const repKeys = Object.keys(repBy).sort().filter(k => typeof repBy[k]?.known_sum === "number" && Number.isFinite(repBy[k].known_sum));
+  const estBy = totals?.estimated_cost_by_currency || {};
+  const estKeys = Object.keys(estBy).sort().filter(k => typeof estBy[k]?.known_sum === "number" && Number.isFinite(estBy[k].known_sum));
+
+  if (repKeys.length) {
+    const k = repKeys.includes("USD") ? "USD" : repKeys[0];
+    costMain = formatShortCurrency(repBy[k].known_sum, k, "");
+    costSourceTag = t("overview.cost.reportedNote");
+  } else if (estKeys.length) {
+    const k = estKeys.includes("USD") ? "USD" : estKeys[0];
+    costMain = formatShortCurrency(estBy[k].known_sum, k, "~");
+    costSourceTag = t("overview.cost.estimatedNote");
+  } else if (ec && typeof ec.cost_microunits === "number" && Number.isFinite(ec.cost_microunits)) {
+    costMain = formatShortCurrency(ec.cost_microunits, ec.currency || "USD", "~");
+    costSourceTag = t("overview.cost.estimatedNote");
+  }
+
+  const strictRatio = s?.estimated_saved_ratio;
+  const strictAvoided = s?.avoided_cloud_cost_microunits;
+  const strictCloud = s?.estimated_cloud_cost_microunits;
+  const useExactOnly = strictRatio == null && es && (
+    es.estimated_saved_ratio != null ||
+    es.avoided_cloud_cost_microunits != null ||
+    es.estimated_cloud_cost_microunits != null
+  );
+  const ratio = strictRatio != null ? strictRatio : (useExactOnly ? es.estimated_saved_ratio : null);
+  const avoided = strictAvoided != null ? strictAvoided : (useExactOnly ? es.avoided_cloud_cost_microunits : null);
+  const cloudEquiv = strictCloud != null ? strictCloud : (useExactOnly ? es.estimated_cloud_cost_microunits : null);
+  const currency = strictAvoided != null ? (s?.currency || "USD") : (useExactOnly ? (es?.currency || "USD") : (s?.currency || "USD"));
+  const isExactOnlyAvoided = strictAvoided == null && useExactOnly && es?.avoided_cloud_cost_microunits != null;
+
+  const localTok = s?.local_tokens;
+  const cloudTok = s?.cloud_tokens;
+  const localSum = localTok && localTok.known_count > 0 ? localTok.known_sum : 0;
+  const cloudSum = cloudTok && cloudTok.known_count > 0 ? cloudTok.known_sum : 0;
+  const hasSplit = Boolean((localTok && localTok.known_count > 0) || (cloudTok && cloudTok.known_count > 0));
+  const splitTotal = localSum + cloudSum;
+  const localPct = splitTotal > 0 ? Math.round((localSum / splitTotal) * 100) : 0;
+
+  const totalTokensDim = totals?.dimensions?.total_tokens;
+  const totalTokensText = totalTokensDim && totalTokensDim.completeness !== "unavailable"
+    ? formatTokenCount(totalTokensDim.known_sum)
+    : t("common.unreported");
+
+  const exactCount = typeof totals?.exact_count === "number" ? totals.exact_count : null;
+  const recordCount = typeof u?.record_count === "number" ? u.record_count : 0;
+
+  return {
+    costMain,
+    costSourceTag,
+    totalTokensText,
+    ratio,
+    ratioText: ratio != null ? (ratio * 100).toFixed(1) + "%" : "—",
+    avoided,
+    avoidedText: avoided != null ? formatShortCurrency(avoided, currency, "≈ ") : null,
+    isExactOnlyAvoided,
+    cloudEquivText: cloudEquiv != null ? formatShortCurrency(cloudEquiv, currency, "≈ ") : null,
+    localTok,
+    cloudTok,
+    hasSplit,
+    localPct,
+    exactCount,
+    recordCount
+  };
+}
+function overviewCostSavingsCard() {
+  const u = data.usage;
+  const info = resolveOverviewCostSummary(u);
+  const section = el("section", null, "card overview-cost-card");
+  makeCardClickable(section, () => navigate("usage"));
+
+  const head = el("div", null, "overview-hero-head");
+  const titleGroup = el("div", null, "overview-hero-title");
+  titleGroup.append(el("h2", t("overview.cost.title")));
+  if (info.exactCount !== null && info.recordCount > 0) {
+    const tone = info.exactCount === info.recordCount ? "ok" : info.exactCount > 0 ? "warn" : "idle";
+    titleGroup.append(el("span", t("overview.cost.exactBadge", {exact: info.exactCount, total: info.recordCount}), "tag " + tone));
+  } else {
+    titleGroup.append(el("span", t("overview.cost.unreportedBadge"), "tag idle"));
+  }
+  const headActions = el("div", null, "overview-hero-actions");
+  headActions.append(button(t("overview.cost.viewUsage"), () => navigate("usage"), "ghost"));
+  head.append(titleGroup, headActions);
+  section.append(head);
+
+  const grid = el("div", null, "overview-cost-grid");
+
+  const costBox = el("div", null, "overview-cost-box");
+  const costHead = el("div", null, "overview-cost-box-head");
+  costHead.append(el("span", t("overview.cost.overallLabel"), "overview-cost-label"));
+  if (info.costSourceTag) costHead.append(el("span", info.costSourceTag, "tag idle"));
+  costBox.append(
+    costHead,
+    el("strong", info.costMain, "overview-cost-val"),
+    el("small", t("overview.cost.totalTokens", {tokens: info.totalTokensText}), "overview-cost-sub")
+  );
+
+  const savingsBox = el("div", null, "overview-cost-box" + (info.ratio != null ? " is-savings" : ""));
+  savingsBox.append(
+    el("span", t("overview.cost.savingsLabel"), "overview-cost-label"),
+    el("strong", info.ratioText, "overview-cost-val" + (info.ratio != null ? " overview-savings-val" : ""))
+  );
+  let savingsSub;
+  if (info.avoidedText) {
+    savingsSub = info.isExactOnlyAvoided
+      ? t("overview.cost.avoidedExactSub", {amount: info.avoidedText})
+      : t("overview.cost.avoidedSub", {amount: info.avoidedText});
+  } else if (info.localTok && info.localTok.known_count > 0) {
+    savingsSub = t("overview.cost.localHandled", {tokens: formatTokenCount(info.localTok.known_sum)});
+  } else {
+    savingsSub = t("overview.cost.noBaseline");
+  }
+  savingsBox.append(el("small", savingsSub, "overview-cost-sub"));
+
+  grid.append(costBox, savingsBox);
+
+  const splitBlock = el("div", null, "overview-locality-block");
+  if (info.hasSplit) {
+    const bar = el("div", null, "overview-locality-bar");
+    const localSeg = el("div", "", "overview-locality-seg is-local");
+    localSeg.style.width = info.localPct + "%";
+    const cloudSeg = el("div", "", "overview-locality-seg is-cloud");
+    cloudSeg.style.width = Math.max(0, 100 - info.localPct) + "%";
+    bar.append(localSeg, cloudSeg);
+
+    const caption = el("div", null, "overview-locality-caption");
+    const localText = info.localTok && info.localTok.known_count > 0
+      ? formatTokenCount(info.localTok.known_sum)
+      : t("common.unreported");
+    const cloudText = info.cloudTok && info.cloudTok.known_count > 0
+      ? formatTokenCount(info.cloudTok.known_sum)
+      : t("common.unreported");
+    const leftMeta = el("div", null, "overview-locality-items");
+    leftMeta.append(
+      el("span", t("overview.cost.localShare", {tokens: localText, pct: info.localPct}), "overview-locality-item is-local"),
+      el("span", t("overview.cost.cloudShare", {tokens: cloudText}), "overview-locality-item is-cloud")
+    );
+    caption.append(leftMeta);
+    if (info.cloudEquivText) {
+      caption.append(el("span", t("overview.cost.cloudEquiv", {amount: info.cloudEquivText}), "muted overview-cost-equiv"));
+    }
+    splitBlock.append(bar, caption);
+  } else {
+    splitBlock.append(el("p", t("overview.cost.noTokens"), "muted overview-cost-empty"));
+  }
+
+  section.append(grid, splitBlock);
+  return section;
+}
+function overviewAlertsFeedCard(alertTotal) {
+  const section = el("section", null, "card overview-feed-card");
+  const head = el("div", null, "card-head");
+  const titleGroup = el("div", null, "overview-feed-title");
+  titleGroup.append(el("h2", t("overview.card.liveFeed")));
+  if (alertTotal > 0) {
+    titleGroup.append(el("span", t("overview.alerts.badgeCount", {count: alertTotal}), "tag bad"));
+  } else {
+    titleGroup.append(el("span", t("overview.alerts.badgeClear"), "tag ok"));
+  }
+  head.append(titleGroup, button(t("overview.action.viewEvents"), () => navigate("events"), "ghost"));
+  section.append(head);
+
+  const alerts = [];
+  for (const taskItem of data.nodes) {
+    if (["failed", "needs_human", "blocked"].includes(taskItem.status) || taskItem.blocked_by_dependencies) {
+      const tone = taskItem.status === "failed" ? "bad" : "warn";
+      const severity = taskItem.status === "failed" ? 3 : taskItem.status === "needs_human" ? 2 : 1;
+      alerts.push({
+        severity,
+        tone,
+        badge: labelOf(taskItem.status) || taskItem.status,
+        title: taskItem.title,
+        onClick: () => taskDetails(taskItem)
+      });
+    }
+  }
+  for (const w of data.wakes) {
+    if (["blocked", "unknown"].includes(w.state)) {
+      alerts.push({
+        severity: 2,
+        tone: "warn",
+        badge: t("overview.feed.wakeTag"),
+        title: t("overview.alerts.wakeTitle", {member: w.target_ceo_name || "CEO"}),
+        onClick: () => navigate("events")
+      });
+    }
+  }
+  alerts.sort((a, b) => b.severity - a.severity);
+
+  const alertsBox = el("div", null, "overview-alerts-box");
+  if (alerts.length) {
+    for (const item of alerts.slice(0, 3)) {
+      const row = el("button", null, "overview-alert-item tone-" + item.tone);
+      row.type = "button";
+      row.onclick = item.onClick;
+      row.append(
+        el("span", item.badge, "tag " + item.tone),
+        el("span", item.title, "overview-alert-title")
+      );
+      alertsBox.append(row);
+    }
+    if (alerts.length > 3) {
+      alertsBox.append(
+        button(
+          t("overview.alerts.more", {count: alerts.length}),
+          () => openDependenciesWithFilter("attention"),
+          "link overview-alerts-more"
+        )
+      );
+    }
+  } else {
+    alertsBox.append(el("div", "✓ " + t("overview.alerts.clearText"), "overview-alerts-clear"));
+  }
+
+  section.append(alertsBox, liveActivityFeed());
+  return section;
+}
 function overview() {
-  const metrics = el("div", null, "metrics");
   const counts = data.snapshot.counts;
   const tasksByStatus = counts.tasks_by_status || {};
   const activeMembers = data.members.filter(isMemberActive);
@@ -1998,34 +2291,40 @@ function overview() {
   const needsHumanCount = tasksByStatus.needs_human || 0;
   const blockedTasksCount = data.nodes.filter(taskItem => taskItem.blocked_by_dependencies || taskItem.status === "blocked").length;
   const failedTasksCount = tasksByStatus.failed || 0;
-  const alertTotal = needsHumanCount + blockedTasksCount + failedTasksCount;
+  const wakeAlertCount = data.wakes.filter(w => ["blocked", "unknown"].includes(w.state)).length;
+  const alertTotal = needsHumanCount + blockedTasksCount + failedTasksCount + wakeAlertCount;
 
-  const u = data.usage;
-  const exactCount = u?.totals?.exact_count;
-  const localTok = u?.savings?.local_tokens;
-  const cloudTok = u?.savings?.cloud_tokens;
-  const usageMain = typeof exactCount === "number"
-    ? t("overview.kpi.usageExact", {count: exactCount})
-    : t("overview.kpi.usageUnreported");
-  const usageSub = u && (localTok?.known_count > 0 || cloudTok?.known_count > 0)
+  const costInfo = resolveOverviewCostSummary(data.usage);
+  const usageMain = costInfo.ratio != null
+    ? costInfo.ratioText
+    : (costInfo.exactCount !== null
+      ? t("overview.kpi.usageExact", {count: costInfo.exactCount})
+      : t("overview.kpi.usageUnreported"));
+  const usageSub = costInfo.hasSplit
     ? t("overview.kpi.usageSub", {
-        local: localTok && localTok.known_count > 0 ? formatTokenCount(localTok.known_sum) : t("common.unreported"),
-        cloud: cloudTok && cloudTok.known_count > 0 ? formatTokenCount(cloudTok.known_sum) : t("common.unreported")
+        local: costInfo.localTok && costInfo.localTok.known_count > 0 ? formatTokenCount(costInfo.localTok.known_sum) : t("common.unreported"),
+        cloud: costInfo.cloudTok && costInfo.cloudTok.known_count > 0 ? formatTokenCount(costInfo.cloudTok.known_sum) : t("common.unreported")
       })
     : t("overview.kpi.usageUnreported");
 
-  for (const [name, value, info, tone] of [
+  const heroGrid = el("div", null, "overview-hero-grid");
+  heroGrid.append(milestoneOverviewStrip(), overviewCostSavingsCard());
+
+  const metrics = el("div", null, "metrics");
+  for (const [name, value, info, tone, onClick] of [
     [
       t("overview.kpi.activeMembers"),
       String(activeMembers.length),
       t("overview.kpi.activeMembersSub", {working: workingCount, idle: idleCount, blocked: blockedMemberCount}),
-      activeMembers.length > 0 ? " accent" : ""
+      activeMembers.length > 0 ? " accent" : "",
+      () => navigate("agents")
     ],
     [
       t("overview.kpi.taskProgress"),
       doneTasks + " / " + totalTasks,
       t("overview.kpi.taskProgressSub", {running: runningTasks, ready: readyTasks, verifying: verifyingTasks}),
-      doneTasks > 0 && doneTasks === totalTasks ? " metric-ok" : " accent"
+      doneTasks > 0 && doneTasks === totalTasks ? " metric-ok" : " accent",
+      () => navigate("dependencies")
     ],
     [
       t("overview.kpi.alerts"),
@@ -2033,17 +2332,32 @@ function overview() {
       alertTotal > 0
         ? t("overview.kpi.alertsSub", {needsHuman: needsHumanCount, blocked: blockedTasksCount, failed: failedTasksCount})
         : t("overview.kpi.alertsClear"),
-      failedTasksCount > 0 ? " metric-bad" : alertTotal > 0 ? " metric-warn" : " metric-ok"
+      failedTasksCount > 0 ? " metric-bad" : alertTotal > 0 ? " metric-warn" : " metric-ok",
+      () => (needsHumanCount + blockedTasksCount + failedTasksCount > 0
+        ? openDependenciesWithFilter("attention")
+        : navigate("events"))
     ],
     [
-      t("overview.kpi.usage"),
+      t("overview.kpi.savings"),
       usageMain,
       usageSub,
-      typeof exactCount === "number" && exactCount > 0 ? " metric-ok" : ""
+      costInfo.ratio != null || (costInfo.exactCount !== null && costInfo.exactCount > 0) ? " metric-ok" : "",
+      () => navigate("usage")
     ]
   ]) {
-    const m = el("div", null, "metric" + tone);
-    m.append(el("span", name), el("strong", value), el("small", info));
+    const m = el("div", null, "metric metric-clickable" + tone);
+    m.tabIndex = 0;
+    m.setAttribute("role", "button");
+    m.onclick = onClick;
+    m.onkeydown = ev => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        onClick();
+      }
+    };
+    const mHead = el("div", null, "metric-head");
+    mHead.append(el("span", name), el("span", "↗", "metric-arrow"));
+    m.append(mHead, el("strong", value), el("small", info));
     metrics.append(m);
   }
 
@@ -2055,21 +2369,16 @@ function overview() {
         translate: t,
         labelOf,
         onSelectMember: memberDetails,
+        onOpenMembers: () => navigate("agents"),
         state: topologyState
       })
-    : card(t("topo.title"), emptyState(t("topo.empty")));
-  const feedCard = card(
-    t("overview.card.liveFeed"),
-    liveActivityFeed(),
-    button(t("overview.action.viewEvents"), () => navigate("events"))
-  );
-  overviewGrid.append(topoCard, feedCard);
+    : card(t("topo.title"), emptyState(t("topo.empty")), button(t("overview.action.viewMembers"), () => navigate("agents"), "ghost"));
+  overviewGrid.append(topoCard, overviewAlertsFeedCard(alertTotal));
 
   return [
-    milestoneOverviewStrip(),
+    heroGrid,
     metrics,
-    overviewGrid,
-    card(t("overview.card.members"), membersPanel(data.members), button(t("overview.action.viewMembers"), () => navigate("agents")))
+    overviewGrid
   ];
 }
 const SVG_NS = ["http", "://www.w3.org/2000/svg"].join("");
@@ -2279,6 +2588,8 @@ function milestoneOverviewStrip() {
   const mc = model.summary.milestone_counts;
   const bd = model.summary.task_breakdown;
   const strip = el("section", null, "card milestone-strip");
+  makeCardClickable(strip, () => navigate("milestones"));
+
   const head = el("div", null, "milestone-strip-head");
   const titleGroup = el("div", null, "milestone-strip-title");
   titleGroup.append(
@@ -2286,20 +2597,8 @@ function milestoneOverviewStrip() {
     el("span", t("overview.milestones.stagesDone", {done: mc.completed, total: mc.total}), "milestone-stage-summary")
   );
   const activeStageEntry = model.stages.find(item => item.stage.status === "active");
-  if (activeStageEntry) {
-    titleGroup.append(
-      el("span", t("overview.milestones.currentStage", {title: activeStageEntry.stage.title}), "tag working milestone-current-tag")
-    );
-  }
 
   const headRight = el("div", null, "milestone-strip-actions");
-  const pct = formatProgressPct(bd.done, bd.effective_total);
-  if (mc.total > 0) {
-    const pctClass = bd.effective_total > 0 && bd.done === bd.effective_total
-      ? "milestone-hero-pct is-complete"
-      : "milestone-hero-pct";
-    headRight.append(el("strong", pct, pctClass));
-  }
   headRight.append(button(t("overview.milestones.viewAll"), () => navigate("milestones"), "ghost"));
   head.append(titleGroup, headRight);
   strip.append(head);
@@ -2321,27 +2620,27 @@ function milestoneOverviewStrip() {
   const inProgPct = effective > 0 ? Math.min(100 - donePct, (bd.in_progress / effective) * 100) : 0;
   const attnPct = effective > 0 ? Math.min(100 - donePct - inProgPct, (bd.attention / effective) * 100) : 0;
   const roundedPct = effective > 0 ? Math.round((bd.done / effective) * 100) : 0;
+  const pct = formatProgressPct(bd.done, bd.effective_total);
 
   const progressBlock = el("div", null, "milestone-hero-progress");
-  const metaRow = el("div", null, "milestone-hero-meta");
+  const headlineRow = el("div", null, "milestone-hero-headline");
+  const headlineLeft = el("div", null, "milestone-hero-left");
+  const pctClass = bd.effective_total > 0 && bd.done === bd.effective_total
+    ? "milestone-hero-pct is-complete"
+    : "milestone-hero-pct";
+  headlineLeft.append(el("strong", pct, pctClass));
+  if (activeStageEntry) {
+    headlineLeft.append(
+      el("span", t("overview.milestones.currentStage", {title: activeStageEntry.stage.title}), "tag working milestone-current-tag")
+    );
+  }
   const labelText = effective > 0
     ? t("overview.milestones.effectiveLabel", {done: bd.done, total: effective})
     : t("overview.milestones.noEffective");
-  metaRow.append(el("span", labelText, "milestone-hero-label"));
-
-  const legend = el("div", null, "milestone-breakdown-legend");
-  const addLegendItem = (tone, text) => {
-    const item = el("span", null, "milestone-legend-item tone-" + tone);
-    item.append(el("span", "", "milestone-legend-dot"), el("span", text));
-    legend.append(item);
-  };
-  addLegendItem("done", t("overview.milestones.taskDone", {count: bd.done}));
-  addLegendItem("progress", t("overview.milestones.taskInProgress", {count: bd.in_progress}));
-  addLegendItem("pending", t("overview.milestones.taskPending", {count: bd.pending}));
-  if (bd.attention > 0) {
-    addLegendItem("attention", t("overview.milestones.taskAttention", {count: bd.attention}));
-  }
-  metaRow.append(legend);
+  headlineRow.append(
+    headlineLeft,
+    el("span", labelText, "milestone-hero-label")
+  );
 
   const track = el("div", null, "milestone-hero-track");
   track.setAttribute("role", "progressbar");
@@ -2364,36 +2663,20 @@ function milestoneOverviewStrip() {
     segAttn.style.width = attnPct.toFixed(2) + "%";
     track.append(segAttn);
   }
-  progressBlock.append(metaRow, track);
 
-  const rail = el("div", null, "milestone-stage-rail");
-  for (const entry of model.stages) {
-    const st = entry.stage;
-    const sbd = entry.breakdown;
-    const sEff = sbd.effective_total > 0 ? sbd.effective_total : 0;
-    const sPct = sEff > 0
-      ? Math.round((sbd.done / sEff) * 100)
-      : (st.status === "completed" ? 100 : 0);
-    const chip = el("button", null, "milestone-stage-chip stage-" + (st.status || "planned"));
-    chip.type = "button";
-    chip.onclick = () => navigate("milestones");
-    const chipTop = el("div", null, "milestone-stage-chip-top");
-    const glyph = st.status === "completed" ? "✓"
-      : st.status === "active" ? "●"
-      : st.status === "blocked" ? "!"
-      : "○";
-    chipTop.append(
-      el("span", glyph, "milestone-stage-glyph"),
-      el("span", st.title, "milestone-stage-name"),
-      el("span", sEff > 0 ? t("overview.milestones.stageCount", {done: sbd.done, total: sEff}) : t("overview.milestones.stageNoTasks"), "milestone-stage-ratio")
-    );
-    const miniTrack = el("div", null, "milestone-stage-mini-track");
-    const miniFill = el("div", "", "milestone-stage-mini-fill");
-    miniFill.style.width = Math.min(100, Math.max(0, sPct)) + "%";
-    miniTrack.append(miniFill);
-    chip.append(chipTop, miniTrack);
-    rail.append(chip);
+  const legend = el("div", null, "milestone-breakdown-legend");
+  const addLegendItem = (tone, text) => {
+    const item = el("span", null, "milestone-legend-item tone-" + tone);
+    item.append(el("span", "", "milestone-legend-dot"), el("span", text));
+    legend.append(item);
+  };
+  addLegendItem("done", t("overview.milestones.taskDone", {count: bd.done}));
+  addLegendItem("progress", t("overview.milestones.taskInProgress", {count: bd.in_progress}));
+  addLegendItem("pending", t("overview.milestones.taskPending", {count: bd.pending}));
+  if (bd.attention > 0) {
+    addLegendItem("attention", t("overview.milestones.taskAttention", {count: bd.attention}));
   }
+  progressBlock.append(headlineRow, track, legend);
 
   const footer = el("div", null, "milestone-strip-footer");
   const pills = el("div", null, "milestone-strip-pills");
@@ -2411,7 +2694,7 @@ function milestoneOverviewStrip() {
   pills.append(unassignedBtn);
   footer.append(pills);
 
-  body.append(progressBlock, rail, footer);
+  body.append(progressBlock, footer);
   strip.append(body);
   return strip;
 }

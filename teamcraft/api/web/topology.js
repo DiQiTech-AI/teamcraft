@@ -65,7 +65,8 @@
     "topo.list.spawns": "Spawns",
     "topo.list.dependsOn": "Depends on",
     "topo.list.blocks": "Unblocks",
-    "topo.list.noLinks": "No direct links"
+    "topo.list.noLinks": "No direct links",
+    "topo.action.viewMembers": "View Members →"
   };
 
   const defaultState = {
@@ -746,6 +747,7 @@
     const tr = makeTranslator(options.translate);
     const labelOfStatus = typeof options.labelOf === "function" ? options.labelOf : (s => s || "");
     const onSelectMember = typeof options.onSelectMember === "function" ? options.onSelectMember : null;
+    const onOpenMembers = typeof options.onOpenMembers === "function" ? options.onOpenMembers : null;
     const state = options.state && typeof options.state === "object" ? options.state : defaultState;
 
     if (typeof state.activeOnly !== "boolean") state.activeOnly = true;
@@ -790,6 +792,12 @@
     viewBtn.type = "button";
 
     controls.append(filterBtn, zoomGroup, viewBtn);
+    if (onOpenMembers) {
+      const membersBtn = domEl("button", "ghost topo-nav-btn", tr("topo.action.viewMembers"));
+      membersBtn.type = "button";
+      membersBtn.addEventListener("click", () => onOpenMembers());
+      controls.append(membersBtn);
+    }
     head.append(titleGroup, controls);
 
     const bodySlot = domEl("div", "topo-body");

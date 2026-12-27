@@ -891,7 +891,14 @@ class MemberAlertUxChromeE2ETests(m306._E2EBase):
         has_legend = self.page.js("!!document.querySelector('.topo-legend .swatch-attention')")
         self.assertTrue(has_legend)
 
-        # 3. Verify membersTable on overview: non-terminal alert rows pulse + hint; terminal row does NOT
+        # 3. Navigate from topology header CTA to Members view and verify membersTable:
+        #    non-terminal alert rows pulse + hint; terminal row does NOT
+        self.page.click_css(".topo-controls .topo-nav-btn")
+        self.page.wait(
+            "document.querySelector('#nav [data-view=agents]')?.getAttribute('aria-current') === 'page' && "
+            "document.querySelectorAll('#main table tbody tr').length >= 6",
+            what="members view opened from topology CTA",
+        )
         table_info = self.page.js(
             "(function(){"
             "const out = {};"
@@ -911,6 +918,13 @@ class MemberAlertUxChromeE2ETests(m306._E2EBase):
             self.assertEqual(table_info[name]["hint"], zh_hint)
         self.assertFalse(table_info["dev_hist_done"]["hasPulse"], "terminal member must not pulse")
         self.assertEqual(table_info["dev_hist_done"]["hint"], "", "terminal member must not show alert hint")
+
+        # Return to Overview for topology list view & EN i18n checks
+        self.page.click_css('#nav button[data-view="overview"]')
+        self.page.wait(
+            "document.querySelectorAll('.topo-node').length === 5",
+            what="returned to overview topology",
+        )
 
         # 4. Switch to List view in topology -> alert banners & pulsing badges rendered
         self.page.js("document.querySelectorAll('.topo-controls .topo-btn')[2].click()")

@@ -211,8 +211,8 @@ class MemberLifecycleNineColumnChromeE2ETests(m306._E2EBase):
         )
         self.assertEqual("ok", self.page.rpc("setSelect", "#project-select", self.project_id))
         self.page.wait(
-            "document.querySelectorAll('#main table tbody tr').length === 7",
-            what="overview members table rendered with 7 rows",
+            "document.querySelectorAll('#main .metrics .metric').length === 4",
+            what="overview executive KPI cards rendered",
         )
 
     def test_nine_columns_cancel_contexts_search_modal_and_bilingual(self) -> None:
