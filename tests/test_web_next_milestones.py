@@ -276,11 +276,14 @@ class MilestonesAndDependenciesChromeE2ETests(m306._E2EBase):
         ids = self._seed_plan_fixture()
         self._login_next()
 
-        # 1. Overview keeps 4 KPI cards and renders compact milestone strip right after .metrics
+        # 1. Overview renders hero milestone card at the very top, followed by 4 KPI cards
         kpi_count = self.page.js("document.querySelectorAll('.metrics .metric').length")
         self.assertEqual(kpi_count, 4)
         strip_visible = self.page.js(
-            "document.querySelector('.metrics + .milestone-strip') !== null"
+            "document.querySelector('#main > .milestone-strip:first-child') !== null && "
+            "document.querySelector('.milestone-strip + .metrics') !== null && "
+            "document.querySelector('.milestone-hero-track[role=\"progressbar\"]') !== null && "
+            "document.querySelectorAll('.milestone-stage-rail .milestone-stage-chip').length >= 1"
         )
         self.assertTrue(strip_visible)
         self.page.click_button("查看全部 →")

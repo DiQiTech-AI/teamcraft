@@ -1862,9 +1862,15 @@ tbody td .block > small.muted {
 /* Milestones, Overview Strip & Task Dependencies (DAG) */
 
 .milestone-strip {
-  padding: 0.95rem 1.15rem;
+  padding: 1.15rem 1.3rem 1.1rem;
   display: grid;
-  gap: 0.7rem;
+  gap: 0.9rem;
+  border-top: 2px solid var(--accent);
+  background: linear-gradient(180deg, var(--accent-soft) 0%, var(--surface-card) 52%);
+}
+
+:root[data-theme="light"] .milestone-strip {
+  background: linear-gradient(180deg, rgba(13, 148, 136, 0.05) 0%, var(--surface-card) 48%);
 }
 
 .milestone-strip-head {
@@ -1877,17 +1883,61 @@ tbody td .block > small.muted {
 
 .milestone-strip-title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.65rem;
   flex-wrap: wrap;
 }
 
-.milestone-strip-body {
+.milestone-strip-title h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.milestone-stage-summary {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.milestone-current-tag {
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.milestone-strip-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.85rem 1.25rem;
-  flex-wrap: wrap;
+  gap: 0.85rem;
+}
+
+.milestone-hero-pct {
+  font-family: var(--font-mono);
+  font-size: 1.55rem;
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.milestone-hero-pct.is-complete {
+  color: var(--status-ok-fg);
+}
+
+.milestone-strip-body {
+  display: grid;
+  gap: 0.85rem;
 }
 
 .milestone-strip-empty {
@@ -1897,6 +1947,227 @@ tbody td .block > small.muted {
   gap: 0.75rem;
   flex-wrap: wrap;
   width: 100%;
+}
+
+.milestone-hero-progress {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.milestone-hero-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  flex-wrap: wrap;
+}
+
+.milestone-hero-label {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.milestone-breakdown-legend {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.milestone-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.milestone-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.milestone-legend-item.tone-done .milestone-legend-dot {
+  background: var(--status-ok-fg);
+  box-shadow: 0 0 0 2px var(--status-ok-bg);
+}
+
+.milestone-legend-item.tone-progress .milestone-legend-dot {
+  background: var(--status-working-fg);
+  box-shadow: 0 0 0 2px var(--status-working-bg);
+}
+
+.milestone-legend-item.tone-pending .milestone-legend-dot {
+  background: var(--status-idle-fg);
+}
+
+.milestone-legend-item.tone-attention .milestone-legend-dot {
+  background: var(--status-warn-fg);
+  box-shadow: 0 0 0 2px var(--status-warn-bg);
+}
+
+.milestone-legend-item.tone-attention {
+  color: var(--status-warn-fg);
+  font-weight: 600;
+}
+
+.milestone-hero-track {
+  display: flex;
+  width: 100%;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme="light"] .milestone-hero-track {
+  background: #e2e8f0;
+  border-color: #cbd5e1;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.milestone-seg {
+  height: 100%;
+  transition: width 0.35s ease;
+}
+
+.milestone-seg-done {
+  background: linear-gradient(90deg, var(--status-ok-fg) 0%, var(--accent) 100%);
+  box-shadow: 0 0 12px rgba(56, 217, 192, 0.35);
+}
+
+.milestone-seg-progress {
+  background: linear-gradient(90deg, #0ea5e9 0%, var(--status-working-fg) 100%);
+}
+
+.milestone-seg-attention {
+  background: var(--status-warn-fg);
+}
+
+.milestone-stage-rail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.55rem;
+}
+
+.milestone-stage-chip {
+  display: grid;
+  gap: 0.42rem;
+  padding: 0.58rem 0.72rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+
+.milestone-stage-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.milestone-stage-chip.stage-completed {
+  border-color: var(--status-ok-border);
+}
+
+.milestone-stage-chip.stage-active {
+  border-color: var(--accent-border);
+  background: linear-gradient(180deg, var(--accent-soft) 0%, var(--surface-elevated) 100%);
+}
+
+.milestone-stage-chip.stage-blocked {
+  border-color: var(--status-warn-border);
+}
+
+.milestone-stage-chip-top {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.milestone-stage-glyph {
+  font-size: 0.76rem;
+  font-weight: 700;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.milestone-stage-chip.stage-completed .milestone-stage-glyph {
+  color: var(--status-ok-fg);
+}
+
+.milestone-stage-chip.stage-active .milestone-stage-glyph {
+  color: var(--accent);
+}
+
+.milestone-stage-chip.stage-blocked .milestone-stage-glyph {
+  color: var(--status-warn-fg);
+}
+
+.milestone-stage-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.milestone-stage-ratio {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.milestone-stage-mini-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.milestone-stage-mini-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--status-idle-fg);
+  transition: width 0.3s ease;
+}
+
+.milestone-stage-chip.stage-completed .milestone-stage-mini-fill {
+  background: var(--status-ok-fg);
+}
+
+.milestone-stage-chip.stage-active .milestone-stage-mini-fill {
+  background: linear-gradient(90deg, var(--status-ok-fg) 0%, var(--accent) 100%);
+}
+
+.milestone-stage-chip.stage-blocked .milestone-stage-mini-fill {
+  background: var(--status-warn-fg);
+}
+
+.milestone-strip-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  padding-top: 0.15rem;
 }
 
 .milestone-strip-progress,

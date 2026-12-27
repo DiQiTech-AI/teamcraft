@@ -288,6 +288,15 @@ const I18N = {
     "overview.milestones.unassignedPill": "未归属 {count}",
     "overview.milestones.effectiveLabel": "{done} / {total} 项有效任务完成",
     "overview.milestones.noEffective": "暂无有效任务（—）",
+    "overview.milestones.currentStage": "当前推进：{title}",
+    "overview.milestones.completedPill": "已完成 {count}",
+    "overview.milestones.taskDone": "已完成 {count}",
+    "overview.milestones.taskInProgress": "进行中 {count}",
+    "overview.milestones.taskPending": "待开始 {count}",
+    "overview.milestones.taskAttention": "需处理 {count}",
+    "overview.milestones.stageCount": "{done}/{total}",
+    "overview.milestones.stageNoTasks": "无任务",
+    "overview.milestones.progressAria": "项目里程碑总体完成进度",
     "overview.card.attention": "需要关注",
     "overview.card.members": "成员运行状态",
     "overview.action.viewMembers": "查看成员",
@@ -889,6 +898,15 @@ const I18N = {
     "overview.milestones.unassignedPill": "Unassigned {count}",
     "overview.milestones.effectiveLabel": "{done} / {total} effective tasks done",
     "overview.milestones.noEffective": "No effective tasks (—)",
+    "overview.milestones.currentStage": "Active: {title}",
+    "overview.milestones.completedPill": "Done {count}",
+    "overview.milestones.taskDone": "Done {count}",
+    "overview.milestones.taskInProgress": "In progress {count}",
+    "overview.milestones.taskPending": "Pending {count}",
+    "overview.milestones.taskAttention": "Attention {count}",
+    "overview.milestones.stageCount": "{done}/{total}",
+    "overview.milestones.stageNoTasks": "No tasks",
+    "overview.milestones.progressAria": "Overall project milestone completion",
     "overview.card.attention": "Needs Attention",
     "overview.card.members": "Member Runtime Status",
     "overview.action.viewMembers": "View Members",
@@ -2048,8 +2066,8 @@ function overview() {
   overviewGrid.append(topoCard, feedCard);
 
   return [
-    metrics,
     milestoneOverviewStrip(),
+    metrics,
     overviewGrid,
     card(t("overview.card.members"), membersPanel(data.members), button(t("overview.action.viewMembers"), () => navigate("agents")))
   ];
@@ -2265,9 +2283,25 @@ function milestoneOverviewStrip() {
   const titleGroup = el("div", null, "milestone-strip-title");
   titleGroup.append(
     el("h2", t("overview.milestones.title")),
-    el("span", t("overview.milestones.stagesDone", {done: mc.completed, total: mc.total}), "muted")
+    el("span", t("overview.milestones.stagesDone", {done: mc.completed, total: mc.total}), "milestone-stage-summary")
   );
-  head.append(titleGroup, button(t("overview.milestones.viewAll"), () => navigate("milestones"), "ghost"));
+  const activeStageEntry = model.stages.find(item => item.stage.status === "active");
+  if (activeStageEntry) {
+    titleGroup.append(
+      el("span", t("overview.milestones.currentStage", {title: activeStageEntry.stage.title}), "tag working milestone-current-tag")
+    );
+  }
+
+  const headRight = el("div", null, "milestone-strip-actions");
+  const pct = formatProgressPct(bd.done, bd.effective_total);
+  if (mc.total > 0) {
+    const pctClass = bd.effective_total > 0 && bd.done === bd.effective_total
+      ? "milestone-hero-pct is-complete"
+      : "milestone-hero-pct";
+    headRight.append(el("strong", pct, pctClass));
+  }
+  headRight.append(button(t("overview.milestones.viewAll"), () => navigate("milestones"), "ghost"));
+  head.append(titleGroup, headRight);
   strip.append(head);
 
   const body = el("div", null, "milestone-strip-body");
@@ -2282,19 +2316,90 @@ function milestoneOverviewStrip() {
     return strip;
   }
 
-  const progRow = el("div", null, "milestone-strip-progress");
-  const bar = el("progress");
-  bar.max = bd.effective_total > 0 ? bd.effective_total : 1;
-  bar.value = bd.effective_total > 0 ? bd.done : 0;
-  const pct = formatProgressPct(bd.done, bd.effective_total);
-  const labelText = bd.effective_total > 0
-    ? t("overview.milestones.effectiveLabel", {done: bd.done, total: bd.effective_total}) + " · " + pct
-    : t("overview.milestones.noEffective");
-  progRow.append(bar, el("strong", pct, "milestone-pct"), el("span", labelText, "muted"));
+  const effective = bd.effective_total > 0 ? bd.effective_total : 0;
+  const donePct = effective > 0 ? Math.min(100, (bd.done / effective) * 100) : 0;
+  const inProgPct = effective > 0 ? Math.min(100 - donePct, (bd.in_progress / effective) * 100) : 0;
+  const attnPct = effective > 0 ? Math.min(100 - donePct - inProgPct, (bd.attention / effective) * 100) : 0;
+  const roundedPct = effective > 0 ? Math.round((bd.done / effective) * 100) : 0;
 
+  const progressBlock = el("div", null, "milestone-hero-progress");
+  const metaRow = el("div", null, "milestone-hero-meta");
+  const labelText = effective > 0
+    ? t("overview.milestones.effectiveLabel", {done: bd.done, total: effective})
+    : t("overview.milestones.noEffective");
+  metaRow.append(el("span", labelText, "milestone-hero-label"));
+
+  const legend = el("div", null, "milestone-breakdown-legend");
+  const addLegendItem = (tone, text) => {
+    const item = el("span", null, "milestone-legend-item tone-" + tone);
+    item.append(el("span", "", "milestone-legend-dot"), el("span", text));
+    legend.append(item);
+  };
+  addLegendItem("done", t("overview.milestones.taskDone", {count: bd.done}));
+  addLegendItem("progress", t("overview.milestones.taskInProgress", {count: bd.in_progress}));
+  addLegendItem("pending", t("overview.milestones.taskPending", {count: bd.pending}));
+  if (bd.attention > 0) {
+    addLegendItem("attention", t("overview.milestones.taskAttention", {count: bd.attention}));
+  }
+  metaRow.append(legend);
+
+  const track = el("div", null, "milestone-hero-track");
+  track.setAttribute("role", "progressbar");
+  track.setAttribute("aria-label", t("overview.milestones.progressAria"));
+  track.setAttribute("aria-valuemin", "0");
+  track.setAttribute("aria-valuemax", "100");
+  track.setAttribute("aria-valuenow", String(roundedPct));
+  if (donePct > 0) {
+    const segDone = el("div", "", "milestone-seg milestone-seg-done");
+    segDone.style.width = donePct.toFixed(2) + "%";
+    track.append(segDone);
+  }
+  if (inProgPct > 0) {
+    const segProg = el("div", "", "milestone-seg milestone-seg-progress");
+    segProg.style.width = inProgPct.toFixed(2) + "%";
+    track.append(segProg);
+  }
+  if (attnPct > 0) {
+    const segAttn = el("div", "", "milestone-seg milestone-seg-attention");
+    segAttn.style.width = attnPct.toFixed(2) + "%";
+    track.append(segAttn);
+  }
+  progressBlock.append(metaRow, track);
+
+  const rail = el("div", null, "milestone-stage-rail");
+  for (const entry of model.stages) {
+    const st = entry.stage;
+    const sbd = entry.breakdown;
+    const sEff = sbd.effective_total > 0 ? sbd.effective_total : 0;
+    const sPct = sEff > 0
+      ? Math.round((sbd.done / sEff) * 100)
+      : (st.status === "completed" ? 100 : 0);
+    const chip = el("button", null, "milestone-stage-chip stage-" + (st.status || "planned"));
+    chip.type = "button";
+    chip.onclick = () => navigate("milestones");
+    const chipTop = el("div", null, "milestone-stage-chip-top");
+    const glyph = st.status === "completed" ? "✓"
+      : st.status === "active" ? "●"
+      : st.status === "blocked" ? "!"
+      : "○";
+    chipTop.append(
+      el("span", glyph, "milestone-stage-glyph"),
+      el("span", st.title, "milestone-stage-name"),
+      el("span", sEff > 0 ? t("overview.milestones.stageCount", {done: sbd.done, total: sEff}) : t("overview.milestones.stageNoTasks"), "milestone-stage-ratio")
+    );
+    const miniTrack = el("div", null, "milestone-stage-mini-track");
+    const miniFill = el("div", "", "milestone-stage-mini-fill");
+    miniFill.style.width = Math.min(100, Math.max(0, sPct)) + "%";
+    miniTrack.append(miniFill);
+    chip.append(chipTop, miniTrack);
+    rail.append(chip);
+  }
+
+  const footer = el("div", null, "milestone-strip-footer");
   const pills = el("div", null, "milestone-strip-pills");
   pills.append(
-    el("span", t("overview.milestones.activePill", {count: mc.active}), "tag working"),
+    el("span", t("overview.milestones.completedPill", {count: mc.completed}), "tag " + (mc.completed > 0 ? "ok" : "idle")),
+    el("span", t("overview.milestones.activePill", {count: mc.active}), "tag " + (mc.active > 0 ? "working" : "idle")),
     el("span", t("overview.milestones.blockedPill", {count: mc.blocked}), "tag " + (mc.blocked > 0 ? "warn" : "idle")),
     el("span", t("overview.milestones.plannedPill", {count: mc.planned}), "tag idle")
   );
@@ -2304,8 +2409,9 @@ function milestoneOverviewStrip() {
     "pill-btn" + (model.summary.unassigned_active_count > 0 ? " warn" : "")
   );
   pills.append(unassignedBtn);
+  footer.append(pills);
 
-  body.append(progRow, pills);
+  body.append(progressBlock, rail, footer);
   strip.append(body);
   return strip;
 }
