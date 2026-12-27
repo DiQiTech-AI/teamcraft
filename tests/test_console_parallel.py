@@ -5,19 +5,25 @@ from teamcraft import domain, milestones
 
 @requires_e2e
 class ParallelConsoleTests(_E2EBase):
-    def test_classic_login_and_project_plan_in_new_console(self):
+    def test_console_login_and_project_plan_sse_sync(self):
         task = domain.create_task(self.conn, self.project_id, "Review the monitor")
         stage = milestones.create_milestone(self.conn, self.project_id, "Console rollout")
         milestones.assign_task(self.conn, self.project_id, stage.id, task.id)
-        self.open_console()
-        self.login()
-        self.page.js("document.querySelector('a[href=\"next/index.html\"]').click()")
-        self.page.wait("location.pathname.endsWith('/next/index.html')")
+        self.page.open(self.backend.console_url)
+        self.page.wait(
+            "document.getElementById('token') !== null && !document.getElementById('connection').hidden",
+            what="login visible",
+        )
+        self.assertEqual("ok", self.page.rpc("setInput", "#token", self.token))
+        self.page.click_css("#connect-btn")
+        self.page.wait("location.pathname.endsWith('/static/index.html')")
         self.page.wait("document.querySelector('#project-select')?.value === "
                        + repr(self.project_id))
+        self.page.js("document.getElementById('toast-stack')?.replaceChildren()")
         self.page.js("document.querySelector('[data-view=milestones]').click()")
         self.page.wait("document.querySelector('main').innerText.includes('Console rollout')")
         self.page.click_button("新建里程碑")
+        self.page.wait("document.querySelector('#detail')?.open === true")
         self.page.rpc("setInput", "#detail input", "第二阶段")
         self.page.click_button("保存")
         self.page.wait("!document.querySelector('dialog').open && document.querySelector('main').innerText.includes('第二阶段')")

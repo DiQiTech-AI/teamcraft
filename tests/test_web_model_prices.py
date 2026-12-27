@@ -32,10 +32,8 @@ except ImportError:  # pragma: no cover - PYTHONPATH=tests invocation
     import test_web_m306 as m306
 
 WEB_ROOT = Path(__file__).resolve().parent.parent / "teamcraft" / "api" / "web"
-CLASSIC_HTML_PATH = WEB_ROOT / "index.html"
-CLASSIC_JS_PATH = WEB_ROOT / "app.js"
-NEXT_HTML_PATH = WEB_ROOT / "next" / "index.html"
-NEXT_JS_PATH = WEB_ROOT / "next" / "app.js"
+NEXT_HTML_PATH = WEB_ROOT / "index.html"
+NEXT_JS_PATH = WEB_ROOT / "app.js"
 
 FORBIDDEN_SINKS = (
     "innerHTML",
@@ -57,41 +55,8 @@ def _extract_fn(source: str, signature: str) -> str:
 class ModelPricesWebStaticTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.classic_html = CLASSIC_HTML_PATH.read_text(encoding="utf-8")
-        cls.classic_js = CLASSIC_JS_PATH.read_text(encoding="utf-8")
         cls.next_html = NEXT_HTML_PATH.read_text(encoding="utf-8")
         cls.next_js = NEXT_JS_PATH.read_text(encoding="utf-8")
-
-    def test_classic_model_prices_wiring_and_safety(self) -> None:
-        self.assertEqual(self.classic_html.count('data-view="prices"'), 1)
-        self.assertIn('prices: ["Model prices", "模型费用"]', self.classic_js)
-        self.assertIn("prices: viewModelPrices,", self.classic_js)
-        self.assertEqual(self.classic_js.count("async function viewModelPrices(m)"), 1)
-
-        block = self.classic_js[self.classic_js.index("async function viewModelPrices(m)"):]
-        for token in (
-            '"/model-prices?limit=200"',
-            '"/model-prices"',
-            'action: "set"',
-            'action: "reset_default"',
-            "expected_revision: payload.revision",
-            'inputmode: "decimal"',
-            "formatUsdRate(",
-            "formatUsdInput(",
-            "parseUsdRate(",
-            "pricing_status",
-            "can_reset_default",
-            "!item.editable",
-            "e.status === 409",
-            "USD per 1M tokens",
-        ):
-            self.assertIn(token, block, f"classic viewModelPrices missing {token!r}")
-
-        for sink in FORBIDDEN_SINKS:
-            self.assertNotIn(sink, self.classic_js)
-            self.assertNotIn(sink, self.classic_html)
-        self.assertIsNone(re.search(r"https?://", self.classic_js))
-        self.assertIsNone(re.search(r"https?://", self.classic_html))
 
     def test_next_model_prices_wiring_i18n_and_safety(self) -> None:
         self.assertEqual(self.next_html.count('data-view="prices"'), 1)
@@ -124,7 +89,6 @@ class ModelPricesWebNodeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.node = shutil.which("node")
-        cls.classic_js = CLASSIC_JS_PATH.read_text(encoding="utf-8")
         cls.next_js = NEXT_JS_PATH.read_text(encoding="utf-8")
 
     def _run_node(self, script: str) -> str:
@@ -143,10 +107,10 @@ class ModelPricesWebNodeTests(unittest.TestCase):
         )
         return proc.stdout.strip()
 
-    def test_node_syntax_check_both_bundles(self) -> None:
+    def test_node_syntax_check_bundle(self) -> None:
         if self.node is None:
             self.skipTest("node unavailable")
-        for path in (CLASSIC_JS_PATH, NEXT_JS_PATH):
+        for path in (NEXT_JS_PATH,):
             proc = subprocess.run(
                 [self.node, "--check", str(path)],
                 capture_output=True,
@@ -157,8 +121,8 @@ class ModelPricesWebNodeTests(unittest.TestCase):
                 proc.returncode, 0, f"node --check failed for {path}: {proc.stderr}"
             )
 
-    def test_decimal_parse_and_format_helpers_both_consoles(self) -> None:
-        for label, source in (("classic", self.classic_js), ("next", self.next_js)):
+    def test_decimal_parse_and_format_helpers(self) -> None:
+        for label, source in (("console", self.next_js),):
             with self.subTest(console=label):
                 prelude = "\n".join([
                     "const MAX_RATE_MICROUNITS = 1000000000000n;",
@@ -390,154 +354,12 @@ class _ModelPricesE2EBase(m306._E2EBase):
 
 
 @m306.requires_e2e
-class ClassicModelPricesE2ETests(_ModelPricesE2EBase):
-    """Real headless Chrome E2E test for Classic Console Model prices page."""
-
-    def test_classic_prices_edit_save_recalculates_usage_reset_and_divergent_registered(
-        self,
-    ) -> None:
-        self.open_console()
-        self.login()
-        self.select_project()
-
-        # Navigate to Model prices tab
-        self.page.click_css('#nav button[data-view="prices"]')
-        self.page.wait(
-            "__e2e.mainText().indexOf('USD per 1M tokens') !== -1 && "
-            "__e2e.mainText().indexOf('Qwen4-35B-A3B') !== -1",
-            what="Classic model prices table rendered",
-        )
-
-        # No override file written on read
-        ov_path = model_prices.override_path(self.root)
-        self.assertFalse(ov_path.exists())
-
-        # Default Qwen USD/1M rates displayed
-        qwen0 = self._row_info("Qwen4-35B-A3B")
-        self.assertTrue(qwen0["found"])
-        self.assertIn("$0.06", qwen0["text"])
-        self.assertIn("$0.36", qwen0["text"])
-        self.assertIn("$0.003", qwen0["text"])
-        self.assertIs(qwen0["buttons"][0]["disabled"], False)  # Edit
-        self.assertIs(qwen0["buttons"][1]["disabled"], True)   # Reset default
-
-        # Divergent registered group fails closed in UI (unavailable + reason + read-only)
-        neon = self._row_info("gemini-4-neon")
-        self.assertTrue(neon["found"])
-        self.assertIn("unavailable", neon["text"])
-        self.assertIn("registered_alias_rates_differ", neon["text"])
-        self.assertNotIn("$2", neon["text"])
-        self.assertNotIn("$3.5", neon["text"])
-        self.assertIs(neon["buttons"][0]["disabled"], True)
-        self.assertIs(neon["buttons"][1]["disabled"], True)
-
-        # Baseline Usage estimate before override
-        u0 = self.api_get(f"/api/v1/projects/{self.project_id}/usage")
-        self.assertEqual(u0["savings"]["avoided_cloud_cost_microunits"], 96_000)
-
-        # Click Edit on Qwen4-35B-A3B, enter new rates, Save
-        self._click_row_button("Qwen4-35B-A3B", 0)
-        self.page.wait(
-            "document.querySelectorAll('#main form input[inputmode=\"decimal\"]').length === 3",
-            what="Classic price editor form opened",
-        )
-        self._fill_price_editor_inputs("0.2", "1", "0.01")
-        self._click_editor_submit()
-
-        # Table re-renders with updated effective rates & enabled Reset button
-        self.page.wait(
-            "(function(){"
-            "for (const tr of document.querySelectorAll('#main table tr')) {"
-            "  const c = tr.querySelector('code');"
-            "  if (c && c.textContent.trim() === 'Qwen4-35B-A3B') {"
-            "    const btns = tr.querySelectorAll('button');"
-            "    return tr.innerText.indexOf('$0.2') !== -1 && "
-            "      tr.innerText.indexOf('$1') !== -1 && "
-            "      btns.length >= 2 && !btns[1].disabled;"
-            "  }"
-            "}"
-            "return false;"
-            "})()",
-            what="Classic Qwen row updated after Save",
-        )
-
-        # Override file written inside isolated temp root with canonical + aliases
-        self.assertTrue(ov_path.is_file())
-        doc = json.loads(ov_path.read_text(encoding="utf-8"))
-        self.assertEqual(
-            doc["models"]["Qwen4-35B-A3B"],
-            {"input": 200_000, "output": 1_000_000, "cache": 10_000},
-        )
-        self.assertEqual(
-            doc["models"]["qwen4/Qwen4-35B-A3B"],
-            {"input": 200_000, "output": 1_000_000, "cache": 10_000},
-        )
-
-        # Usage estimate recalculated immediately (1M*200k + 100k*1M = 300_000 = $0.30)
-        u1 = self.api_get(f"/api/v1/projects/{self.project_id}/usage")
-        self.assertEqual(u1["savings"]["avoided_cloud_cost_microunits"], 300_000)
-
-        # Check Usage view in Classic UI reflects updated estimate in cost columns, then return
-        self.page.click_css('#nav button[data-view="usage"]')
-        self.page.wait(
-            "__e2e.mainText().indexOf('~$0.3000') !== -1 && "
-            "__e2e.mainText().indexOf('300000 microunits') !== -1 && "
-            "__e2e.mainText().indexOf('(estimated)') !== -1",
-            what="Classic Usage tab shows recalculated ~$0.3000 estimated cost column",
-        )
-        self.assertEqual(u1["totals"]["cost_by_currency"], {})
-        self.assertEqual(
-            u1["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 300_000
-        )
-        self.page.click_css('#nav button[data-view="prices"]')
-        self.page.wait(
-            "__e2e.mainText().indexOf('Qwen4-35B-A3B') !== -1 && "
-            "__e2e.mainText().indexOf('$0.2') !== -1",
-            what="Classic prices tab reloaded with override",
-        )
-
-        # Click Reset default on Qwen4-35B-A3B
-        self._click_row_button("Qwen4-35B-A3B", 1)
-        self.page.wait(
-            "(function(){"
-            "for (const tr of document.querySelectorAll('#main table tr')) {"
-            "  const c = tr.querySelector('code');"
-            "  if (c && c.textContent.trim() === 'Qwen4-35B-A3B') {"
-            "    const btns = tr.querySelectorAll('button');"
-            "    return tr.innerText.indexOf('$0.2') === -1 && "
-            "      tr.innerText.indexOf('$0.06') !== -1 && "
-            "      btns.length >= 2 && btns[1].disabled;"
-            "  }"
-            "}"
-            "return false;"
-            "})()",
-            what="Classic Qwen row restored to default after Reset",
-        )
-
-        doc_after = json.loads(ov_path.read_text(encoding="utf-8"))
-        self.assertNotIn("Qwen4-35B-A3B", doc_after["models"])
-        u2 = self.api_get(f"/api/v1/projects/{self.project_id}/usage")
-        self.assertEqual(u2["savings"]["avoided_cloud_cost_microunits"], 96_000)
-        self.assertEqual(u2["totals"]["cost_by_currency"], {})
-        self.assertEqual(
-            u2["totals"]["estimated_cost_by_currency"]["USD"]["known_sum"], 96_000
-        )
-        self.page.click_css('#nav button[data-view="usage"]')
-        self.page.wait(
-            "__e2e.mainText().indexOf('~$0.0960') !== -1 && "
-            "__e2e.mainText().indexOf('96000 microunits') !== -1",
-            what="Classic Usage tab restored to ~$0.0960 after Reset",
-        )
-        self._assert_no_browser_errors()
-
-
-@m306.requires_e2e
 class NextModelPricesE2ETests(_ModelPricesE2EBase):
-    """Real headless Chrome E2E test for Next Console Model prices page."""
+    """Real headless Chrome E2E test for Console Model prices page."""
 
     @property
     def next_console_url(self) -> str:
-        return f"{self.backend.base_url}/static/next/index.html"
+        return f"{self.backend.base_url}/static/index.html"
 
     def _open_next_and_login(self) -> None:
         self.page.open(self.next_console_url)

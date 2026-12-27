@@ -17,7 +17,7 @@ except ImportError:  # pragma: no cover - PYTHONPATH=tests invocation
     import test_web_m306 as m306
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-NEXT_DIR = REPO_ROOT / "teamcraft" / "api" / "web" / "next"
+NEXT_DIR = REPO_ROOT / "teamcraft" / "api" / "web"
 
 OWNED_NEXT_ASSETS = ("index.html", "app.js", "style.css")
 
@@ -148,7 +148,7 @@ class TaskDependenciesUIStaticTests(unittest.TestCase):
 @m306.requires_e2e
 class TaskDependenciesUIChromeE2ETests(m306._E2EBase):
     def _login_next(self) -> None:
-        self.page.open(f"{self.backend.base_url}/static/next/index.html")
+        self.page.open(f"{self.backend.base_url}/static/index.html")
         self.page.wait(
             "document.getElementById('token') !== null && !document.getElementById('connection').hidden",
             what="login visible",

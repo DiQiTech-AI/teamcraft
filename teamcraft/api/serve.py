@@ -58,7 +58,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--static-root",
         default=None,
         help="directory served, path-confinement applied, under /static "
-        "(default: the bundled M3-05 console in teamcraft/api/web)",
+        "(default: the bundled web console in teamcraft/api/web)",
     )
     parser.add_argument(
         "--no-web-ui",

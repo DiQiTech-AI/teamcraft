@@ -4,7 +4,7 @@ Verifies design tokens, dual dark/light themes, grouped collapsible sidebar,
 sticky topbar, right slide-out detail drawer, unified role short badges,
 reasoning_effort column, client-side member filter bar, I18N parity,
 strict offline posture (zero external URLs), and zero forbidden DOM/storage
-sinks across ``teamcraft/api/web/next/``.
+sinks across ``teamcraft/api/web/``.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-NEXT_DIR = Path(__file__).resolve().parents[1] / "teamcraft" / "api" / "web" / "next"
+NEXT_DIR = Path(__file__).resolve().parents[1] / "teamcraft" / "api" / "web"
 
 NEXT_ASSETS = (
     "index.html",

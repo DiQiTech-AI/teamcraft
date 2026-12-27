@@ -37,7 +37,7 @@ teamcraft-console = "teamcraft.supervisor:main"
 include = ["teamcraft*"]
 
 [tool.setuptools.package-data]
-teamcraft = ["api/web/index.html", "api/web/app.js", "api/web/style.css", "api/web/next/*.html", "api/web/next/*.js", "api/web/next/*.css", "api/web/next/*.png"]
+teamcraft = ["api/web/*.html", "api/web/*.js", "api/web/*.css", "api/web/*.png"]
 
 [tool.ruff]
 target-version = "py310"

@@ -53,8 +53,7 @@ except ImportError:  # pragma: no cover - depends on CI install order
 from teamcraft import domain, fresh_start, model_prices, storage, usage
 
 ERROR_KEYS = {"code", "message", "details", "request_id"}
-NEXT_DIR = (Path(__file__).resolve().parents[1] / "teamcraft" / "api"
-            / "web" / "next")
+NEXT_DIR = Path(__file__).resolve().parents[1] / "teamcraft" / "api" / "web"
 
 #: Rendering sinks the console must never contain (hostile free text rides
 #: as text nodes only) — same discipline as the M3-05 console pin.
@@ -926,26 +925,7 @@ class NextUsageAssetTests(unittest.TestCase):
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, next_js)
 
-        classic_path = NEXT_DIR.parent / "app.js"
-        self.assertTrue(classic_path.is_file(), "missing classic web/app.js")
-        classic_js = classic_path.read_text(encoding="utf-8")
-        for token in (
-            "usageDataQualitySection",
-            "Data quality & governance",
-            "data_quality",
-            "exact_only_tokens",
-            "unavailable_breakdown",
-            "exact_cloud_cost",
-            "non_model",
-            "unavailable_reason",
-            "non-model verifier/command",
-            "exact-only cloud cost estimate",
-        ):
-            self.assertIn(token, classic_js, f"classic app.js missing {token!r}")
-        for sink in FORBIDDEN_SINKS:
-            self.assertNotIn(sink, classic_js)
-
-        # Data quality & governance card/section must render at the bottom
+        # Data quality & governance card must render at the bottom
         # of the Usage & Cost page (after savings and usage detail rows).
         next_usage_start = next_js.index("function usageView()")
         next_usage_end = next_js.index("function paint()", next_usage_start)
@@ -956,20 +936,7 @@ class NextUsageAssetTests(unittest.TestCase):
         self.assertLess(next_savings_pos, next_detail_pos)
         self.assertLess(next_detail_pos, next_dq_pos)
 
-        classic_usage_start = classic_js.index("async function viewUsage(m)")
-        classic_usage_end = classic_js.index("async function viewApprovals(m)", classic_usage_start)
-        classic_usage_body = classic_js[classic_usage_start:classic_usage_end]
-        classic_totals_pos = classic_usage_body.index("Totals over the filtered window")
-        classic_savings_pos = classic_usage_body.index("usageSavingsPanel(proj.savings, proj.estimates)")
-        classic_detail_pos = classic_usage_body.index("Ledger records (traceable to usage_id + event)")
-        classic_notes_pos = classic_usage_body.index("How to read these numbers")
-        classic_dq_pos = classic_usage_body.index("usageDataQualitySection(proj.data_quality, proj.estimates)")
-        self.assertLess(classic_totals_pos, classic_savings_pos)
-        self.assertLess(classic_savings_pos, classic_detail_pos)
-        self.assertLess(classic_detail_pos, classic_dq_pos)
-        self.assertLess(classic_notes_pos, classic_dq_pos)
-
-    def test_savings_panel_exact_only_ui_assets_next_and_classic(self) -> None:
+    def test_savings_panel_exact_only_ui_assets(self) -> None:
         next_js = self.read("app.js")
         for token in (
             "usageSavingsPanel(u.savings, u.estimates)",
@@ -979,26 +946,12 @@ class NextUsageAssetTests(unittest.TestCase):
             "exact-only · estimated",
             "云端预估费用",
         ):
-            self.assertIn(token, next_js, f"next/app.js missing {token!r}")
+            self.assertIn(token, next_js, f"app.js missing {token!r}")
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, next_js)
 
-        classic_path = NEXT_DIR.parent / "app.js"
-        classic_js = classic_path.read_text(encoding="utf-8")
-        for token in (
-            "usageSavingsPanel(proj.savings, proj.estimates)",
-            "exact_savings",
-            "estimated_cloud_cost_microunits",
-            "excluded_unavailable_records",
-            "exact-only · estimated",
-            "strict totals exclude",
-        ):
-            self.assertIn(token, classic_js, f"classic app.js missing {token!r}")
-        for sink in FORBIDDEN_SINKS:
-            self.assertNotIn(sink, classic_js)
-
-    def test_language_toggle_assets_next_and_classic(self) -> None:
-        # Next console: shared tc.lang key, visible zh/EN toggle, both dictionaries.
+    def test_language_toggle_assets(self) -> None:
+        # Shared tc.lang key, visible zh/EN toggle, both dictionaries.
         next_html = self.read("index.html")
         self.assertIn('id="lang-switch"', next_html)
         self.assertIn('data-lang="zh"', next_html)
@@ -1017,49 +970,9 @@ class NextUsageAssetTests(unittest.TestCase):
             "#lang-switch",
             "data-lang",
         ):
-            self.assertIn(token, next_js, f"next/app.js missing {token!r}")
+            self.assertIn(token, next_js, f"app.js missing {token!r}")
         for sink in FORBIDDEN_SINKS:
             self.assertNotIn(sink, next_js)
-
-        # Classic console: shared tc.lang key, visible zh/EN toggle, tr(en, zh).
-        classic_html = (NEXT_DIR.parent / "index.html").read_text(encoding="utf-8")
-        self.assertIn('id="lang-switch"', classic_html)
-        self.assertIn('data-lang="zh"', classic_html)
-        self.assertIn('data-lang="en"', classic_html)
-        classic_js = (NEXT_DIR.parent / "app.js").read_text(encoding="utf-8")
-        for token in (
-            'LANG_KEY = "tc.lang"',
-            "function tr(en, zh)",
-            "applyClassicStatic",
-            "renderConnState",
-            "lang-switch",
-            "数据质量与口径说明",
-            "节省面板（estimated）",
-            "Savings panel (estimated)",
-            'tr("Project", "项目")',
-            'tr("Refresh", "刷新")',
-            'tr("Project overview", "项目总览")',
-            'tr("Tasks", "任务")',
-            'tr("Dependency DAG", "依赖关系图 (DAG)")',
-            'tr("Agents and runtime members", "成员与运行参数")',
-            'tr("Event stream", "事件流")',
-            'tr("Wakes", "通知 (Wakes)")',
-            'tr("Approvals", "审批")',
-            'tr("Verifications", "验收")',
-            'tr("Diff & verification evidence", "差异与验收证据")',
-            'tr("Execution timeline", "执行时间线")',
-        ):
-            self.assertIn(token, classic_js, f"classic app.js missing {token!r}")
-        # Default classic language remains English and persists via sessionStorage.
-        self.assertIn('return v === "zh" || v === "en" ? v : "en";', classic_js)
-        self.assertIn("sessionStorage.setItem(LANG_KEY, next)", classic_js)
-        # No variable shadowing of tr() in classic console.
-        self.assertIsNone(
-            re.search(r"\b(const|let|var)\s+tr\b|function\s+\w+\([^)]*\btr\b", classic_js),
-            "classic app.js shadows translation helper tr",
-        )
-        for sink in FORBIDDEN_SINKS:
-            self.assertNotIn(sink, classic_js)
 
     def test_next_i18n_dictionary_parity_english_no_chinese_and_all_views(
             self) -> None:

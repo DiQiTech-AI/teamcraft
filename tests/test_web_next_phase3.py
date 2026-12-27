@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover - PYTHONPATH=tests invocation
     import test_web_m306 as m306
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-NEXT_DIR = REPO_ROOT / "teamcraft" / "api" / "web" / "next"
+NEXT_DIR = REPO_ROOT / "teamcraft" / "api" / "web"
 CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 ALL_NEXT_ASSETS = (
@@ -77,8 +77,8 @@ class Phase3StaticContractTests(unittest.TestCase):
         self.assertLess(cfg_idx, app_idx)
 
         ci_text = CI_YML.read_text(encoding="utf-8")
-        self.assertIn("teamcraft/api/web/next/config.js", ci_text)
-        self.assertIn("teamcraft/api/web/next/logo.png", ci_text)
+        self.assertIn("teamcraft/api/web/config.js", ci_text)
+        self.assertIn("teamcraft/api/web/logo.png", ci_text)
         self.assertTrue((NEXT_DIR / "logo.png").is_file())
         self.assertIn('src="logo.png"', html)
         self.assertIn('href="logo.png"', html)
@@ -379,7 +379,7 @@ class Phase3ChromeE2ETests(m306._E2EBase):
             )
 
     def _login_next(self, base_url: str, token: str, project_id: str) -> None:
-        self.page.open(f"{base_url}/static/next/index.html")
+        self.page.open(f"{base_url}/static/index.html")
         self.page.wait(
             "document.getElementById('token') !== null && !document.getElementById('connection').hidden",
             what="login visible",
@@ -637,7 +637,7 @@ class MemberLifecycleChromeE2ETests(m306._E2EBase):
             _seed_member(f"rel_unk_{i:02d}", "developer", "released", False, "running", "unknown", "working", f"pru:{i}", "wA:p2")
 
     def _login_next(self) -> None:
-        self.page.open(f"{self.backend.base_url}/static/next/index.html")
+        self.page.open(f"{self.backend.base_url}/static/index.html")
         self.page.wait(
             "document.getElementById('token') !== null && !document.getElementById('connection').hidden",
             what="login visible",
@@ -827,7 +827,7 @@ class MemberAlertUxChromeE2ETests(m306._E2EBase):
         _seed("dev_hist_done", "developer", "completed", "failed", "working", "p5", "p0")
 
     def _login_next(self) -> None:
-        self.page.open(f"{self.backend.base_url}/static/next/index.html")
+        self.page.open(f"{self.backend.base_url}/static/index.html")
         self.page.wait(
             "document.getElementById('token') !== null && !document.getElementById('connection').hidden",
             what="login visible",

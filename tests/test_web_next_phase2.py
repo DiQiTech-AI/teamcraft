@@ -4,7 +4,7 @@ Covers:
 1. Backend ``query.py`` helpers: ``_normalize_role_key``, ``_launch_models``,
    ``_launch_models_with_source``, and ``QueryService.project_roster()``
    on a real temporary SQLite database.
-2. Frontend offline/security contracts across all ``teamcraft/api/web/next/*``
+2. Frontend offline/security contracts across all ``teamcraft/api/web/*``
    assets including ``topology.js`` and ``topology.css``.
 3. Strict I18N symmetry, zero Chinese in ``I18N.en`` and JS runtime, and
    zero ``t`` shadowing in both ``app.js`` and ``topology.js``.
@@ -27,7 +27,7 @@ from pathlib import Path
 from teamcraft import domain, query, storage
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-NEXT_DIR = REPO_ROOT / "teamcraft" / "api" / "web" / "next"
+NEXT_DIR = REPO_ROOT / "teamcraft" / "api" / "web"
 CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 ALL_NEXT_ASSETS = (
@@ -247,8 +247,8 @@ class NextPhase2SecurityAndContractTests(unittest.TestCase):
 
     def test_ci_wheel_required_assets_include_topology(self) -> None:
         ci_text = CI_YML.read_text(encoding="utf-8")
-        self.assertIn('"teamcraft/api/web/next/topology.js"', ci_text)
-        self.assertIn('"teamcraft/api/web/next/topology.css"', ci_text)
+        self.assertIn('"teamcraft/api/web/topology.js"', ci_text)
+        self.assertIn('"teamcraft/api/web/topology.css"', ci_text)
 
     def test_i18n_symmetry_and_no_chinese_or_t_shadowing_in_runtime(self) -> None:
         app_js = _read_next("app.js")

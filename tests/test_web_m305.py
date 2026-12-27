@@ -180,10 +180,10 @@ class ConsoleAssetTests(unittest.TestCase):
 
     def test_only_local_asset_wiring_and_containers(self) -> None:
         html = read_web("index.html")
-        self.assertIn('src="app.js"', html)
-        self.assertIn('href="style.css"', html)
-        for element_id in ("token-input", "banner", "main", "nav",
-                          "project-select", "result-log"):
+        self.assertRegex(html, r'src="app\.js(?:\?v=[^"]+)?"')
+        self.assertRegex(html, r'href="style\.css(?:\?v=[^"]+)?"')
+        for element_id in ("token", "connection", "main", "nav",
+                          "project-select", "detail"):
             self.assertIn(f'id="{element_id}"', html)
         # every <script tag must be a local src reference (no inline code)
         for match in re.finditer(r"<script\b[^>]*>", html):
@@ -211,48 +211,17 @@ class ConsoleAssetTests(unittest.TestCase):
         # the token must never be written into a URL
         self.assertNotIn("token=", js)
 
-    def test_policy_form_exposes_only_allowed_delivery_values(self) -> None:
-        """The delivery control is the closed set, never free text.
-
-        Mirrors ``teamcraft.domain.DELIVERY_MODES`` (imported live, so the
-        UI can never silently drift from what the Command API enforces):
-        the console builds its <select> from exactly those values, and no
-        free-text delivery input remains to type an invalid mode into.
-        """
-        js = read_web("app.js")
-        self.assertNotIn('placeholder: "delivery"', js,
-                        "delivery must stay a closed <select>, not free text")
-        declared = re.search(r"DELIVERY_MODES\s*=\s*\[([^\]]*)\]", js)
-        self.assertIsNotNone(
-            declared, "app.js lost its closed DELIVERY_MODES list")
-        values = re.findall(r'"([a-z_]+)"', declared.group(1))
-        self.assertEqual(len(values), len(set(values)),
-                         "duplicate delivery value in app.js")
-        self.assertEqual(frozenset(values), domain.DELIVERY_MODES,
-                         "app.js delivery set drifted from the Core set")
-        start = js.index("function policyForm")
-        form = js[start:js.index("function taskCommands", start)]
-        self.assertIn('el("select"', form,
-                     "the policy form must build a <select> for delivery")
-        self.assertIn("DELIVERY_MODES.map(", form,
-                     "the delivery select must iterate the closed set")
-        self.assertIn("DELIVERY_MODES.includes(", form,
-                     "the submit path must guard delivery against the set")
-
     def test_package_data_ships_console_assets_in_wheel_and_sdist(self) -> None:
-        """Packaging pin (M3-05 gap): the three console assets must be
-        declared as package-data so normal wheel and sdist installs carry
-        them; otherwise the default ``serve.WEB_ROOT`` is empty after a
-        packaged install and the console silently disappears."""
+        """Package-data ships all unified console assets under api/web/."""
         text = PYPROJECT.read_text(encoding="utf-8")
         header = "[tool.setuptools.package-data]"
         self.assertIn(header, text, "pyproject.toml lacks package-data")
         section = text[text.index(header) + len(header):]
         cut = section.find("\n[")
         section = section[:cut] if cut != -1 else section
-        for name in ("index.html", "app.js", "style.css"):
-            self.assertIn(f"api/web/{name}", section,
-                        f"package-data does not ship api/web/{name}")
+        for pattern in ("api/web/*.html", "api/web/*.js", "api/web/*.css", "api/web/*.png"):
+            self.assertIn(pattern, section,
+                        f"package-data does not ship {pattern}")
 
 
 @requires_web

@@ -72,7 +72,7 @@ jobs:
 
       - name: Bundled JS syntax check (node --check)
         run: |
-          for f in teamcraft/api/web/app.js teamcraft/api/web/next/*.js; do
+          for f in teamcraft/api/web/*.js; do
             echo "node --check $f"
             node --check "$f"
           done
@@ -149,16 +149,13 @@ jobs:
           required = {
               "teamcraft/api/web/index.html",
               "teamcraft/api/web/app.js",
+              "teamcraft/api/web/config.js",
               "teamcraft/api/web/style.css",
-              "teamcraft/api/web/next/index.html",
-              "teamcraft/api/web/next/app.js",
-              "teamcraft/api/web/next/config.js",
-              "teamcraft/api/web/next/style.css",
-              "teamcraft/api/web/next/relationships.js",
-              "teamcraft/api/web/next/relationships.css",
-              "teamcraft/api/web/next/topology.js",
-              "teamcraft/api/web/next/topology.css",
-              "teamcraft/api/web/next/logo.png",
+              "teamcraft/api/web/relationships.js",
+              "teamcraft/api/web/relationships.css",
+              "teamcraft/api/web/topology.js",
+              "teamcraft/api/web/topology.css",
+              "teamcraft/api/web/logo.png",
           }
           missing = required - names
           assert not missing, f"wheel missing web assets: {sorted(missing)}"

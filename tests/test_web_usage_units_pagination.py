@@ -42,8 +42,7 @@ except ImportError:  # pragma: no cover
 from teamcraft import domain, fresh_start, storage, usage
 
 WEB_ROOT = Path(__file__).resolve().parent.parent / "teamcraft" / "api" / "web"
-CLASSIC_JS_PATH = WEB_ROOT / "app.js"
-NEXT_JS_PATH = WEB_ROOT / "next" / "app.js"
+NEXT_JS_PATH = WEB_ROOT / "app.js"
 
 FORBIDDEN_SINKS = (
     "innerHTML",
@@ -73,38 +72,7 @@ class FixedClock:
 class UsageUnitsAndPaginationStaticTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.classic_js = CLASSIC_JS_PATH.read_text(encoding="utf-8")
         cls.next_js = NEXT_JS_PATH.read_text(encoding="utf-8")
-
-    def test_classic_pagination_and_unit_wiring(self) -> None:
-        js = self.classic_js
-        self.assertIn("usageOffset: 0,", js)
-        self.assertIn("function formatTokenCount(value)", js)
-
-        usage_start = js.index("async function viewUsage(m)")
-        usage_end = js.index("async function viewApprovals(m)", usage_start)
-        usage_block = js[usage_start:usage_end]
-
-        self.assertIn('"/usage?limit=200&offset="', usage_block)
-        self.assertIn("state.usageOffset", usage_block)
-        self.assertIn("state.usageRole = this.value; state.usageOffset = 0; renderView();", usage_block)
-        self.assertIn("state.usageLocality = this.value; state.usageOffset = 0; renderView();", usage_block)
-        self.assertIn("disabled: pageOffset <= 0", usage_block)
-        self.assertIn("disabled: !proj.has_more", usage_block)
-        self.assertIn('tr("Previous", "上一页")', usage_block)
-        self.assertIn('tr("Next", "下一页")', usage_block)
-        self.assertIn("totalCount > 0 && state.usageOffset >= totalCount", usage_block)
-        self.assertIn("Math.floor((totalCount - 1) / pageLimit) * pageLimit", usage_block)
-
-        # Project switch resets usageOffset
-        proj_switch = js[js.index('q("project-select").addEventListener("change"'):]
-        proj_switch = proj_switch[:proj_switch.index("});") + 3]
-        self.assertIn("state.usageOffset = 0;", proj_switch)
-
-        # Safety posture preserved
-        for sink in FORBIDDEN_SINKS:
-            self.assertNotIn(sink, js, f"classic app.js contains sink {sink!r}")
-        self.assertIsNone(re.search(r"https?://", js))
 
     def test_next_pagination_and_unit_wiring(self) -> None:
         js = self.next_js
@@ -152,7 +120,6 @@ class UsageUnitsAndPaginationNodeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.node = shutil.which("node")
-        cls.classic_js = CLASSIC_JS_PATH.read_text(encoding="utf-8")
         cls.next_js = NEXT_JS_PATH.read_text(encoding="utf-8")
 
     def _run_node(self, script: str, stdin_data: str = "") -> str:
@@ -172,10 +139,10 @@ class UsageUnitsAndPaginationNodeTests(unittest.TestCase):
         )
         return proc.stdout.strip()
 
-    def test_node_syntax_check_both_js_files(self) -> None:
+    def test_node_syntax_check_js_file(self) -> None:
         if self.node is None:
             self.skipTest("node unavailable")
-        for path in (CLASSIC_JS_PATH, NEXT_JS_PATH):
+        for path in (NEXT_JS_PATH,):
             proc = subprocess.run(
                 [self.node, "--check", str(path)],
                 capture_output=True,
@@ -206,7 +173,7 @@ class UsageUnitsAndPaginationNodeTests(unittest.TestCase):
             (None, "unavailable"),
             ("1000", "unavailable"),
         ]
-        for label, source in (("classic", self.classic_js), ("next", self.next_js)):
+        for label, source in (("console", self.next_js),):
             fn_src = _extract_fn(source, "function formatTokenCount(value) {")
             script = fn_src + """
 const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
@@ -236,40 +203,6 @@ console.log("ok:" + results.length);
 """
             out = self._run_node(script, json.dumps(cases))
             self.assertIn("ok:", out, f"{label} formatTokenCount failed")
-
-    def test_classic_usage_amount_text_formats_only_token_dimensions(self) -> None:
-        fn_fmt = _extract_fn(self.classic_js, "function formatTokenCount(value) {")
-        fn_amt = _extract_fn(self.classic_js, "function usageAmountText(totals, name) {")
-        script = "function tr(en, zh) { return en; }\n" + fn_fmt + "\n" + fn_amt + """
-const totals = {
-  dimensions: {
-    input_tokens: { completeness: "complete", known_sum: 1312472, known_count: 3, unknown_count: 0 },
-    output_tokens: { completeness: "partial", known_sum: 15551, known_count: 2, unknown_count: 1 },
-    cache_tokens: { completeness: "unavailable", known_sum: null, known_count: 0, unknown_count: 3 },
-    elapsed_ms: { completeness: "complete", known_sum: 15551, known_count: 3, unknown_count: 0 },
-    wake_count: { completeness: "complete", known_sum: 1200, known_count: 3, unknown_count: 0 },
-    cost_microunits: { completeness: "complete", known_sum: 5250250, known_count: 3, unknown_count: 0 }
-  }
-};
-const checks = [
-  ["input_tokens", "1.31M"],
-  ["output_tokens", "15.6K  (partial — 1 of 3 records unknown)"],
-  ["cache_tokens", "unavailable — not recorded (not zero)"],
-  ["elapsed_ms", "15551"],
-  ["wake_count", "1200"],
-  ["cost_microunits", "5250250"]
-];
-for (const [dim, expected] of checks) {
-  const actual = usageAmountText(totals, dim);
-  if (actual !== expected) {
-    console.error("MISMATCH", dim, "expected:", expected, "actual:", actual);
-    process.exit(1);
-  }
-}
-console.log("classic-amount-ok");
-"""
-        out = self._run_node(script)
-        self.assertEqual(out, "classic-amount-ok")
 
     def test_next_usage_helpers_format_tokens_and_preserve_honesty(self) -> None:
         fn_fmt = _extract_fn(self.next_js, "function formatTokenCount(value) {")

@@ -91,7 +91,7 @@ git status --porcelain
 
 - wheel 的 `METADATA` 中 `License: Apache-2.0` 或等价的 `License-Expression`/classifier 信息存在，且 `License :: OSI Approved :: Apache Software License` classifier 在列。
 - wheel 与 sdist 均包含根目录 `LICENSE`；sdist 中还包含 `pyproject.toml`、`README.md` 和 `doc/RELEASING.md`（如打包配置包含文档）。
-- wheel 包含 Web 控制台资产：`teamcraft/api/web/index.html`、`app.js`、`style.css`。
+- wheel 包含 Web 控制台资产：`teamcraft/api/web/` 下的 `index.html`、`app.js`、`style.css`、`config.js`、`relationships.js`、`relationships.css`、`topology.js`、`topology.css`、`logo.png`。
 - 安装 wheel 后 `import teamcraft` 成功，`teamcraft-api` 入口点可用。
 - 版本号在 wheel/sdist 文件名、`METADATA` 和 tag 中一致。
 - `twine check dist/*` 通过（若已安装 `twine`）。

@@ -15,7 +15,7 @@ TeamCraft (`teamcraft`) is a local-first, stateful AI software team orchestrator
 ## Core Advantages
 
 - **Hybrid Cloud + Local Models to Cut Token Cost** — Combine strong cloud models (for planning, architecture, and complex implementation) with local models such as OpenCode + oMLX (for routine coding and independent read-only testing). Built-in usage ledgers track local vs. cloud tokens, per-model pricing, and estimated cost savings.
-- **Real-Time Operations Console (Next Web UI)** — Monitor the whole team visually instead of digging through scrolling logs:
+- **Real-Time Operations Console** — Monitor the whole team visually instead of digging through scrolling logs:
   - Live member topology (with automatic lineage bridging across hidden/completed intermediate agents).
   - Interactive task dependency graph (DAG) where you can create tasks and add/remove upstream `depends_on` edges directly in the browser.
   - Nine-column member lifecycle & task table, real-time events/wakes, usage & cost analytics, customizable model price catalog, role presets, Dark/Light themes, and full Chinese/English UI.
@@ -94,7 +94,7 @@ python3 -m teamcraft.supervisor start    # or: teamcraft-console start
 python3 -m teamcraft.supervisor status
 ```
 
-Open **`http://127.0.0.1:8765/static/next/index.html`** and paste the local token from `.teamcraft/api/session-token`.
+Open **`http://127.0.0.1:8765/static/index.html`** and paste the local token from `.teamcraft/api/session-token`.
 
 From the console you can inspect live topology, create tasks and edit `depends_on` dependencies directly on the Dependencies page, review member status and wakes, and track local vs. cloud token costs.
 

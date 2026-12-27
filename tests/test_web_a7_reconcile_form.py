@@ -27,7 +27,7 @@ except ImportError:  # pragma: no cover - web stack optional
 from teamcraft import domain, storage
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "teamcraft" / "api" / "web"
-NEXT_DIR = WEB_DIR / "next"
+NEXT_DIR = WEB_DIR
 
 FORBIDDEN_SINKS = (
     "innerHTML",
@@ -62,62 +62,6 @@ def _function_body(source: str, name: str) -> str:
     if end is None:
         raise AssertionError(f"function {name} has no closing brace")
     return source[match.start():match.start() + end.end()]
-
-
-class ClassicReconcileFormTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
-        self.form = _function_body(self.js, "humanReconcileForm")
-
-    def test_form_is_rendered_in_task_detail(self) -> None:
-        detail = _function_body(self.js, "viewTaskDetail")
-        self.assertIn("m.appendChild(taskCommands(task));", detail)
-        self.assertIn("m.appendChild(humanReconcileForm(task));", detail)
-
-    def test_resolution_is_closed_set(self) -> None:
-        self.assertIn(
-            'const HUMAN_RECONCILE_RESOLUTIONS = ["ready", "blocked", "failed"];',
-            self.js,
-        )
-        self.assertIn("HUMAN_RECONCILE_RESOLUTIONS.map(", self.form)
-        self.assertIn("HUMAN_RECONCILE_RESOLUTIONS.includes(choice)", self.form)
-
-    def test_enabled_only_for_needs_human(self) -> None:
-        self.assertIn('const enabled = task.status === "needs_human";',
-                      self.form)
-        self.assertGreaterEqual(self.form.count("disabled: !enabled"), 4)
-        self.assertIn('if (task.status !== "needs_human") return;', self.form)
-        self.assertIn("if (!enabled)", self.form)  # visible disabled reason
-
-    def test_body_and_route_follow_command_contract(self) -> None:
-        self.assertIn('action: "human_reconcile"', self.form)
-        for field in ("expected_version: task.version", "actor: actorText",
-                      "reason: reasonText", "resolution: choice"):
-            self.assertIn(field, self.form)
-        self.assertNotIn("attempt_id", self.form)
-        self.assertIn('api("/tasks/" + enc + "/commands"', self.form)
-        self.assertIn('{ method: "POST", body: body }', self.form)
-        # actor/reason are required, never defaulted silently on submit
-        self.assertIn("if (!actorText || !reasonText", self.form)
-
-    def test_uses_existing_report_and_failure_helpers(self) -> None:
-        self.assertIn('reportWrite("task/human_reconcile", "/api/v1/tasks/" '
-                      '+ task.id +\n          "/commands", res);', self.form)
-        self.assertIn('reportFailure("task/human_reconcile", e);', self.form)
-        self.assertIn("failInto(main(), e, function () { renderView(); });",
-                      self.form)
-        self.assertIn("this.disabled = true;", self.form)  # no double submit
-        self.assertIn("renderView();", self.form)
-
-    def test_bilingual_labels_use_tr(self) -> None:
-        self.assertIn('tr("Submit human reconcile", "提交人工接管")', self.form)
-        self.assertIn('tr("Human reconcile (needs_human takeover)",', self.form)
-
-    def test_no_forbidden_sinks_or_external_urls(self) -> None:
-        for sink in FORBIDDEN_SINKS:
-            self.assertNotIn(sink, self.js)
-        self.assertNotIn("http://", self.js)
-        self.assertNotIn("https://", self.js)
 
 
 class NextReconcileFormTests(unittest.TestCase):
@@ -172,8 +116,8 @@ class NextReconcileFormTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node unavailable")
 class ScriptSyntaxTests(unittest.TestCase):
-    def test_both_consoles_parse(self) -> None:
-        for path in (WEB_DIR / "app.js", NEXT_DIR / "app.js"):
+    def test_console_parses(self) -> None:
+        for path in (WEB_DIR / "app.js",):
             result = subprocess.run(["node", "--check", str(path)],
                                     capture_output=True, text=True,
                                     timeout=60)
