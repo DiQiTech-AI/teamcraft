@@ -74,10 +74,10 @@
   --role-design-card-bg: #1e162c;
   --role-design-border: rgba(192, 132, 252, 0.46);
 
-  --role-test-fg: #34d399;
-  --role-test-bg: rgba(52, 211, 153, 0.14);
-  --role-test-card-bg: #0f241f;
-  --role-test-border: rgba(52, 211, 153, 0.45);
+  --role-test-fg: #f472b6;
+  --role-test-bg: rgba(244, 114, 182, 0.15);
+  --role-test-card-bg: #261422;
+  --role-test-border: rgba(244, 114, 182, 0.46);
 
   --role-doc-fg: #fbbf24;
   --role-doc-bg: rgba(251, 191, 36, 0.14);
@@ -182,10 +182,10 @@
   --role-design-card-bg: #faf5ff;
   --role-design-border: rgba(126, 34, 206, 0.38);
 
-  --role-test-fg: #047857;
-  --role-test-bg: rgba(4, 120, 87, 0.10);
-  --role-test-card-bg: #ecfdf5;
-  --role-test-border: rgba(4, 120, 87, 0.38);
+  --role-test-fg: #be185d;
+  --role-test-bg: rgba(190, 24, 93, 0.10);
+  --role-test-card-bg: #fdf2f8;
+  --role-test-border: rgba(190, 24, 93, 0.38);
 
   --role-doc-fg: #b45309;
   --role-doc-bg: rgba(180, 83, 9, 0.10);
