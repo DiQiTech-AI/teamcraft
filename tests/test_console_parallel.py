@@ -19,7 +19,10 @@ class ParallelConsoleTests(_E2EBase):
         self.page.wait("location.pathname.endsWith('/static/index.html')")
         self.page.wait("document.querySelector('#project-select')?.value === "
                        + repr(self.project_id))
-        self.page.js("document.getElementById('toast-stack')?.replaceChildren()")
+        self.page.wait(
+            "document.querySelector('#signal')?.classList.contains('online')",
+            what="initial sync and SSE stream online",
+        )
         self.page.js("document.querySelector('[data-view=milestones]').click()")
         self.page.wait("document.querySelector('main').innerText.includes('Console rollout')")
         self.page.click_button("新建里程碑")

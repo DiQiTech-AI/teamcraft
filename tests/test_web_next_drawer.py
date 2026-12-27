@@ -453,6 +453,10 @@ class DrawerUXChromeE2ETests(m306._E2EBase):
             "document.querySelector('#nav [data-view=config]')?.getAttribute('aria-current') === 'page'",
             what="navigated to config view",
         )
+        self.page.wait(
+            "typeof presetsState !== 'undefined' && !presetsState.loading && !catalogState.loading && document.querySelector('#main table') !== null",
+            what="config initial loads settled",
+        )
         self.page.click_button("可选模型目录")
         self.page.wait(
             "[...document.querySelectorAll('#main button')].some(b => !b.disabled && b.textContent.trim() === '新增候选模型')",
