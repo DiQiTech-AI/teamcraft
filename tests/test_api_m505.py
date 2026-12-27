@@ -286,6 +286,46 @@ class UsageCostM505Tests(unittest.TestCase):
             else:
                 self.assertEqual(label, "complete")
 
+    _NODE_I18N_STUB = """let LANG = 'en';
+const DICT = {
+  en: {
+    "usage.dim.unavailable": "unavailable",
+    "usage.dim.partial": "{sum} (+{count} unknown)",
+    "usage.cost.partialSuffix": " (partial)",
+    "usage.cost.unavailable": "unavailable",
+    "usage.cost.estimatedSuffix": " (estimated)",
+    "usage.cost.partialEstimate": " (partial estimate, {priced}/{total}{extra})",
+    "usage.cost.partialReported": " (partial reported, {known}/{total}{more})",
+    "usage.cost.moreEstimable": "; {count} more estimable",
+    "usage.cost.unknownCount": "{count} unknown",
+    "usage.cost.excludedCount": "{count} excluded",
+    "common.listSep": ", "
+  },
+  zh: {
+    "usage.dim.unavailable": "不可用",
+    "usage.dim.partial": "{sum}（另有 {count} 条未知）",
+    "usage.cost.partialSuffix": "（部分）",
+    "usage.cost.unavailable": "unavailable",
+    "usage.cost.estimatedSuffix": "（预估）",
+    "usage.cost.partialEstimate": "（部分预估，{priced}/{total}{extra}）",
+    "usage.cost.partialReported": "（部分上报，{known}/{total}{more}）",
+    "usage.cost.moreEstimable": "；另有 {count} 条可预估",
+    "usage.cost.unknownCount": "未知 {count} 条",
+    "usage.cost.excludedCount": "排除 {count} 条",
+    "common.listSep": "，"
+  }
+};
+function t(key, vars) {
+  let str = (DICT[LANG] && DICT[LANG][key]) || key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      str = str.replace("{" + k + "}", String(v));
+    }
+  }
+  return str;
+}
+"""
+
     def test_console_helpers_render_every_live_payload_without_undefined(
             self) -> None:
         """Execute the REAL console helpers over REAL API payloads (node).
@@ -302,7 +342,8 @@ class UsageCostM505Tests(unittest.TestCase):
         js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
         helpers = []
         for sig in ("function formatTokenCount(value) {",
-                    "function usageAmountText(totals, name) {",
+                    "function usageDimText(d) {",
+                    "function formatUsdAmount(microunits) {",
                     "function usageCostText(totals) {"):
             start = js.index(sig)
             helpers.append(js[start:js.index("\n}", start) + 2])
@@ -322,12 +363,12 @@ class UsageCostM505Tests(unittest.TestCase):
                 self.get(f"/api/v1/tasks/{self.fixture[task_key]}/usage")))
         collect_totals(self.ok(self.get(f"/api/v1/projects/{pid}/ceo/usage")))
         self.assertTrue(payloads)
-        script = "function tr(en, zh) { return en; }\n" + "\n".join(helpers) + """
+        script = self._NODE_I18N_STUB + "\n".join(helpers) + """
 const payloads = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const out = [];
 for (const p of payloads) {
-  for (const name of Object.keys(p.dimensions || {})) {
-    out.push(usageAmountText(p, name));
+  for (const dim of Object.values(p.dimensions || {})) {
+    out.push(usageDimText(dim));
   }
   out.push(usageCostText(p));
 }
@@ -342,22 +383,25 @@ console.log("render-clean:" + out.length);
                          f"{proc.stdout}\n{proc.stderr}")
         self.assertIn("render-clean", proc.stdout)
 
-    def test_classic_usage_cost_text_node_estimated_and_priority_cases(
+    def test_usage_cost_text_node_estimated_and_priority_cases(
             self) -> None:
-        """Classic usageCostText extracted standalone in Node handles all cost modes."""
+        """Web Console usageCostText extracted standalone in Node handles all cost modes."""
 
         node = shutil.which("node")
         if node is None:
             self.skipTest("node unavailable")
         js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
-        sig = "function usageCostText(totals) {"
-        start = js.index(sig)
-        fn_src = js[start:js.index("\n}", start) + 2]
+        extracted = []
+        for sig in (
+            "function formatUsdAmount(microunits) {",
+            "function usageCostText(totals) {",
+        ):
+            start = js.index(sig)
+            extracted.append(js[start:js.index("\n}", start) + 2])
 
         script = (
-            "let LANG = 'en';\n"
-            "function tr(en, zh) { return LANG === 'zh' ? zh : en; }\n"
-            + fn_src
+            self._NODE_I18N_STUB
+            + "\n".join(extracted)
             + """
 const cases = {
   completeUsd: {
@@ -427,17 +471,16 @@ console.log(JSON.stringify(out));
         )
         self.assertEqual(proc.returncode, 0, f"{proc.stdout}\n{proc.stderr}")
         res = json.loads(proc.stdout)
-        # Complete USD estimate
-        self.assertIn("USD ~$0.1234", res["en"]["completeUsd"])
+        # Complete USD estimate (2-decimal half-up with raw microunits preserved)
+        self.assertIn("USD ~$0.12 (", res["en"]["completeUsd"])
         self.assertIn("123400 microunits", res["en"]["completeUsd"])
         self.assertIn("openrouter-2026-12-18", res["en"]["completeUsd"])
         self.assertIn("(estimated)", res["en"]["completeUsd"])
         self.assertIn("（预估）", res["zh"]["completeUsd"])
-        # Tiny positive USD never displays $0.0000
-        self.assertIn("~$0.000050", res["en"]["tinyUsd"])
-        self.assertNotIn("$0.0000 ", res["en"]["tinyUsd"])
-        # Real zero USD displays $0.0000
-        self.assertIn("~$0.0000", res["en"]["zeroUsd"])
+        # Tiny and zero USD preserve raw microunits while displaying ~$0.00
+        self.assertIn("~$0.00 (", res["en"]["tinyUsd"])
+        self.assertIn("50 microunits", res["en"]["tinyUsd"])
+        self.assertIn("~$0.00 (", res["en"]["zeroUsd"])
         # Partial estimate shows coverage counts
         self.assertIn("partial estimate, 3/5", res["en"]["partialEst"])
         self.assertIn("部分预估，3/5", res["zh"]["partialEst"])
@@ -454,13 +497,13 @@ console.log(JSON.stringify(out));
         self.assertIn("unavailable", res["en"]["legacyEmpty"])
         self.assertIn("unavailable", res["en"]["legacyNull"])
 
-    def test_next_usage_cost_text_node_half_up_rounding_and_modes(self) -> None:
-        """Next Web Console USD formatting uses 2-decimal half-up rounding."""
+    def test_usage_cost_text_node_half_up_rounding_and_modes(self) -> None:
+        """Web Console USD formatting uses 2-decimal half-up rounding."""
 
         node = shutil.which("node")
         if node is None:
             self.skipTest("node unavailable")
-        js = (WEB_DIR / "next" / "app.js").read_text(encoding="utf-8")
+        js = (WEB_DIR / "app.js").read_text(encoding="utf-8")
         extracted = []
         for sig in (
             "function formatUsdAmount(microunits) {",
@@ -471,41 +514,7 @@ console.log(JSON.stringify(out));
             extracted.append(js[start:js.index("\n}", start) + 2])
 
         script = (
-            """let LANG = 'en';
-const DICT = {
-  en: {
-    "usage.cost.partialSuffix": " (partial)",
-    "usage.cost.unavailable": "unavailable",
-    "usage.cost.estimatedSuffix": " (estimated)",
-    "usage.cost.partialEstimate": " (partial estimate, {priced}/{total}{extra})",
-    "usage.cost.partialReported": " (partial reported, {known}/{total}{more})",
-    "usage.cost.moreEstimable": "; {count} more estimable",
-    "usage.cost.unknownCount": "{count} unknown",
-    "usage.cost.excludedCount": "{count} excluded",
-    "common.listSep": ", "
-  },
-  zh: {
-    "usage.cost.partialSuffix": "（部分）",
-    "usage.cost.unavailable": "unavailable",
-    "usage.cost.estimatedSuffix": "（预估）",
-    "usage.cost.partialEstimate": "（部分预估，{priced}/{total}{extra}）",
-    "usage.cost.partialReported": "（部分上报，{known}/{total}{more}）",
-    "usage.cost.moreEstimable": "；另有 {count} 条可预估",
-    "usage.cost.unknownCount": "未知 {count} 条",
-    "usage.cost.excludedCount": "排除 {count} 条",
-    "common.listSep": "，"
-  }
-};
-function t(key, vars) {
-  let str = (DICT[LANG] && DICT[LANG][key]) || key;
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      str = str.replace("{" + k + "}", String(v));
-    }
-  }
-  return str;
-}
-"""
+            self._NODE_I18N_STUB
             + "\n".join(extracted)
             + """
 const cases = {
