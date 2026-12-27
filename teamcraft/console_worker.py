@@ -1,10 +1,4 @@
-"""Bounded project observation and optional Wake dispatch loop.
-
-This worker intentionally delegates Herdr interaction to the established
-``teamctl.py`` CLI.  It writes only an atomically replaced, non-authoritative
-observation cache.  TeamCraft SQLite remains the authority for task and Wake
-state, and teamctl's leader lease serializes Wake admission.
-"""
+"""Bounded project observation and optional Wake dispatch loop."""
 from __future__ import annotations
 
 import contextlib
@@ -21,15 +15,11 @@ from collections.abc import Callable
 
 
 OBSERVATION_FILE = "console-observation.json"
-#: Worker-side hard cap (seconds) for one ``teamctl wake-dispatch`` run.
+# Worker-side hard cap (seconds) for one ``teamctl wake-dispatch`` run.
 WAKE_DISPATCH_TIMEOUT_SECONDS = 45
-#: Delivery cap handed to ``teamctl wake-dispatch`` (review #5).  It must stay
-#: <= WAKE_DISPATCH_TIMEOUT_SECONDS so teamctl can finish its own timeout
-#: bookkeeping before the worker's SIGKILL, and < WAKE_LEASE_TTL_SECONDS so
-#: the lease never expires mid-delivery.
+# Delivery cap handed to ``teamctl wake-dispatch`` (review #5).
 WAKE_DELIVERY_TIMEOUT_MS = 40_000
-#: teamctl's default leader-lease TTL (seconds) for ``wake-dispatch``; the
-#: delivery cap must stay under it.
+# Teamctl's default leader-lease TTL (seconds) for ``wake-dispatch``; the delivery cap must stay under it.
 WAKE_LEASE_TTL_SECONDS = 60
 
 
@@ -48,8 +38,7 @@ def _run(command: list[str], timeout: float) -> tuple[int, str]:
 def _observation(payload: object, project_root: Path) -> dict[str, object]:
     base: dict[str, object] = {"schema_version": 1, "observed_at": _utc_now(),
         "source": "teamctl.status",
-        # Review #4: normalize like the roster reader so a symlinked root
-        # spelling still matches on both sides of the observation file.
+        # Review #4: normalize like the roster reader so a symlinked root spelling still matches on both sides of the observation file.
         "project_root": os.path.realpath(str(project_root)),
         "team_id": None, "session_match": False, "members": [], "error_kind": None}
     if not isinstance(payload, dict):
@@ -74,10 +63,7 @@ def observe(teamctl: Path, project_root: Path, timeout: float, *,
             record_worker_activity: bool = False) -> dict[str, object]:
     command = [sys.executable, str(teamctl), "status"]
     if record_worker_activity:
-        # Lane D: only the opt-in dispatch loop records durable worker
-        # activity/settled evidence; the flag stays between "status" and
-        # "--cwd" so root resolution keeps its last-argument contract.  A
-        # plain observe (flag off) must remain read-only on both sides.
+        # Only the opt-in dispatch loop records durable worker activity/settled evidence.
         command.append("--record-worker-activity")
     command.extend(["--cwd", str(project_root)])
     code, output = _run(command, timeout)
@@ -89,8 +75,7 @@ def observe(teamctl: Path, project_root: Path, timeout: float, *,
     if code != 0:
         result["error_kind"] = "teamctl_failed"
     path = project_root / ".teamcraft" / OBSERVATION_FILE
-    # Review #3: a unique temp name keeps concurrent observers from sharing
-    # (and clobbering) one fixed ".tmp" file; os.replace stays atomic.
+    # Review #3: a unique temp name keeps concurrent observers from sharing (and clobbering) one fixed ".tmp" file; os.replace stays atomic.
     descriptor, temporary = tempfile.mkstemp(
         dir=str(path.parent), prefix=OBSERVATION_FILE + ".", suffix=".tmp")
     try:
@@ -112,15 +97,11 @@ def loop(teamctl: Path, project_root: Path, interval: float, dispatch_wakes: boo
             return
     while not stop.is_set() and ready():
         try:
-            # Lane D: only the dispatch-enabled loop opts in to recording
-            # worker activity evidence; observe() stays read-only otherwise.
+            # Only the dispatch-enabled loop opts in to recording worker activity evidence; observe() stays read-only otherwise.
             observation = observe(teamctl, project_root, timeout=30,
                                   record_worker_activity=dispatch_wakes)
             if (dispatch_wakes and ready() and not stop.is_set()
                     and observation["session_match"] and not observation["error_kind"]):
-                # Review #5: pin the teamctl delivery cap to the worker budget
-                # (<= WAKE_DISPATCH_TIMEOUT_SECONDS, < the 60s lease TTL) so a
-                # 45-120s delivery window can no longer be SIGKILLed mid-flight.
                 code, _ = _run([sys.executable, str(teamctl), "wake-dispatch",
                                 "--timeout-ms", str(WAKE_DELIVERY_TIMEOUT_MS),
                                 "--cwd", str(project_root)],

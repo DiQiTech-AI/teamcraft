@@ -1,41 +1,4 @@
-"""M5-03 bounded failure escalation, cloud authorization, and Wake budgets.
-
-This is deliberately a pure decision layer, mirroring the M5-02 Router's
-contract.  It performs no database reads or writes, no Herdr calls, no
-provider or cloud invocation, and no environment or secret lookup.  Callers
-(the Scheduler/Wake Dispatcher/CEO command surface) supply facts already
-persisted elsewhere and are solely responsible for the durable effects this
-module's decisions may authorize:
-
-* Attempt budgets reuse M2-05's finite ``max_attempts`` semantics.  Nothing
-  here creates an Attempt; a permitted retry still goes through the existing
-  fenced dispatch path, and exhaustion maps to NEEDS_HUMAN (never a further
-  implicit attempt).
-* UNKNOWN is never an auto-retryable failure (PLAN 5.2, M0 review 8.2-7/11).
-  An ``unknown`` Attempt must be settled by the M2-05 reconcile path with
-  verified evidence first; this layer refuses both local retry and cloud
-  escalation while ambiguity is unresolved, and it never reclassifies UNKNOWN
-  as a zero-cost retryable failure.
-* Token usage is null-aware (FR-018): unknown usage is never interpreted as
-  zero, free, or as full remaining budget.  A budget dimension whose usage
-  (or projected call size) is unknown becomes ``unknown``, and cloud
-  escalation is conservatively denied on ``unknown`` exactly as on
-  ``exceeded`` — while keeping the two states distinct in the audit payload.
-  A null limit is "unconstrained", which is distinct from proven headroom and
-  is always reported alongside ``usage_known`` so a pass without usage proof
-  stays visible.
-* Cloud escalation requires BOTH an explicit, target-bound approval AND a
-  budget that is not denied by the conservative evaluation.  Without either,
-  cloud is disabled and the caller falls back to BLOCKED/NEEDS_HUMAN.
-* Wake decisions enforce the M2-09 merge-window deferral under an explicit
-  per-window budget.  An urgent item that cannot be sent within budget
-  escalates to a human instead of being silently delayed or dropped, and an
-  unreachable CEO session is isolated rather than replaced.
-
-Every decision carries stable snake_case reason codes plus a SHA-256 digest
-over its canonical JSON payload, so identical inputs replay to identical
-audit evidence (same convention as ``router.RouteDecision``).
-"""
+"""Bounded failure escalation, cloud authorization, and Wake budgets."""
 
 from __future__ import annotations
 
@@ -50,44 +13,36 @@ from .domain import SESSION_STATES, TERMINAL_ATTEMPT_STATUSES
 from .errors import ValidationError
 from .router import LOCALITIES, RouteSelection
 
-#: Durable final WorkerReport outcomes (worker_reports schema v1).
+# Durable final WorkerReport outcomes (worker_reports schema v1).
 WORKER_OUTCOMES = frozenset({"completed", "blocked", "failed"})
 
-#: Conservative failure classification used by every decision in this module.
-#: ``unknown`` is a first-class classification that never authorizes work;
-#: ``unreported`` is the M2-05 "finished without a final report" shape, which
-#: requires an explicit human disposition, not an implicit retry.
+# Conservative failure classification used by every decision in this module.
 FAILURE_CLASSIFICATIONS = frozenset(
     {"in_flight", "unknown", "unreported", "completed", "retryable_failure"}
 )
 
-#: Budget dimension states.  ``unbounded`` means the operator set no cap for
-#: that dimension; it is neither headroom nor consumption.
+# Budget dimension states.
 BUDGET_DIMENSION_STATES = frozenset(
     {"within", "exceeded", "unknown", "unbounded"}
 )
 BUDGET_AGGREGATE_STATES = frozenset({"within", "exceeded", "unknown"})
 
-#: The canonical evaluation order for budget dimensions.  ``total_tokens`` is
-#: intentionally excluded from cap comparison: it overlaps the per-direction
-#: quantities and would double-count headroom.
+# The canonical evaluation order for budget dimensions.
 BUDGET_DIMENSIONS = ("input_tokens", "output_tokens", "cost_microunits")
 
-#: Wake priority is the M2-09 integer 0..100 (higher wins).
+# Wake priority is the M2-09 integer 0..100 (higher wins).
 WAKE_PRIORITY_MIN = 0
 WAKE_PRIORITY_MAX = 100
 DEFAULT_URGENT_WAKE_PRIORITY = 100
 
-#: Credential-shaped text must never enter an audit payload (router convention).
+# Credential-shaped text must never enter an audit payload (router convention).
 _SECRET_TEXT = re.compile(
     r"\bBearer\s+\S+|\bsk-[A-Za-z0-9_-]{8,}|"
     r"\b(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S+",
     re.I,
 )
 
-#: CEO Session states from which a wake may reach the CEO at all.  Anything
-#: else (unknown/missing/exited/starting) is isolated, matching wake.py:
-#: this layer never infers readiness and never starts a replacement session.
+# CEO Session states from which a wake may reach the CEO at all.
 CEO_SENDABLE_STATES = frozenset({"idle"})
 CEO_DEFERRED_STATES = frozenset({"working"})
 
@@ -143,18 +98,11 @@ def _safe_window_id(value: str | None) -> str | None:
     return value
 
 
-# ---------------------------------------------------------------------------
 # Token usage and conservative budget evaluation
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class TokenUsage:
-    """One usage observation where every quantity is null-aware (FR-018).
-
-    A null amount means *unknown* — never zero, never free.  ``total_tokens``
-    is carried for audit but never used to substitute missing directional
-    quantities.
-    """
+    """One usage observation where every quantity is null-aware."""
 
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -165,8 +113,7 @@ class TokenUsage:
         for name in ("input_tokens", "output_tokens", "total_tokens",
                      "cost_microunits"):
             _nullable_non_negative_int(getattr(self, name), f"usage.{name}")
-        # Contradictory evidence (a total below the sum of its known parts)
-        # must fail loudly instead of quietly inflating headroom.
+        # Contradictory evidence (a total below the sum of its known parts) must fail loudly instead of quietly inflating headroom.
         if (self.total_tokens is not None
                 and (self.input_tokens or 0) + (self.output_tokens or 0)
                 > self.total_tokens):
@@ -195,8 +142,7 @@ class TokenUsage:
 
 @dataclass(frozen=True)
 class BudgetLimits:
-    """Per-task cloud caps.  ``None`` means *unconstrained*, not unlimited
-    proven headroom; the aggregate never claims more than this."""
+    """Per-task cloud caps."""
 
     max_input_tokens: int | None = None
     max_output_tokens: int | None = None
@@ -220,13 +166,7 @@ class BudgetLimits:
 
 @dataclass(frozen=True)
 class BudgetEvaluation:
-    """Per-dimension + aggregate budget states under conservative accounting.
-
-    ``aggregate`` collapses in strict severity order ``exceeded > unknown >
-    within``; a dimension with no cap is ``unbounded`` and never rescues an
-    ``unknown`` or ``exceeded`` sibling.  ``sufficient`` is true only for a
-    fully ``within`` aggregate, so unknown usage can never authorize cloud.
-    """
+    """Per-dimension + aggregate budget states under conservative accounting."""
 
     dimensions: Mapping[str, str]
     aggregate: str
@@ -263,14 +203,7 @@ class BudgetEvaluation:
 
 def evaluate_budget(limits: BudgetLimits, used: TokenUsage,
                     projected: TokenUsage | None = None) -> BudgetEvaluation:
-    """Evaluate cloud headroom without ever assuming a null quantity away.
-
-    For each capped dimension the state is ``exceeded`` when
-    ``used + projected > cap``, ``unknown`` when either side is null, and
-    ``within`` otherwise.  An uncapped dimension is ``unbounded``.  Passing
-    ``projected=None`` means "no further call is being modelled"; it does NOT
-    mean the next call is free, and unknown *used* still yields ``unknown``.
-    """
+    """Evaluate cloud headroom without ever assuming a null quantity away."""
 
     if not isinstance(limits, BudgetLimits):
         raise ValidationError("limits must be a BudgetLimits")
@@ -304,19 +237,11 @@ def evaluate_budget(limits: BudgetLimits, used: TokenUsage,
                            usage_known=used.is_known, limits=limits)
 
 
-# ---------------------------------------------------------------------------
 # Attempt failure classification and the finite attempt budget
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class FailureFact:
-    """The settled facts of the most recent Attempt for one Task.
-
-    ``outcome`` is the durable final WorkerReport outcome when one exists;
-    null means no report has been persisted yet.  Contradictory combinations
-    (e.g. an outcome on a non-finished Attempt) are rejected at construction
-    so a decision can never be built on impossible inputs.
-    """
+    """The settled facts of the most recent Attempt for one Task."""
 
     attempt_status: str
     outcome: str | None = None
@@ -341,8 +266,7 @@ class FailureFact:
             if self.outcome in {"blocked", "failed"}:
                 return "retryable_failure"
             return "unreported"
-        # failed / cancelled: an explicit terminal failure the caller may
-        # retry under the finite budget (still approval-gated below).
+        # Failed / cancelled: an explicit terminal failure the caller may retry under the finite budget (still approval-gated below).
         return "retryable_failure"
 
     def payload(self) -> dict[str, Any]:
@@ -382,12 +306,7 @@ ATTEMPT_ACTIONS = frozenset(
 
 @dataclass(frozen=True)
 class AttemptDecision:
-    """Recommendation for the next step against one Task's attempt budget.
-
-    ``new_attempt_permitted`` is the ONLY affirmative signal, and even then
-    this layer creates nothing: the caller must still run the fenced dispatch
-    path.  UNKNOWN never sets it, and exhaustion never does.
-    """
+    """Recommendation for the next step against one Task's attempt budget."""
 
     action: str
     reason_code: str
@@ -421,14 +340,7 @@ class AttemptDecision:
 
 def decide_attempt(budget: AttemptBudget, latest: FailureFact | None, *,
                    retry_approved: bool = False) -> AttemptDecision:
-    """Decide the bounded next step from the latest Attempt's facts.
-
-    ``retry_approved`` must reflect a durable, human ``recovery.retry_approved``
-    Command already recorded through M2-05; it is an input observation, not a
-    promise this layer can fulfill.  Ordering is fixed and fail-closed:
-    in-flight waits, UNKNOWN reconciles, unreported escalates, exhaustion
-    goes to NEEDS_HUMAN, and only an explicit approval opens a bounded retry.
-    """
+    """Decide the bounded next step from the latest Attempt's facts."""
 
     if not isinstance(budget, AttemptBudget):
         raise ValidationError("budget must be an AttemptBudget")
@@ -449,14 +361,12 @@ def decide_attempt(budget: AttemptBudget, latest: FailureFact | None, *,
     if classification == "in_flight":
         return _make("wait", "attempt_in_flight", fact=latest)
     if classification == "unknown":
-        # UNKNOWN is never counted as an auto-retryable failure: it holds the
-        # slot and only verified reconciliation may settle it (M2-05).
+        # UNKNOWN is never counted as an auto-retryable failure: it holds the slot and only verified reconciliation may settle it.
         return _make("reconcile", "unknown_never_auto_retry", fact=latest)
     if classification == "unreported":
         return _make("needs_human", "final_report_missing", fact=latest)
     if classification == "completed":
-        # Execution finished; verification/delivery gates decide the Task —
-        # a retry here would fabricate a failure that has no evidence.
+        # Execution finished; verification/delivery gates decide the Task — a retry here would fabricate a failure that has no evidence.
         return _make("none", "attempt_completed_verify_separately", fact=latest)
     if budget.exhausted:
         return _make("needs_human", "attempt_budget_exhausted", fact=latest)
@@ -465,18 +375,11 @@ def decide_attempt(budget: AttemptBudget, latest: FailureFact | None, *,
     return _make("retry", "bounded_retry_authorized", permitted=True, fact=latest)
 
 
-# ---------------------------------------------------------------------------
 # Cloud escalation authorization
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class CloudApproval:
-    """A durable, human cloud-escalation approval bound to one exact route.
-
-    Like ``router.ManualOverride`` the actor/reason pair is bounded audit text
-    and credential-shaped content is rejected before it can reach an audit
-    payload.
-    """
+    """A durable, human cloud-escalation approval bound to one exact route."""
 
     selection: RouteSelection
     actor: str
@@ -550,16 +453,7 @@ class CloudDecision:
 
 @dataclass(frozen=True)
 class EscalationPolicy:
-    """Budget/escalation posture for the pure decision layer.
-
-    * ``cloud_escalation_requires_approval`` defaults to True (PLAN 7.2).
-      Disabling it is still not enough to call cloud: budget sufficiency is
-      always enforced.
-    * ``urgent_priority`` is the M2-09 wake-priority floor for an urgent item.
-    * ``allow_urgent_interrupt`` is the dedicated policy M2-09 held back for:
-      it must be explicitly enabled before an urgent wake may bypass a
-      working-CEO deferral, and even then it respects the wake budget.
-    """
+    """Budget/escalation posture for the pure decision layer."""
 
     cloud_escalation_requires_approval: bool = True
     urgent_priority: int = DEFAULT_URGENT_WAKE_PRIORITY
@@ -579,14 +473,7 @@ class EscalationPolicy:
 def authorize_cloud_escalation(request: CloudEscalationRequest, *,
                                policy: EscalationPolicy = EscalationPolicy(),
                                ) -> CloudDecision:
-    """Gate one cloud invocation on approval AND budget, fail-closed.
-
-    Fixed evaluation order (part of the public contract): locality, unresolved
-    UNKNOWN, approval presence, approval/route binding, then the conservative
-    budget.  ``denied`` never distinguishes "cheap" from "affordable": on any
-    refusal the caller keeps the Task BLOCKED or takes it to NEEDS_HUMAN;
-    nothing here calls a provider.
-    """
+    """Gate one cloud invocation on approval AND budget, fail-closed."""
 
     if not isinstance(request, CloudEscalationRequest):
         raise ValidationError("request must be a CloudEscalationRequest")
@@ -606,8 +493,7 @@ def authorize_cloud_escalation(request: CloudEscalationRequest, *,
         return _denied("target_locality_not_cloud", budget)
     if request.latest is not None \
             and request.latest.classification == "unknown":
-        # Ambiguity is reconciled locally first; escalating it to a paid
-        # cloud run would multiply unknown side effects instead of settling them.
+        # Ambiguity is reconciled locally first; escalating it to a paid cloud run would multiply unknown side effects instead of settling them.
         return _denied("unresolved_unknown_attempt", budget)
     approval_ok = request.approval is not None \
         and request.approval.selection == request.selection
@@ -617,14 +503,12 @@ def authorize_cloud_escalation(request: CloudEscalationRequest, *,
         if not approval_ok:
             return _denied("approval_target_mismatch", budget)
     elif not approval_ok and request.approval is not None:
-        # Even with approval not strictly required, a present approval must
-        # still bind the exact route it was granted for.
+        # Even with approval not strictly required, a present approval must still bind the exact route it was granted for.
         return _denied("approval_target_mismatch", budget)
     if budget.aggregate == "exceeded":
         return _denied("budget_exceeded", budget, approval_applied=True)
     if budget.aggregate == "unknown":
-        # Null usage is conservatively denied — never summed as zero, never
-        # assumed free — but stays distinct from a proven exhaustion.
+        # Null usage is conservatively denied — never summed as zero, never assumed free — but stays distinct from a proven exhaustion.
         return _denied("budget_unknown_conservative_denied", budget,
                        approval_applied=True)
     return CloudDecision(
@@ -634,18 +518,11 @@ def authorize_cloud_escalation(request: CloudEscalationRequest, *,
     )
 
 
-# ---------------------------------------------------------------------------
 # CEO Wake budget decisions
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class WakeBudget:
-    """Finite CEO wake allowance for one merge window.
-
-    The caller (Wake Dispatcher) tracks the window and supplies the current
-    count; this layer never reads clocks or databases.  ``window_id`` binds
-    the audit to the persisted window it was evaluated against.
-    """
+    """Finite CEO wake allowance for one merge window."""
 
     max_wakes_per_window: int
     wakes_sent_in_window: int
@@ -695,13 +572,7 @@ WAKE_ACTIONS = frozenset({"deliver", "urgent_bypass", "defer", "needs_human"})
 
 @dataclass(frozen=True)
 class WakeDecision:
-    """Whether one merged wake may consume budget now, wait, or escalate.
-
-    ``defer`` keeps the wake pending inside its existing M2-09 window — it
-    never drops events or advances any cursor.  ``needs_human`` is the
-    urgent-but-unaffordable outcome: an urgent event must surface to a person
-    rather than be silently delayed behind a budget it cannot pass.
-    """
+    """Whether one merged wake may consume budget now, wait, or escalate."""
 
     action: str
     reason_code: str
@@ -732,14 +603,7 @@ class WakeDecision:
 
 def decide_wake(request: WakeRequest, *,
                 policy: EscalationPolicy = EscalationPolicy()) -> WakeDecision:
-    """Apply urgent-within-budget rules to one merged wake candidate.
-
-    Ordering (fail-closed): an unreachable CEO isolates first (urgent items
-    escalate; ordinary ones defer without touching budget), then a working
-    CEO defers unless the dedicated urgent-interrupt policy AND budget allow
-    the bypass, then the per-window budget decides delivery — exhaustion
-    defers ordinary wakes but pushes urgent wakes to a human.
-    """
+    """Apply urgent-within-budget rules to one merged wake candidate."""
 
     if not isinstance(request, WakeRequest):
         raise ValidationError("request must be a WakeRequest")
@@ -758,8 +622,7 @@ def decide_wake(request: WakeRequest, *,
         )
 
     if request.ceo_state not in CEO_SENDABLE_STATES | CEO_DEFERRED_STATES:
-        # unknown / missing / exited / starting: isolate exactly like the
-        # M2-09 admission gate; no replacement session is ever implied.
+        # Unknown / missing / exited / starting: isolate exactly like the M2-09 admission gate; no replacement session is ever implied.
         if urgent:
             return _make("needs_human", f"ceo_state_{request.ceo_state}")
         return _make("defer", f"ceo_state_{request.ceo_state}")

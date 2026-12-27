@@ -1,10 +1,4 @@
-"""M5-02 deterministic Harness/Provider/Model routing.
-
-The router is deliberately a pure decision layer.  It consumes the immutable
-M5-01 capability snapshots supplied by its caller and performs no probes,
-database writes, secret lookup, or provider invocation.  An explicit ``now``
-is required so replaying the same inputs also replays health/staleness checks.
-"""
+"""Deterministic Harness/Provider/Model routing."""
 
 from __future__ import annotations
 
@@ -20,11 +14,7 @@ from .providers import CapabilitySnapshot
 
 LOCALITIES = frozenset({"local", "cloud"})
 RISK_LEVELS = frozenset({"normal", "high", "critical"})
-# Canonical risk vocabulary.  Matching is deliberately fail-closed: tags are
-# lower-cased, split on ``-``/``_``/``/``/``.``/``:``/``+`` (and any other
-# non-alphanumeric), then compared case-insensitively while accepting
-# singular/plural, prefix and compact-substring forms.  Multi-word entries
-# also match their separator-free spelling (``api_key`` -> ``apikey``).
+# Canonical risk vocabulary.
 DEFAULT_HIGH_RISK_TAGS = frozenset({
     "auth", "authn", "authz", "authentication", "authorization", "oauth",
     "credential", "credentials",
@@ -38,10 +28,7 @@ DEFAULT_HIGH_RISK_TAGS = frozenset({
 })
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
 _TAG_SEPARATOR = re.compile(r"[^a-z0-9]+")
-# Short stems use prefix matching too (``sshkeys``, ``iamrole``, ``keyring``);
-# only ``auth`` is exact-only because its prefix would flag ordinary words such
-# as ``author``.  The explicit ``authn``/``authz``/``authentication``/
-# ``authorization`` entries cover the intended auth vocabulary.
+# Short stems use prefix matching too (``sshkeys``, ``iamrole``, ``keyring``).
 _PREFIX_EXCLUDED_MARKERS = frozenset({"auth"})
 _MIN_SUBSTRING_MATCH_LENGTH = 5
 _SECRET_TEXT = re.compile(
@@ -92,23 +79,13 @@ class RouteSelection:
 
     @property
     def candidate_id(self) -> str:
-        # M5-01 safe identifiers deliberately permit ``/`` (models and
-        # providers commonly use namespace/name).  A slash-joined string is
-        # therefore ambiguous: ("a/b", "c", "d") collides with
-        # ("a", "b/c", "d").  Canonical JSON preserves the exact tuple
-        # boundaries while remaining stable, compact, and inspectable.
+        # Safe identifiers deliberately permit ``/`` (models and providers commonly use namespace/name).
         return _canonical([self.harness, self.provider, self.model])
 
 
 @dataclass(frozen=True)
 class RouteCandidate:
-    """One selectable route backed by exact M5-01 snapshots.
-
-    ``assurance`` is a project-owned ordinal (0..3).  It is intentionally
-    independent of price so risk gates can run before any cost preference.
-    ``cost_rank`` is only a deterministic relative preference; the router
-    never treats missing usage or price as zero/free.
-    """
+    """One selectable route backed by exact M5-01 snapshots."""
 
     harness_snapshot: CapabilitySnapshot
     provider_snapshot: CapabilitySnapshot
@@ -256,12 +233,7 @@ def _normalize_tag(tag: str) -> tuple[str, ...]:
 
 
 def _singular_forms(token: str) -> frozenset[str]:
-    """Return the token plus conservative singular spellings.
-
-    Only one plural marker is removed, which keeps the result deterministic and
-    avoids stemmer dictionaries.  Irregular forms used by the risk vocabulary
-    (``passwd``, ``apikey``) are listed explicitly instead.
-    """
+    """Return the token plus conservative singular spellings."""
 
     forms = {token}
     if token.endswith("ies") and len(token) > 3:
@@ -295,22 +267,18 @@ def _is_high_risk_tag(tag: str, single: frozenset[str],
     if not parts:
         return False
     joined = "".join(parts)
-    # Multi-word policy markers match both their canonical separator forms and
-    # any compact substring (``apikey`` inside ``myapikey``).
+    # Multi-word policy markers match both their canonical separator forms and any compact substring (``apikey`` inside ``myapikey``).
     if any(marker in joined for marker in compact):
         return True
     for part in parts:
         forms = _singular_forms(part)
         if any(form in single for form in forms):
             return True
-        # Prefix matching handles affixed and concatenated forms such as
-        # ``passwordless``, ``credentialed``, ``sshkeys``, and ``iamrole``.
+        # Prefix matching handles affixed and concatenated forms such as ``passwordless``, ``credentialed``, ``sshkeys``, and ``iamrole``.
         if any(form.startswith(marker) for form in forms for marker in single
                if marker not in _PREFIX_EXCLUDED_MARKERS):
             return True
-    # Substring matching for long single-token stems covers affixed compounds
-    # such as ``mypassword`` or ``proddeploy``; short stems are prefix-only so
-    # ``miami`` does not look like ``iam``.
+    # Substring matching for long single-token stems covers affixed compounds such as ``mypassword`` or ``proddeploy``.
     return any(len(marker) >= _MIN_SUBSTRING_MATCH_LENGTH and marker in joined
                for marker in single)
 
@@ -342,13 +310,7 @@ def _decision(selection: RouteSelection | None, reason_code: str, *,
 
 def route(request: RouteRequest, candidates: Iterable[RouteCandidate], *,
           policy: RouterPolicy = RouterPolicy(), now: datetime) -> RouteDecision:
-    """Choose one eligible route using stable, replayable ordering.
-
-    The filtering order is part of the public contract: current health and
-    model presence, required capabilities, then risk assurance.  An override
-    is evaluated only after these gates and therefore cannot weaken them.
-    Invalid overrides fail closed rather than silently falling back.
-    """
+    """Choose one eligible route using stable, replayable ordering."""
 
     current = _aware_utc(now)
     required = tuple(sorted(request.required_capabilities))

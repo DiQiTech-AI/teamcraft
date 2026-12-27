@@ -1,31 +1,4 @@
-"""Durable Wake inbox, event aggregation, and delivery state (M2-09).
-
-This module consumes the append-only project Event stream under the existing
-Scheduler Leader lease.  It persists deterministic Wake batches and explicit
-acknowledgement cursors, but deliberately performs no Herdr calls.  Any future
-delivery or acknowledgement path must pass the M2-08 CEO initialization gate.
-
-M5-03 adds an optional wake budget to the admission boundary.  When no budget
-is configured (the default, ``budget=None``) admission behaves exactly as the
-pre-budget M2-09 contract: identical deferred reasons, identical events, and
-no budget accounting.  When a budget IS configured, ``admit_pending_wake``
-consults the pure ``teamcraft.escalation`` layer against durable consumption
-already persisted in this project's Wake rows before any external dispatch is
-bound, so a budget cannot be bypassed by any delivery driver.  An urgent wake
-may interrupt a working CEO only when the budget has remaining allowance AND
-the caller explicitly opts in through ``EscalationPolicy.allow_urgent_interrupt``
-— the "dedicated policy and budget path" the M2-09 hold referred to.
-
-The same slice owns the needs-human escape for an urgent Wake the budget
-refused: :func:`record_urgent_wake_escalation` writes the durable
-``wake.urgent_escalated`` Event and, in that same transaction, moves the Wake
-from ``pending`` to ``blocked`` with an auditable
-``urgent_wake_budget_exhausted:<used>/<max>`` detail.  ``blocked`` therefore
-carries two compatible meanings — "explicit reconciliation proved this was
-NOT delivered, never auto-resend" and "budget-exhausted needs-human
-escalation" — both of which forbid automatic delivery until a human acts, and
-both of which remain visible through ``wake-status --state blocked``.
-"""
+"""Durable Wake inbox, event aggregation, and delivery state."""
 
 from __future__ import annotations
 
@@ -48,8 +21,7 @@ MAX_WAKE_BATCH_SIZE = 1000
 _CEO_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 _DEDUPE_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:/@+-]{0,191}\Z")
 
-# High priority events keep their relative order when coalesced with normal
-# activity.  Unknown domain events remain eligible at ordinary priority.
+# High priority events keep their relative order when coalesced with normal activity.
 _PRIORITY_BY_KIND = {
     "escalation.cloud_needs_human": 100,
     "recovery.escalated": 100,
@@ -157,9 +129,7 @@ class AdmissionResult:
     wake: Wake
     command: commands.Command | None
     deferred_reason: str | None = None
-    #: SHA-256 digest of the M5-03 ``escalation.WakeDecision`` that
-    #: authorized or deferred this admission.  ``None`` whenever no budget
-    #: was configured, keeping pre-budget results byte-identical.
+    # SHA-256 digest of the M5-03 ``escalation.WakeDecision`` that authorized or deferred this admission.
     decision_digest: str | None = None
 
 
@@ -184,34 +154,19 @@ class DismissResult:
     cursor: WakeCursor | None
 
 
-# ---------------------------------------------------------------------------
-# M5-03 wake budget (durable enforcement before external dispatch)
-# ---------------------------------------------------------------------------
+# Wake budget (durable enforcement before external dispatch)
 
 DEFAULT_WAKE_BUDGET_WINDOW_SECONDS = 3600
 MAX_WAKE_BUDGET_WINDOW_SECONDS = 86400
 
-#: States that represent a wake which reached (or may have reached) the CEO
-#: transport and therefore conservatively consumes window allowance.  Pending
-#: wakes never count; ``blocked`` rows never consumed attention and stay
-#: excluded — that covers both the explicitly reconciled NOT-delivered row and
-#: the budget-exhausted needs-human escalation written by
-#: :func:`record_urgent_wake_escalation`.
+# States that represent a wake which reached (or may have reached) the CEO transport and therefore conservatively consumes window allowance.
 _CONSUMING_WAKE_STATES = ("sending", "submitted", "acknowledged", "processed",
                          "unknown")
 
 
 @dataclass(frozen=True)
 class WakeBudgetConfig:
-    """Explicit per-target wake allowance enforced at admission.
-
-    Consumption is derived from durable Wake rows — never from process memory
-    — so restarts and leader changes replay the same allowance.  In-flight
-    ``sending``/``unknown`` rows count as spent because the prompt may already
-    have reached the CEO; deferring rather than double-spending is the
-    conservative direction.  ``max_wakes_per_window == 0`` deliberately freezes
-    automatic dispatch without freezing intake.
-    """
+    """Explicit per-target wake allowance enforced at admission."""
 
     max_wakes_per_window: int
     window_seconds: int = DEFAULT_WAKE_BUDGET_WINDOW_SECONDS
@@ -229,11 +184,7 @@ class WakeBudgetConfig:
 
 
 def _budget_window(now: datetime, seconds: int) -> tuple[str, str]:
-    """Deterministic (floor_iso, window_id) bucket for the budget window.
-
-    The id equals the floor timestamp so a replayed evaluation binds the same
-    persisted rows the decision saw.
-    """
+    """Deterministic (floor_iso, window_id) bucket for the budget window."""
     epoch = int(now.timestamp())
     bucket = epoch - epoch % seconds
     floor_iso = _iso(datetime.fromtimestamp(bucket, timezone.utc))
@@ -259,11 +210,7 @@ def wake_budget_usage(
     window_seconds: int = DEFAULT_WAKE_BUDGET_WINDOW_SECONDS,
     clock: Clock | None = None,
 ) -> int:
-    """Read-only audit view: wakes consumed within the current budget window.
-
-    Every counted row is one that reached (or ambiguously may have reached)
-    the transport inside the window; this never mutates state.
-    """
+    """Read-only audit view: wakes consumed within the current budget window."""
     domain.require_head(conn)
     target_ceo_name = _validate_target(target_ceo_name)
     if (isinstance(window_seconds, bool)
@@ -275,9 +222,7 @@ def wake_budget_usage(
     return _consumed_in_window(conn, project_id, target_ceo_name, floor_iso)
 
 
-#: Durable source of truth for the project wake budget (M5-01 precedent:
-#: append-only events as config snapshots).  The kind starts with ``wake.``
-#: so event ingestion ignores it — recording a budget can never wake the CEO.
+# Durable source of truth for the project wake budget.
 WAKE_BUDGET_CONFIG_EVENT = "wake.budget_config"
 _WAKE_CONFIG_ACTOR_MAX_BYTES = 64
 _WAKE_CONFIG_REASON_MAX_BYTES = 512
@@ -324,16 +269,7 @@ def record_wake_budget(
     reason: str,
     clock: Clock | None = None,
 ) -> WakeBudgetPolicy:
-    """Durably set the project wake budget; the newest record is authoritative.
-
-    This writes one audited ``wake.budget_config`` Event under the project
-    Leader lease — no Command, no transport, no CEO interaction.  Because the
-    budget lives in the durable event store, EVERY later
-    :func:`admit_pending_wake` enforces it even if its caller (for example
-    the pre-M5-03 CLI dispatch loop) knows nothing about budget parameters;
-    changing or lifting a budget is itself a lease-fenced, actor-attributed
-    event, never a silent per-call bypass of persisted state by omission.
-    """
+    """Durably set the project wake budget; the newest record is authoritative."""
     domain.require_head(conn)
     if lease.scope != leader.project_scope(project_id):
         raise leader.StaleLeaderError("lease scope does not match project",
@@ -370,11 +306,7 @@ def record_wake_budget(
 def get_wake_budget(
     conn: TeamCraftConnection, project_id: str,
 ) -> WakeBudgetPolicy | None:
-    """Return the newest durable budget policy, or ``None`` when unset.
-
-    A present-but-invalid config raises (fail closed): admissions must not
-    silently run unenforced because the audit row could not be understood.
-    """
+    """Return the newest durable budget policy, or ``None`` when unset."""
     domain.require_head(conn)
     row = conn.execute(
         "SELECT payload_json FROM events WHERE kind=? AND project_id=?"
@@ -401,14 +333,10 @@ def get_wake_budget(
             "admitting wakes") from exc
 
 
-#: Reason prefix that marks a deferral as "a human has to act": the decision
-#: layer classifies an urgent item the per-window budget refused as
-#: ``needs_human`` (``urgent_wake_budget_exhausted:<used>/<max>``).
+# Reason prefix that marks a deferral as "a human has to act".
 URGENT_WAKE_BUDGET_EXHAUSTED_REASON = "urgent_wake_budget_exhausted"
 
-#: Durable human-escalation record for that refusal.  Like the budget config
-#: kind it starts with ``wake.``, so event ingestion ignores it and an
-#: escalation can never wake the CEO itself.
+# Durable human-escalation record for that refusal.
 URGENT_WAKE_ESCALATION_EVENT = "wake.urgent_escalated"
 _URGENT_ESCALATION_DETAIL_MAX_BYTES = 512
 
@@ -421,13 +349,7 @@ def _urgent_escalation_reason(
     detail: str | None,
     clock: Clock | None,
 ) -> str:
-    """Auditable ``<code>:<used>/<max>`` reason for the blocked Wake.
-
-    The caller's refusal detail wins when it already carries the stable code
-    (it is the exact count the admission path observed).  Otherwise the count
-    is re-derived from the durable budget window, so the Wake ``detail`` is
-    always a reproducible audit fact rather than free text.
-    """
+    """Auditable ``<code>:<used>/<max>`` reason for the blocked Wake."""
     text: str | None = None
     if detail is not None:
         text = _config_audit_text(
@@ -449,13 +371,7 @@ def _urgent_escalation_reason(
 def _find_urgent_wake_escalation_event(
     conn: TeamCraftConnection, project_id: str, wake_id: str,
 ) -> events.Event | None:
-    """Newest persisted escalation Event for one Wake, if any.
-
-    The content-addressed event id collapses identical replays; this lookup
-    makes the *Wake state* transition idempotent too, because once the Wake
-    left ``pending`` the durable ledger is the only authority on whether it
-    was already escalated.
-    """
+    """Newest persisted escalation Event for one Wake, if any."""
     rows = conn.execute(
         "SELECT event_id FROM events WHERE kind=? AND project_id=?"
         " ORDER BY seq DESC",
@@ -481,32 +397,7 @@ def record_urgent_wake_escalation(
     detail: str | None = None,
     clock: Clock | None = None,
 ) -> tuple[events.Event, bool]:
-    """Escalate an over-budget urgent Wake to a human, durably and atomically.
-
-    :func:`admit_pending_wake` deliberately only *defers* when the budget
-    refused an urgent item — it never drops the Wake and never silently
-    resolves it.  The dispatch path that observed the refusal calls this
-    function, which is the ONLY transition that turns the refusal into durable
-    work for a human: one transaction writes the ``wake.urgent_escalated``
-    Event **and** moves the Wake from ``pending`` to ``blocked``, recording
-    ``urgent_wake_budget_exhausted:<used>/<max>`` (or the equivalent caller
-    reason) in the Wake ``detail``.  A blocked Wake is never admitted again,
-    so the refusal cannot be mistaken for a retryable backlog item.
-
-    ``blocked`` is shared with the explicit reconciliation vocabulary
-    ("inspected and proven NOT delivered; automatic resend prohibited", see
-    :func:`reconcile_wake_delivery`).  Both uses mean "automatic delivery is
-    forbidden until a human reconciles", and ``wake-status --state blocked``
-    is the notification consumer that lists them with their ``detail``.
-
-    Idempotent per Wake: if the Wake is already blocked by an earlier
-    escalation, the existing Event is returned with ``inserted=False`` and
-    neither the row nor the event stream changes.  Repeated dispatch attempts
-    therefore cannot duplicate the escalation, and a later budget window
-    cannot produce a second record for the same Wake because the Wake is
-    permanently blocked.  It never emits a Command and never touches the
-    transport.
-    """
+    """Escalate an over-budget urgent Wake to a human, durably and atomically."""
     domain.require_head(conn)
     if lease.scope != leader.project_scope(project_id):
         raise leader.StaleLeaderError(
@@ -540,9 +431,7 @@ def record_urgent_wake_escalation(
         try:
             persisted = get_wake_budget(conn, project_id)
         except ValidationError:
-            # A corrupt budget config must not block the escalation itself:
-            # admission already refused fail-closed, and losing the human
-            # signal would be the worse failure.
+            # A corrupt budget config must not block the escalation itself.
             budget_config_invalid = True
         reason = _urgent_escalation_reason(
             conn, project_id, str(row[2]), persisted, detail, clock)
@@ -574,16 +463,13 @@ def record_urgent_wake_escalation(
                 detail, "detail", limit=_URGENT_ESCALATION_DETAIL_MAX_BYTES)
         body = json.dumps(payload, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"))
-        # A content-addressed key keeps identical repeated attempts at one
-        # record while letting a genuinely changed context be recorded again.
+        # A content-addressed key keeps identical repeated attempts at one record while letting a genuinely changed context be recorded again.
         event_id = ("wake_urgent_escalated_"
                    + hashlib.sha256(body.encode("utf-8")).hexdigest()[:32])
         event, _inserted = events.append_event_idempotent(
             conn, URGENT_WAKE_ESCALATION_EVENT, project_id=project_id,
             payload_json=body, event_id=event_id, clock=clock)
-        # Same transaction as the Event: the Wake leaves the dispatchable
-        # state only together with its durable human-escalation record.  The
-        # CAS also converges a legacy pending row that already had a record.
+        # Same transaction as the Event: the Wake leaves the dispatchable state only together with its durable human-escalation record.
         now = _iso(_now(clock))
         changed = conn.execute(
             "UPDATE wakes SET state='blocked',detail=?,updated_at=? "
@@ -764,12 +650,7 @@ def ingest_events(
     limit: int = 200,
     clock: Clock | None = None,
 ) -> IngestResult:
-    """Persist one page of project events as deterministic pending Wake rows.
-
-    Wake intake is safe before CEO initialization because it performs no
-    external action.  Event links and ``scanned_seq`` advance atomically under
-    the project Leader lease; retries after a crash either see both or neither.
-    """
+    """Persist one page of project events as deterministic pending Wake rows."""
     domain.require_head(conn)
     target_ceo_name = _validate_target(target_ceo_name)
     if lease.scope != leader.project_scope(project_id):
@@ -810,9 +691,7 @@ def ingest_events(
                 "SELECT wake_id FROM wake_events WHERE event_seq=?", (event.seq,),
             ).fetchone()
             if existing_link is not None:
-                # A cursor and event link commit together.  Finding a link past
-                # the cursor means persisted state is inconsistent; do not
-                # silently attach the same event to another Wake.
+                # A cursor and event link commit together.
                 raise storage.StorageError(
                     f"event seq {event.seq} is already linked to Wake {existing_link[0]} past its cursor"
                 )
@@ -876,44 +755,7 @@ def admit_pending_wake(
     budget: WakeBudgetConfig | None = None,
     policy: escalation.EscalationPolicy | None = None,
 ) -> AdmissionResult:
-    """Bind one eligible Wake to an idempotent CEO Command and reserve sending.
-
-    This is only the durable pre-I/O boundary.  It does not contact Herdr.
-    The host-trusted M2-08 initialization record is required before *any*
-    command or Wake state is changed.  A future sender must reconcile a
-    persisted ``sending`` row after interruption; it must never call this API
-    as a way to blindly resend that row.
-
-    M5-03 budget semantics:
-
-    * ``budget=None`` and no persisted config — the pre-budget M2-09 path,
-      unchanged: working CEO defers as ``ceo_working``, non-idle CEO
-      isolates as ``ceo_<state>``, and no counting or decision digest is
-      produced.
-    * Persisted config — the newest durable ``wake.budget_config`` Event
-      (see :func:`record_wake_budget`) is enforced even when the caller
-      never passes budget parameters, so legacy dispatch loops cannot
-      dispatch over budget.
-    * An explicit ``budget`` overrides the persisted budget for this call;
-      the accompanying urgent policy comes from ``policy`` when given,
-      otherwise the persisted policy when the budget was persisted,
-      otherwise the conservative default (urgent interrupt off).
-    * Configured ``budget`` — window consumption is re-derived from durable
-      Wake rows under the same write transaction, and the pure
-      :func:`teamcraft.escalation.decide_wake` layer adjudicates before a
-      Command is created.  A denied admission writes nothing: the Wake stays
-      ``pending``, no cursor or state moves, and the reason carries the
-      stable code plus consumed/max counts (for example
-      ``wake_budget_exhausted:2/2``).  An exhausted *urgent* item surfaces
-      as ``urgent_wake_budget_exhausted:<n>/<max>`` for the caller to
-      escalate through the recovery path — this module never fabricates a
-      NEEDS_HUMAN transition itself.
-    * A working CEO is interrupted only by an ``urgent_bypass`` decision,
-      which requires urgency (priority at/above ``policy.urgent_priority``),
-      remaining budget allowance, AND the explicit
-      ``policy.allow_urgent_interrupt`` opt-in (default off).  All M2-08
-      identity gates still apply to a bypass.
-    """
+    """Bind one eligible Wake to an idempotent CEO Command and reserve sending."""
     domain.require_head(conn)
     if budget is not None and not isinstance(budget, WakeBudgetConfig):
         raise ValidationError("budget must be a WakeBudgetConfig or None")
@@ -947,11 +789,6 @@ def admit_pending_wake(
         consumed = 0
         budget_source = "parameter" if budget is not None else None
         if budget is None:
-            # Enforceability: even callers that predate M5-03 (and therefore
-            # never pass a budget) are governed by the newest durable
-            # wake.budget_config event.  An explicit parameter overrides the
-            # persisted budget, and its policy defaults stay conservative
-            # (no urgent interrupt) unless passed or persisted alongside.
             persisted = get_wake_budget(conn, project_id)
             if persisted is not None:
                 budget = persisted.budget
@@ -962,8 +799,7 @@ def admit_pending_wake(
             floor_iso, window_id = _budget_window(current, budget.window_seconds)
             consumed = _consumed_in_window(conn, project_id, item.target_ceo_name,
                                           floor_iso)
-            # A configuration shrunk below durable consumption must defer, not
-            # crash the admission; the raw count still reports the truth.
+            # A configuration shrunk below durable consumption must defer, not crash the admission; the raw count still reports the truth.
             counted = min(consumed, budget.max_wakes_per_window)
             budget_decision = escalation.decide_wake(
                 escalation.WakeRequest(
@@ -988,8 +824,7 @@ def admit_pending_wake(
                           else budget_decision.decision_digest)
 
         if session.state == "working":
-            # The M2-09 hold stays the default.  M5-03 releases an interrupt
-            # ONLY through an in-budget, explicitly opted-in urgent bypass.
+            # The M2-09 hold stays the default.
             if budget_decision is None or budget_decision.action != "urgent_bypass":
                 reason = ("ceo_working" if budget_decision is None
                         else budget_decision.reason_code)
@@ -998,14 +833,11 @@ def admit_pending_wake(
                             f"{budget.max_wakes_per_window}")
                 return AdmissionResult(item, None, reason, decision_digest)
         elif session.state != "idle":
-            # Unknown, missing, or exited sessions are isolated.  This path
-            # never starts a replacement session.
+            # Unknown, missing, or exited sessions are isolated.
             return AdmissionResult(item, None, f"ceo_{session.state}",
                                  decision_digest)
         elif budget_decision is not None and budget_decision.action != "deliver":
-            # Idle CEO but the window budget denies dispatch.  Nothing is
-            # written: the Wake remains pending for a later window, and the
-            # urgent variant carries the escalation code for the caller.
+            # Idle CEO but the window budget denies dispatch.
             return AdmissionResult(
                 item, None,
                 f"{budget_decision.reason_code}:{consumed}/"
@@ -1036,8 +868,7 @@ def admit_pending_wake(
             "event_digest": item.event_digest,
         }
         if budget_audit is not None:
-            # Additive only when a budget is configured: the durable audit
-            # binds this dispatch to the exact window allowance it consumed.
+            # Additive only when a budget is configured: the durable audit binds this dispatch to the exact window allowance it consumed.
             payload["wake_budget"] = budget_audit
             payload["urgent_bypass"] = (
                 budget_decision.action == "urgent_bypass")
@@ -1046,8 +877,7 @@ def admit_pending_wake(
             idempotency_key=f"wake:{project_id}:{item.id}:send:v1",
             kind="ceo.wake",
             payload_json=json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-            # M3-04 traceability: project-stamped so the wake Command's audit
-            # events resolve through the project even without a Task binding.
+            # Traceability: project-stamped so the wake Command's audit events resolve through the project even without a Task binding.
             evidence_json=json.dumps({"project_id": project_id},
                                     sort_keys=True, separators=(",", ":")),
             clock=clock,
@@ -1072,8 +902,7 @@ def admit_pending_wake(
                            "target_session_id": initialization.native_session_id,
                            "first_seq": item.first_seq, "last_seq": item.last_seq}
         if budget_audit is not None:
-            # Durable audit binds the reserved dispatch to the exact window
-            # allowance it consumed; absent without a configured budget.
+            # Durable audit binds the reserved dispatch to the exact window allowance it consumed; absent without a configured budget.
             sending_payload["wake_budget"] = budget_audit
             sending_payload["urgent_bypass"] = (
                 budget_decision.action == "urgent_bypass")
@@ -1099,12 +928,7 @@ def record_submission_result(
     receipt_json: str | None = None,
     clock: Clock | None = None,
 ) -> Wake:
-    """Commit a Wake transport result without treating it as CEO acknowledgement.
-
-    ``submitted`` means the Herdr transport confirmed prompt submission;
-    ``unknown`` means the effect may have happened and must be reconciled.
-    Neither outcome advances the CEO acknowledgement cursor.
-    """
+    """Commit a Wake transport result without treating it as CEO acknowledgement."""
     domain.require_head(conn)
     if outcome not in {"submitted", "unknown"}:
         raise ValidationError("Wake submission outcome must be submitted or unknown")
@@ -1173,12 +997,7 @@ def recover_interrupted_submissions(
     *,
     clock: Clock | None = None,
 ) -> tuple[Wake, ...]:
-    """Move prior Leader ``sending`` rows to UNKNOWN after lease takeover.
-
-    A current fenced Leader proves the previous executor can no longer own
-    the project. The old external call may nevertheless have completed, so
-    recovery records ambiguity and never retries it.
-    """
+    """Move prior Leader ``sending`` rows to UNKNOWN after lease takeover."""
     domain.require_head(conn)
     if lease.scope != leader.project_scope(project_id):
         raise leader.StaleLeaderError("lease scope does not match project", scope=lease.scope, epoch=lease.epoch)
@@ -1226,17 +1045,7 @@ def reconcile_wake_delivery(
     evidence_json: str,
     clock: Clock | None = None,
 ) -> Wake:
-    """Settle UNKNOWN only from explicit inspection; never resends the prompt.
-
-    A positive finding settles the Command and Wake as submitted. A finding
-    that delivery did not occur expires the Command and blocks the Wake for
-    manual follow-up. Neither result creates a replacement Command.
-
-    ``blocked`` is also written by :func:`record_urgent_wake_escalation` for
-    a budget-exhausted urgent Wake.  Both rows share one meaning — automatic
-    delivery is forbidden until a human acts — and the ``detail`` column says
-    which cause applies.
-    """
+    """Settle UNKNOWN only from explicit inspection; never resends the prompt."""
     domain.require_head(conn)
     if not isinstance(delivered, bool):
         raise ValidationError("delivered must be a boolean inspection result")
@@ -1307,11 +1116,7 @@ def acknowledge_wake(
     acknowledged_through_seq: int,
     clock: Clock | None = None,
 ) -> Wake:
-    """Record explicit CEO acknowledgement; never infer it from idle/done.
-
-    The CEO initialization policy must pass; transport submission alone is
-    never treated as CEO acknowledgement.
-    """
+    """Record explicit CEO acknowledgement; never infer it from idle/done."""
     domain.require_head(conn)
     if lease.scope != leader.project_scope(project_id):
         raise leader.StaleLeaderError("lease scope does not match project", scope=lease.scope, epoch=lease.epoch)
@@ -1487,7 +1292,7 @@ def _classify_dismiss_candidates(
             candidates.append((item, "explicit"))
         return candidates, skipped_count
 
-    # mode == "obsolete"
+    # Mode == "obsolete"
     if normalized_wake_ids is not None and not normalized_wake_ids:
         return [], 0
     sql = (
@@ -1567,14 +1372,7 @@ def dismiss_pending_wakes(
     dry_run: bool = False,
     clock: Clock | None = None,
 ) -> DismissResult:
-    """Auditably converge obsolete or explicitly selected pending Wakes.
-
-    Zero schema migration: transitions eligible ``pending`` rows to
-    ``processed`` with ``submitted_at IS NULL`` and a ``dismissed:<reason>``
-    detail while appending a ``wake.dismissed`` audit event per row.  Budget
-    consumption in :func:`_consumed_in_window` excludes dismissed rows so
-    historical cleanup never consumes M5-03 wake allowance.
-    """
+    """Auditably converge obsolete or explicitly selected pending Wakes."""
     domain.require_head(conn)
     if lease is not None:
         if lease.scope != leader.project_scope(project_id):
@@ -1687,8 +1485,7 @@ def dismiss_pending_wakes(
                 ),
                 clock=clock,
             )
-            # Atomic transition pending -> processed within this transaction
-            # without altering the v12 trigger or setting submitted_at.
+            # Atomic transition pending -> processed within this transaction without altering the v12 trigger or setting submitted_at.
             changed = conn.execute(
                 "UPDATE wakes SET state='unknown', updated_at=? "
                 "WHERE id=? AND state='pending'",
@@ -1771,8 +1568,7 @@ def dismiss_pending_wakes(
         return _apply()
 
 
-#: M3-04: default horizon after which an unconsumed manual CEO request is
-#: swept to ``expired`` (TTL) instead of lingering invisibly forever.
+# Default horizon after which an unconsumed manual CEO request is swept to ``expired`` (TTL) instead of lingering invisibly forever.
 MANUAL_WAKE_REQUEST_TTL_SECONDS = 24 * 3600
 
 
@@ -1789,22 +1585,7 @@ def request_ceo_attention(
     ttl_seconds: int = MANUAL_WAKE_REQUEST_TTL_SECONDS,
     clock: Clock | None = None,
 ) -> tuple[commands.Command, bool]:
-    """Queue a durable manual "ask the CEO to look at this" request.
-
-    This records intent ONLY:
-
-    * one durable ``ceo.wake_request`` Command (idempotency key + bounded
-      TTL, so the request is always visible and can never stay pending
-      forever — the scheduler sweep expires it if the runtime is absent);
-    * one ``ceo.wake_requested`` Event linked to the project (and Task when
-      bound).  The event kind deliberately is NOT on the ingestion ignore
-      list, so the next fenced scheduler tick folds it into an ordinary
-      merged Wake candidate under M2-09's dedupe/window rules — that is the
-      ONLY path to prompt delivery, and it lives exclusively behind the
-      Leader lease plus CEO initialization gates.
-
-    This function never admits, sends, or resumes anything.
-    """
+    """Queue a durable manual "ask the CEO to look at this" request."""
 
     target = _validate_target(target_ceo_name)
     if (not isinstance(actor, str) or not actor.strip()
@@ -1832,7 +1613,7 @@ def request_ceo_attention(
                               separators=(",", ":"))
 
     def _body(conn: TeamCraftConnection) -> tuple[commands.Command, bool]:
-        domain.get_project(conn, project_id)  # uniform NotFound first
+        domain.get_project(conn, project_id)  # Uniform NotFound first
         submission = commands.submit_command(
             conn, idempotency_key=idempotency_key, kind="ceo.wake_request",
             payload_json=body, evidence_json=evidence_json,

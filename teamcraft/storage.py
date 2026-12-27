@@ -1,75 +1,6 @@
-"""M1-03 SQLite repository boundary: connection, migration v1, backup/restore.
+"""SQLite storage boundary: connections, migrations, and verified backup/restore.
 
-Scope is deliberately narrow (M0 review 9.1 M1-03 / 8.2-1, 7, 13, 14):
-
-* explicit-path connections with ``foreign_keys``, ``journal_mode=WAL`` and
-  ``busy_timeout`` enforced;
-* atomic schema migration v1 with version recording (``user_version`` plus an
-  audit table), executed *inside one exclusive transaction with re-checks*, so
-  concurrent migrators converge instead of colliding on "table exists";
-* a hard refusal of any database whose schema version is newer than this
-  build, enforced in three layers against TOCTOU: a fail-closed read-only
-  gate *before* any write-capable open, a re-check on the writable connection
-  *before* persistent pragmas, and re-checks under the exclusive write lock
-  in ``transaction()``/``migrate_to_head``; ``connect`` returns a narrowed
-  ``TeamCraftConnection`` facade that keeps callers off the writable handle
-  entirely — reads run on a strict ``mode=ro`` channel, the hidden writable
-  connection carries a permanent ``set_authorizer`` that refuses every
-  mutating SQLite action code outside the gate (no SQL-text parsing is used
-  as a security boundary), chained cursors are controlled facades, and
-  ``executescript``/``commit``/``rollback`` are not exposed; the page-level
-  Online Backup API bypasses SQL authorization, so backups run ONLY through
-  ``backup_database``/``restore_backup``, which copy into a private 0700
-  staging file, verify fully, and publish the verified inode with
-  ``os.link`` — EEXIST makes overwriting any pre-existing public file
-  impossible (review R6 + P-fixes 10; the P-fixes 9 rename-pivot cannot
-  reach staging writes); durable writes run inside
-  ``transaction()`` (deliberate reflection into private attributes
-  is trusted-first-party scope, not claimed defended);
-* base tables: ``schema_migrations``, ``projects``, ``tasks``, ``agents``,
-  ``attempts``, ``sessions`` (v1), plus ``task_dependencies`` added by the
-  forward-only v2 migration (M1-04 DAG storage).  The v1 -> v2 upgrade runs
-  inside one exclusive transaction and never rewrites a v1 table; an
-  un-upgraded v1 database remains fully usable for this module's contracts
-  and is refused only by the *domain* layer (M1-04 services demand head).
-  The full state machine, events and
-  commands (M1-04/M1-05), the Watcher, Web, Worktree and Router are NOT part
-  of this module;
-* corrected PRD DDL points: a database-enforced single *occupying* attempt per
-  task (created/starting/active/unknown all hold the slot — an unresolved
-  attempt must never allow parallel re-dispatch) and nullable Commit/report
-  evidence columns so both ship and scout samples are expressible;
-* consistent backups via the SQLite Online Backup API (never a bare copy of
-  the main ``.db`` while the WAL is live), performed in a private 0700
-  staging file and published ONLY via ``os.link`` so a pre-existing public
-  target can never be overwritten or replaced (EEXIST refusal is atomic and
-  unconditional); manifests carrying schema/app versions, digests, size,
-  filename and an applicable generation; restore that cross-verifies the
-  *snapshot itself* against the manifest before publishing the verified
-  staged inode the same way; retention as a conservative dry-run entry point
-  that can never delete protected or generation-unbound recovery evidence
-  (``delete=True`` is refused outright); staging directories are RETAINED
-  on success AND on failure — nothing in this module ever unlinks or
-  truncates, and because publication hard-links the staged inode, success
-  retention costs zero extra data blocks.  OTHER SAME-UID PROCESSES ARE A
-  DECLARED TRUST BOUNDARY for this local single-machine library (that
-  world already controls every file this library can touch; no POSIX path
-  scheme defends against it and we do not claim to), while never-overwrite
-  (os.link EEXIST), verify-before-publish, identity-checked publication and
-  fail-closed retention hold regardless (reviews P-fixes 10 + 14).
-
-Local-disk boundary: a successful WAL enablement is capability evidence, NOT a
-proof of a local disk.  Identifiable network/sync mounts (from the OS mount
-table) are rejected outright.  Locations that cannot be classified (``unknown``)
-are refused too, unless the caller passes the explicit, auditable
-``allow_unverified_location=True`` acknowledgement — WAL support alone never
-converts ``unknown`` into accepted.
-
-Read-only gates use strict ``mode=ro`` only and fail closed when that open
-fails.  SQLite's WAL-bypassing read-only URI option is never used here: it is
-documented solely for provably static files, it ignores un-checkpointed WAL
-frames, and on mutable databases it can silently return stale content (for
-example an old ``user_version`` while the WAL holds a newer committed one).
+WAL enablement is capability evidence, not proof of local disk; same-uid processes are a trusted boundary.
 """
 
 from __future__ import annotations
@@ -105,38 +36,14 @@ from .errors import (
     WriteOutsideTransactionError,
 )
 
-#: Highest schema version this build understands.
-#: v2 (M1-04) and v3 (M1-05) are strictly ADDITIVE forward migrations: v2
-#: creates ``task_dependencies``, v3 creates the ``events``/``commands``
-#: tables (plus their indexes/triggers) and neither rewrites any earlier
-#: table, so v1 and v2 databases keep satisfying every previously accepted
-#: contract (connect/query/verify/backup/restore) whether or not they have
-#: been upgraded, and any schema newer than this build still fails closed
-#: read-only (8.2-13). v4 added runtime authority; v5 (M1-08) adds fixed
-#: protocol identity columns; v9 (M2-08) adds project-scoped CEO initialization.
-#: v16 (M4-01) pins base-SHA evidence on the append-only ``events`` stream
-#: (binding trigger + indexes; deliberately no new tables/columns).
-#: v17 (M4-03) adds the worktree verifier store: append-only approved verifier
-#: profiles plus immutable per-profile Worktree Verification rows (Diff-Gate
-#: and pinned-execution evidence is enforced by triggers at the storage edge).
+# Highest schema version this build understands. v2 and v3 are strictly ADDITIVE forward migrations.
 SCHEMA_VERSION = 17
 
-#: Application version — single source of truth (P1.5).  Resolved once in
-#: :mod:`teamcraft._version` (source checkout: ``pyproject.toml``
-#: ``[project].version``; installed wheel: distribution metadata; offline
-#: fallback constant) and imported above, so this module, the diagnostics
-#: surface and the FastAPI app version can never drift apart.  Kept as
-#: ``teamcraft.storage.APP_VERSION`` for existing callers and re-exported by
-#: ``teamcraft/__init__.py``.
 
-#: Default database filename inside the project runtime directory (8.2-1).
+# Default database filename inside the project runtime directory.
 DEFAULT_DATABASE_FILENAME = "teamcraft.db"
 
-#: Attempt statuses that occupy the task's single concurrent-attempt slot.
-#: An UNKNOWN attempt keeps the slot: unknown must not be treated as zero and
-#: must not permit re-dispatch (M0 review 8.2-11).  M1-04 keeps this set and
-#: ``ux_attempts_single_occupying`` unchanged; the domain layer canonicalises
-#: attempt status to these exact lowercase values on every write.
+# Attempt statuses that occupy the task's single concurrent-attempt slot.
 OCCUPYING_ATTEMPT_STATUSES: tuple[str, ...] = (
     "created",
     "starting",
@@ -144,23 +51,17 @@ OCCUPYING_ATTEMPT_STATUSES: tuple[str, ...] = (
     "unknown",
 )
 
-#: Delivery kinds recognised by the v1 ``tasks.kind`` CHECK (PLAN §4).
+# Delivery kinds recognised by the v1 ``tasks.kind`` CHECK.
 TASK_KINDS = ("ship", "scout")
 
-#: Test seam: when set, called as ``hook(index, statement)`` after each v1 DDL
-#: statement *inside* the live migration transaction (before COMMIT).  Used by
-#: the crash-mid-migration regression to observe the real ``migrate_to_head``
-#: transaction boundary; production code must leave this ``None``.  An exception
-#: raised by the hook rolls the migration back like any other failure.
 MIGRATION_STATEMENT_HOOK: Callable[[int, str], None] | None = None
 
-#: Tables introduced by v1 (the M1-03 baseline; also the completeness floor
-#: for ordinary write gates, which every historical schema satisfies).
+# Tables introduced by v1.
 _V1_TABLES = frozenset(
     {"schema_migrations", "projects", "tasks", "agents", "attempts", "sessions"}
 )
 
-#: Tables added by the forward-only v2 migration (M1-04 DAG storage).
+# Tables added by the forward-only v2 migration.
 _V2_TABLES = frozenset({"task_dependencies"})
 
 _V1_STATEMENTS = (
@@ -236,12 +137,7 @@ CREATE TABLE sessions (
 )""",
 )
 
-#: Forward-only v2 step (M1-04): the DAG edge table.  It references only v1
-#: tables and adds no constraint to any pre-existing column, so upgrading a
-#: populated v1 database cannot fail on legacy rows and cannot change the
-#: meaning of anything v1 stored.  Self-dependency is refused twice over:
-#: by the CHECK below and by the domain's cycle detector (which additionally
-#: reports the concrete cycle path).
+# Forward-only v2 step: the DAG edge table.
 _V2_STATEMENTS = (
     """
 CREATE TABLE task_dependencies (
@@ -253,19 +149,10 @@ CREATE TABLE task_dependencies (
 )""",
 )
 
-#: Tables added by the forward-only v3 migration (M1-05 Event/Command core).
+# Tables added by the forward-only v3 migration.
 _V3_TABLES = frozenset({"events", "commands"})
 
-#: Forward-only v3 step (M1-05): the append-only event stream and the
-#: persistent command ledger (M0 review 8.2-1/-11, 9.1 M1-05; PLAN §4/§8.3).
-#: Columns follow the PLAN schema; ``evidence_json``/``expires_at``/
-#: ``updated_at``/``note`` carry the review-mandated evidence-version binding,
-#: TTL, and audit fields.  ``events.seq`` is AUTOINCREMENT: monotonically
-#: increasing and persistent (never reused across rollbacks), the ordering
-#: authority required by 9.1 M3-03.  Append-only is DB-enforced with
-#: RAISE(ABORT) triggers so no API mistake can rewrite or erase history;
-#: commands may change STATE (the command state machine) but rows themselves
-#: are never deletable.
+# Forward-only v3 step: the append-only event stream and the persistent command ledger.
 _V3_STATEMENTS = (
     """
 CREATE TABLE events (
@@ -311,20 +198,10 @@ BEGIN
 END""",
 )
 
-#: Tables added by the forward-only v4 migration (M1-07 runtime authority).
+# Tables added by the forward-only v4 migration.
 _V4_TABLES = frozenset({"leader_lease", "runtime_meta", "members"})
 
-#: Forward-only v4 step (M1-07): the SQLite runtime authority the CLI/Skill
-#: layer uses instead of any JSON state file.  ``leader_lease`` is the
-#: single-holder fencing table with monotonic epochs (CEO gate D); epochs
-#: are durable history — a row is NEVER deleted, release only marks
-#: ``state='released'``, so release-then-reacquire always bumps the epoch
-#: and a zombie from any previous epoch can be detected forever.
-#: ``runtime_meta`` pins one team per project root together with the Herdr
-#: session identity it was created under; ``members`` carries the durable
-#: member facts whose shape mirrors the frozen CLI output contract.  No
-#: earlier table is touched; there is no JSON import, cutover, or dual write
-#: anywhere in this step — an empty database simply starts empty at v4.
+# Forward-only v4 step: the SQLite runtime authority the CLI/Skill layer uses instead of any JSON state file.
 _V4_STATEMENTS = (
     """
 CREATE TABLE leader_lease (
@@ -375,9 +252,7 @@ CREATE TABLE members (
     "CREATE INDEX idx_members_phase ON members(phase)",
 )
 
-#: v5 (M1-08): attempts pin the exact CEO protocol identity at creation.
-#: The pair is all-null for non-CEO/legacy attempts or both present. Neither
-#: pinned nor unpinned rows can be changed later; old rows remain unpinned.
+# V5: attempts pin the exact CEO protocol identity at creation.
 _V5_TABLES = frozenset()
 _V5_TRIGGERS = frozenset({
     "trg_attempt_protocol_pin_pair_insert",
@@ -402,10 +277,7 @@ _V5_STATEMENTS = (
        BEGIN SELECT RAISE(ABORT, 'attempt protocol pin cannot be changed'); END""",
 )
 
-# v6 (M2-03): an Attempt receives one fixed execution brief and may append
-# validated worker reports.  These tables deliberately do not alter the Task,
-# Attempt, Session, or Command state machines: a report is evidence, not an
-# approval or delivery decision.
+# V6: an Attempt receives one fixed execution brief and may append validated worker reports.
 _V6_TABLES = frozenset({"attempt_briefs", "worker_reports", "prompt_deliveries"})
 _V6_STATEMENTS = (
     """
@@ -468,8 +340,7 @@ _V7_TABLES = frozenset()
 _V7_STATEMENTS = ("ALTER TABLE tasks ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts >= 1)",)
 _V7_COLUMNS = {"tasks": frozenset({"max_attempts"})}
 
-# v8 (M2-06): immutable project verifier policy, captured verification
-# artifacts, and append-only human approval decisions.
+# V8: immutable project verifier policy, captured verification artifacts, and append-only human approval decisions.
 _V8_TABLES = frozenset({"verification_configs", "verifications", "approvals"})
 _V8_STATEMENTS = (
     """CREATE TABLE verification_configs (
@@ -546,9 +417,7 @@ _V8_STATEMENTS = (
        BEGIN SELECT RAISE(ABORT, 'approvals are permanent audit records'); END""",
 )
 
-# v9 (M2-08): one project-scoped CEO initialization record. Agent claims are
-# retained only as unverified audit material; no schema/API path treats them
-# as a trusted host receipt or grants initialized state.
+# V9: one project-scoped CEO initialization record.
 _V9_TABLES = frozenset({"ceo_initializations"})
 _V9_COLUMNS = {"ceo_initializations": frozenset({
     "project_id", "canonical_ceo_name", "state", "team_id",
@@ -623,9 +492,7 @@ _V9_STATEMENTS = (
        BEGIN SELECT RAISE(ABORT, 'CEO initialization history is permanent'); END""",
 )
 
-# v10 (M2-09 first slice): durable, project-scoped Wake inbox.  This migration
-# records event aggregation and explicit acknowledgement cursors only; it does
-# not create or send Herdr prompts.  M2-08 remains the mandatory dispatch gate.
+# V10: durable, project-scoped Wake inbox.
 _V10_TABLES = frozenset({"wake_cursors", "wakes", "wake_events"})
 _V10_COLUMNS = {
     "wake_cursors": frozenset({
@@ -747,10 +614,6 @@ _V10_STATEMENTS = (
        BEGIN SELECT RAISE(ABORT, 'only pending wakes accept source events'); END""",
 )
 
-# v11 (temporary M2-08 receipt assumption): preserve that initialization was
-# accepted under an explicit development assumption rather than mislabeling it
-# as a real host-trusted receipt.  Once a host receipt provider is testable,
-# callers can write ``host_verified``; absent provenance remains unverified.
 _V11_COLUMNS = {"ceo_initializations": frozenset({"receipt_source"})}
 _V11_STATEMENTS = (
     "ALTER TABLE ceo_initializations ADD COLUMN receipt_source TEXT NOT NULL DEFAULT 'unverified' CHECK (receipt_source IN ('unverified','assumed_default','host_verified'))",
@@ -777,9 +640,7 @@ _V11_STATEMENTS = (
        BEGIN SELECT RAISE(ABORT, 'CEO receipt source is immutable once recorded'); END""",
 )
 
-# v12 (M2-09): reconciliation may settle an ambiguous Wake as submitted, or
-# block it when inspection establishes that delivery did not occur.  UNKNOWN
-# never returns to pending and therefore cannot trigger an automatic resend.
+# V12: reconciliation may settle an ambiguous Wake as submitted, or block it when inspection establishes that delivery did not occur.
 _V12_STATEMENTS = (
     "DROP TRIGGER trg_wakes_state_machine",
     """CREATE TRIGGER trg_wakes_state_machine
@@ -793,12 +654,7 @@ _V12_STATEMENTS = (
        BEGIN SELECT RAISE(ABORT, 'invalid wake state transition'); END""",
 )
 
-# v13 (M2-08 first-start correction): a Harness may not expose its native
-# Session identity until the first prompt has been submitted.  All discovery
-# bindings remain immutable, except that the one missing native Session ID may
-# be filled exactly once while the admitted UNKNOWN bootstrap is atomically
-# accepted as initialized.  The service layer also pins the corresponding
-# TeamCraft Session row in the same transaction.
+# V13: a Harness may not expose its native Session identity until the first prompt has been submitted.
 _V13_STATEMENTS = (
     "DROP TRIGGER trg_ceo_initializations_binding_fixed",
     """CREATE TRIGGER trg_ceo_initializations_binding_fixed
@@ -831,11 +687,6 @@ _V13_STATEMENTS = (
        BEGIN SELECT RAISE(ABORT, 'CEO initialization challenge bindings are immutable'); END""",
 )
 
-# v14 (M2-08 live-process identity): when an official Harness integration has
-# not reported a native Session reference, an explicitly reconciled CEO may be
-# admitted only for the lifetime of the exact foreground process.  The JSON
-# binding is intentionally separate from ``native_session_id``: it cannot be
-# used for Herdr/server restore, Wake delivery, or portable Scheduler work.
 _V14_COLUMNS = {"ceo_initializations": frozenset({
     "identity_mode", "live_process_identity_json",
 })}
@@ -896,16 +747,7 @@ _V14_STATEMENTS = (
        BEGIN SELECT RAISE(ABORT, 'initialized CEO identity mode is inconsistent'); END""",
 )
 
-#: Ordered migration ladder: version -> DDL statements executed to reach it
-#: from the immediately preceding version.  New entries are appended by
-#: later milestones; entries are never edited or removed (forward-only).
-#:
-#: M3-04 (v15): durable task pause flag + per-task execution policy, and the
-#: scheduler dispatch control plane.  ``tasks.paused`` gates reservation at
-#: the domain boundary (``create_attempt`` refuses) and ``ready_queue`` hides
-#: paused tasks; ``scheduler_controls`` is consulted by every planning
-#: snapshot, so a pause halts NEW dispatch project-wide without ever
-#: touching the Leader lease (fencing stays owned by :mod:`teamcraft.leader`).
+# Ordered migration ladder: version -> DDL statements executed to reach it from the immediately preceding version.
 _V15_TABLES = frozenset({"scheduler_controls"})
 _V15_COLUMNS = {"tasks": frozenset({"paused", "execution_policy_json"})}
 _V15_TRIGGERS = frozenset()
@@ -924,16 +766,7 @@ _V15_STATEMENTS = (
 )""",
 )
 
-#: M4-01 (v16): durable, immutable base-SHA evidence rides the append-only
-#: ``events`` stream (kind ``workspace_base_evidence``).  The v3 no-update/
-#: no-delete triggers already make every event row immutable; v16 adds the
-#: evidence-specific integrity on top of them: a partial UNIQUE index caps an
-#: Attempt at exactly ONE base-evidence record (re-capture can only replay,
-#: never replace) and a binding trigger refuses at the storage boundary any
-#: evidence row that does not bind project/task/attempt or whose payload
-#: lacks base_sha/repo_root/task_version.  This step adds NO tables and NO
-#: columns, so every pre-v16 fixture, table-set contract and upgrade floor
-#: keeps its exact meaning; the DDL is IF-NOT-EXISTS idempotent.
+# (v16): durable, immutable base-SHA evidence rides the append-only ``events`` stream (kind ``workspace_base_evidence``).
 _V16_TRIGGERS = frozenset({"trg_events_base_evidence_binding"})
 _V16_INDEXES = frozenset({
     "ux_workspace_base_evidence_attempt",
@@ -1023,17 +856,13 @@ _V17_STATEMENTS = (
      )""",
     "CREATE INDEX idx_worktree_verifications_attempt ON worktree_verifications(attempt_id, profile, created_at)",
     "CREATE INDEX idx_worktree_verifications_task ON worktree_verifications(task_id, created_at)",
-    # At most ONE accepted (pass) result per Attempt+profile: an accepted
-    # verification can never be duplicated by replay or a concurrent runner.
+    # At most ONE accepted (pass) result per Attempt+profile: an accepted verification can never be duplicated by replay or a concurrent runner.
     "CREATE UNIQUE INDEX ux_worktree_verifications_accepted ON worktree_verifications(attempt_id, profile) WHERE status = 'pass'",
     """CREATE TRIGGER trg_worktree_verifications_no_update BEFORE UPDATE ON worktree_verifications
        BEGIN SELECT RAISE(ABORT, 'worktree verifications and artifacts are immutable'); END""",
     """CREATE TRIGGER trg_worktree_verifications_no_delete BEFORE DELETE ON worktree_verifications
        BEGIN SELECT RAISE(ABORT, 'worktree verifications are permanent audit records'); END""",
-    # A PASS is only storable when the storage-visible evidence is complete:
-    # exact workspace identity, BOTH Diff Gates ok, exit code 0 with no
-    # timeout/truncation, and a bound profile version.  The service layer
-    # enforces the same rules; this trigger is the fail-closed floor.
+    # A PASS is only storable when the storage-visible evidence is complete.
     """CREATE TRIGGER trg_worktree_verifications_pass_evidence
        BEFORE INSERT ON worktree_verifications
        WHEN NEW.status = 'pass'
@@ -1053,8 +882,7 @@ _V17_STATEMENTS = (
               OR COALESCE(json_extract(NEW.report_json, '$.truncated'), 0) <> 0
               OR COALESCE(json_extract(NEW.report_json, '$.ran'), 0) <> 1;
        END""",
-    # Persisted log paths are artifact-root-relative: absolute spellings,
-    # traversal, backslashes and NUL can never enter the audit record.
+    # Persisted log paths are artifact-root-relative: absolute spellings, traversal, backslashes and NUL can never enter the audit record.
     """CREATE TRIGGER trg_worktree_verifications_log_containment
        BEFORE INSERT ON worktree_verifications
        WHEN NEW.log_relpath IS NOT NULL
@@ -1087,9 +915,7 @@ _MIGRATION_STEPS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (17, _V17_STATEMENTS),
 )
 
-#: Tables each step introduces; the audit floor for an incremental upgrade
-#: from version ``v`` is the union over steps ``1..v`` (an audited database
-#: at ``v`` must carry all of them before further steps run).
+# Tables each step introduces.
 _TABLES_BY_VERSION: dict[int, frozenset[str]] = {
     1: _V1_TABLES,
     2: _V2_TABLES,
@@ -1117,16 +943,7 @@ def _head_tables() -> frozenset[str]:
 
 
 def _required_tables_for(version: int) -> frozenset[str]:
-    """Tables a database at ``version`` MUST already contain.
-
-    Version-aware completeness (CEO review M1-04 fix 1): the required set is
-    the union of every migration step up to the recorded version, so an
-    intact v1 database legitimately requires (and has) only the v1 floor,
-    while a v2 database that lost ``task_dependencies`` is inconsistent and
-    must be refused by every gate.  A version above this build's ladder maps
-    to the highest known requirement (the too-new case itself is refused by
-    the version-range gates in their own order).
-    """
+    """Tables a database at ``version`` MUST already contain."""
 
     if version <= 0:
         return frozenset()
@@ -1137,13 +954,7 @@ def _required_tables_for(version: int) -> frozenset[str]:
     return required
 
 
-#: Non-table schema objects each migration step introduces (CEO review
-#: M1-05 P1): the append-only triggers ARE the integrity contract of the
-#: events/commands tables — a database whose recorded version claims v3 but
-#: lost one of them is inconsistent, must fail closed at verify/transaction/
-#: migrate gates, and must never be silently treated as healthy or repaired.
-#: ``_V3_INDEXES`` rides along: the two v3 lookup indexes are cheap to pin
-#: and their absence signals tampering/half-repair.
+# Non-table schema objects each migration step introduces: the append-only triggers ARE the integrity contract of the events/commands tables.
 _V3_TRIGGERS = frozenset(
     {
         "trg_events_no_update",
@@ -1153,7 +964,7 @@ _V3_TRIGGERS = frozenset(
 )
 _V3_INDEXES = frozenset({"idx_events_task_seq", "idx_commands_state"})
 
-#: v4 lookup index for phase scans (active-member ownership checks).
+# V4 lookup index for phase scans (active-member ownership checks).
 _V4_INDEXES = frozenset({"idx_members_phase"})
 
 _V6_TRIGGERS = frozenset({
@@ -1193,8 +1004,7 @@ _V12_TRIGGERS = frozenset()
 _V13_TRIGGERS = frozenset()
 _V14_TRIGGERS = frozenset({"trg_ceo_initializations_identity_mode_valid"})
 
-#: version -> (required triggers, required indexes) added by that step;
-#: cumulative lookups mirror :func:`_required_tables_for`.
+# Version -> (required triggers, required indexes) added by that step; cumulative lookups mirror:func:`_required_tables_for`.
 _OBJECTS_BY_VERSION: dict[int, tuple[frozenset[str], frozenset[str]]] = {
     3: (_V3_TRIGGERS, _V3_INDEXES),
     4: (frozenset(), _V4_INDEXES),
@@ -1214,13 +1024,7 @@ _OBJECTS_BY_VERSION: dict[int, tuple[frozenset[str], frozenset[str]]] = {
 
 
 def _required_objects_for(version: int) -> tuple[frozenset[str], frozenset[str]]:
-    """(triggers, indexes) a database at ``version`` MUST already contain.
-
-    Version-aware exactly like the tables gate: v1/v2 databases legitimately
-    require no triggers/indexes from this build; v3 requires the full M1-05
-    integrity set.  A version above this build's ladder maps to the highest
-    known requirement (too-new itself is refused by the version-range gates).
-    """
+    """(triggers, indexes) a database at ``version`` MUST already contain."""
 
     triggers: frozenset[str] = frozenset()
     indexes: frozenset[str] = frozenset()
@@ -1231,9 +1035,7 @@ def _required_objects_for(version: int) -> tuple[frozenset[str], frozenset[str]]
     return triggers, indexes
 
 
-#: Additive-column steps: columns each migration step introduces WITHOUT a
-#: new table.  One source of truth for both "required at version X" checks
-#: and the "later-step columns must not pre-exist" upgrade refusal (M3-04).
+# Additive-column steps: columns each migration step introduces WITHOUT a new table.
 _COLUMNS_BY_VERSION: dict[int, dict[str, frozenset[str]]] = {
     7: _V7_COLUMNS,
     9: _V9_COLUMNS,
@@ -1322,12 +1124,7 @@ def _utc_now_iso() -> str:
 
 
 def _sqlite_uri(path: Path, params: str) -> str:
-    """Build a file URI with the path percent-encoded (RFC 3986).
-
-    ``#``, ``?`` and ``%`` in file names MUST NOT terminate or corrupt the
-    path component; otherwise SQLite silently opens/creates a *different*
-    file, defeating every safety gate.
-    """
+    """Build a file URI with the path percent-encoded (RFC 3986)."""
 
     encoded = (
         path.as_posix()
@@ -1405,15 +1202,7 @@ def _covers(target: str, point: str) -> bool:
 
 
 def _unparsed_candidate_depth(target: str, line: str) -> int:
-    """Depth of any path-like candidate inside an unparseable mount line.
-
-    A line whose format we cannot parse might still describe a mount that
-    covers ``target`` (e.g. a BSD-style line with spaces in the point and no
-    option group).  Consecutive tokens forming a prefix path of ``target`` are
-    taken as candidates; a positive depth means "this line may cover the
-    target and we could not read its filesystem type" — which must never
-    resolve to ``local``.
-    """
+    """Depth of any path-like candidate inside an unparseable mount line."""
 
     tokens = line.split()
     best = 0
@@ -1433,16 +1222,7 @@ def _unparsed_candidate_depth(target: str, line: str) -> int:
 
 
 def _classify_mount(path: Path, lines: list[str]) -> dict[str, str]:
-    """Classify ``path`` against mount table lines.
-
-    Returns status ``local`` / ``remote`` / ``unknown``.  The deepest
-    (longest-prefix) covering mount wins, which is what nested mounts require.
-    Mount points may contain spaces — BSD lines keep them literal and
-    ``/proc/mounts`` escapes them as ``\\040``; both are handled.  Lines that
-    cannot be parsed *and* may cover the target fail closed to ``unknown``,
-    including downgrading an otherwise-local classification; ``unknown`` is
-    never treated as proof of locality.
-    """
+    """Classify ``path`` against mount table lines."""
 
     target = str(path)
     best_point: str | None = None
@@ -1454,10 +1234,7 @@ def _classify_mount(path: Path, lines: list[str]) -> dict[str, str]:
         line = raw_line.strip()
         if not line:
             continue
-        # util-linux form: "<dev> on <point> type <fstype> (<opts>)" — must
-        # be tried BEFORE the macOS form, whose non-greedy mount-point capture
-        # would otherwise swallow the "type <fstype>" tokens into the point
-        # (breaking every Linux line; CI run 41461763132 root cause).
+        # Util-linux form: "<dev> on <point> type <fstype> (<opts>)".
         match = re.match(r"^(\S+) on (.+?) type (\S+) \((.*)\)\s*$", line)
         if match:
             device = match.group(1)
@@ -1465,8 +1242,7 @@ def _classify_mount(path: Path, lines: list[str]) -> dict[str, str]:
             fstype = match.group(3)
             opts = match.group(4)
         else:
-            # macOS/BSD form: "<dev> on <point> (<opts>)" — the mount point may
-            # contain literal spaces, so match it non-greedily up to the options.
+            # MacOS/BSD form: "<dev> on <point> (<opts>)" — the mount point may contain literal spaces, so match it non-greedily up to the options.
             match = re.match(r"^(\S+) on (.+?) \((.*)\)\s*$", line)
             if match:
                 device = match.group(1)
@@ -1532,13 +1308,7 @@ def describe_path_support(
 
 
 def _ensure_supportable(path: Path, *, allow_unverified_location: bool = False) -> None:
-    """Locality gate for write-side opens (8.2-1).
-
-    ``remote`` is always refused.  ``unknown`` is refused unless the caller
-    supplies the explicit, auditable ``allow_unverified_location=True``
-    acknowledgement; enabling WAL afterwards is *not* accepted as locality
-    proof.
-    """
+    """Locality gate for write-side opens."""
 
     support = describe_path_support(path)
     status = support["status"]
@@ -1558,17 +1328,7 @@ def _ensure_supportable(path: Path, *, allow_unverified_location: bool = False) 
 
 @contextlib.contextmanager
 def _open_read_connection(path: Path) -> Iterator[sqlite3.Connection]:
-    """Strict ``mode=ro`` connection — fail closed, no fallback of any kind.
-
-    SQLite's WAL-bypassing read-only URI option is deliberately never used: it
-    ignores un-checkpointed WAL frames and SQLite documents it only for files
-    that provably cannot change.  Against a live database it can return a stale
-    main-file view (for example ``user_version`` 1 while the WAL holds a
-    committed 99), which is exactly the class of bug this gate exists to
-    prevent.  If the strict read-only open fails, the database is reported
-    unreadable and the operation is refused; a read-write connection is NEVER
-    opened as a stand-in for a read-only probe.
-    """
+    """Strict ``mode=ro`` connection — fail closed, no fallback of any kind."""
 
     try:
         conn = sqlite3.connect(_sqlite_uri(path, "mode=ro"), uri=True)
@@ -1595,11 +1355,7 @@ def _read_user_version(path: Path) -> int:
 
 
 def _exclusive_create(path: Path) -> int | None:
-    """Atomically create ``path`` with O_EXCL; return the open fd, or None.
-
-    None means the file already existed (created by someone else): callers
-    must refuse and must never delete it.  Any other OSError fails closed.
-    """
+    """Atomically create ``path`` with O_EXCL; return the open fd, or None."""
 
     try:
         return os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
@@ -1617,43 +1373,12 @@ def _fd_token(fd: int) -> tuple[int, int]:
 
 
 def _retain_created_file(path: Path, token: tuple[int, int] | None) -> None:
-    """Conservatively retain a database or manifest artefact this call
-    created but could not finish — NEVER unlink it (reviews R7, R9,
-    P-fixes 6, P-fixes 7).
+    """Conservatively retain a database or manifest artefact this call created but could not finish — NEVER unlink it."""
 
-    Every path here (fresh databases, backup targets and manifests, restore
-    destinations) becomes publicly visible the instant ``O_EXCL`` creates
-    it, and from that moment ANY check-then-delete is non-atomic: even
-    with a matching creation-time inode token, another local process can
-    open the SAME inode and commit real data into it — or replace the path
-    outright — before our ``unlink()`` runs, and no re-check of inodes,
-    sizes, timestamps, or digests can close that last window.  Both
-    patterns were reproduced with precise ``Path.unlink`` injections;
-    random file names are no protection either, since any local process
-    can still open and adopt a path it can see.  Retention is therefore
-    the only sound failure policy for databases and manifests alike.
-
-    Guarantee: a failed operation NEVER deletes anything.  Callers must
-    remember the other half: a retained artefact is FAILURE EVIDENCE, not
-    a successful backup or restore — these paths raise, so no
-    ``BackupResult``/``RestoreResult`` exists, an interrupted backup's
-    manifest is absent or unbound (and unmanifested files are invisible to
-    ``plan_retention`` by design), and leftovers are inert junk awaiting
-    human review or removal by a future provably-atomic mechanism (M1-06).
-    ``plan_retention`` refuses real deletion for exactly this reason.
-
-    ``token`` remains part of the signature as the creation-decision
-    record (this call did or did not win the O_EXCL race); the outcome no
-    longer depends on it — nothing is ever removed here.
-    """
-
-    return None  # deliberate: retention IS the fix; unlink is the bug class
+    return None
 
 
-#: Test-only seam invoked with ``(src, dst)`` immediately before the
-#: page-level copy in :func:`_exclusive_online_copy`; ``None`` in production.
-#: Same auditable pattern as :data:`MIGRATION_STATEMENT_HOOK` — it exists so
-#: failure/cleanup paths can be exercised without corrupting real files.
+# Test-only seam invoked with ``(src, dst)`` immediately before the page-level copy in:func:`_exclusive_online_copy`; ``None`` in production.
 BACKUP_COPY_HOOK: Callable[[sqlite3.Connection, sqlite3.Connection], None] | None = None
 
 
@@ -1665,51 +1390,7 @@ def _exclusive_online_copy(
     expect_sha256: str | None = None,
     expect_version: int | None = None,
 ) -> str:
-    """First-party Online Backup into a caller-provided STAGING inode (P-fixes 11).
-
-    .. warning::
-        INTERNAL ONLY.  ``creation_fd`` MUST be the descriptor of a staging
-        file the caller just created with ``O_CREAT | O_EXCL`` inside a
-        private 0700 staging directory: the kernel proved the name was free
-        at create time, so the inode is ours.  SQLite opens that STAGED
-        PATH — never a public target; public names stay untouched until the
-        separate atomic link publication (:func:`_publish_atomically`) AFTER
-        full verification.  Under the declared same-uid trust model (reviews
-        P-fixes 10 + 14) path games against staging names are out of
-        scope; everything unprovable fails closed.
-
-    The SQLite Online Backup API is page-level: it runs no SQL, fires no
-    authorizer, and therefore must never be handed to callers (review R6) —
-    ``a.backup(b)`` on two open connections could silently overwrite ``b``'s
-    database, resetting even a too-new ``user_version``.  This helper is the
-    only copy path:
-
-    * the destination is the caller-created private staged path (its inode
-      is our O_EXCL creation); public targets are never opened for
-      writing;
-    * the source is read through the strict ``mode=ro`` channel, which still
-      sees WAL-committed frames, so an un-checkpointed live database backs
-      up consistently;
-    * a WAL-sourced page copy contains every committed frame.  Before the
-      staged connection closes, SQLite itself switches that private copy to
-      DELETE journal mode.  This leaves one standalone main file that a
-      strict read-only connection can verify after publication; no raw header
-      bytes are edited and no WAL/shm sidecar is published;
-    * the copy is BOUND to what the caller verified (reviews P-fixes 2, 8):
-      when ``expect_version``/``expect_sha256`` are given, the source main
-      file is hashed through no-follow descriptors both immediately before
-      and after SQLite copies it, while the source version is re-read through
-      the open connection. Any mismatch aborts instead of reporting success
-      for content nobody verified. The staged output is independently hashed
-      through ``creation_fd`` after the writing connection closes;
-    * failures RETAIN everything (review P-fixes 7): nothing here is ever
-      unlinked; the staging leftovers are inert failure evidence, never a
-      backup.
-
-    Returns the sha256 of the actually-copied bytes so callers can bind
-    manifests and publish proofs to what was really written, not to a later
-    re-read of any path.
-    """
+    """First-party Online Backup into a caller-provided STAGING inode."""
 
     source_journal: str | None = None
     source_fd: int | None = None
@@ -1758,9 +1439,7 @@ def _exclusive_online_copy(
                 src_conn.execute("PRAGMA journal_mode").fetchone()[0]
             ).lower()
             try:
-                # The destination is our private staged path inside the
-                # private 0700 staging dir; public targets are never
-                # opened for writing (review P-fixes 14).
+                # The destination is our private staged path inside the private 0700 staging dir; public targets are never opened for writing.
                 dst_conn = sqlite3.connect(str(target), isolation_level=None)
             except sqlite3.Error as exc:
                 raise BackupError(
@@ -1771,12 +1450,7 @@ def _exclusive_online_copy(
                 if hook is not None:
                     hook(src_conn, dst_conn)
                 src_conn.backup(dst_conn)
-                # sqlite3.backup preserves WAL mode in the copied header. A
-                # published backup deliberately carries only its main file,
-                # so a later strict mode=ro open cannot create required
-                # sidecars on recent SQLite builds. Finalize only the
-                # already-open private destination connection: re-opening
-                # the path would reintroduce a path-swap window.
+                # sqlite3.backup preserves WAL mode in the copied header.
                 if source_journal == "wal":
                     journal_row = dst_conn.execute("PRAGMA journal_mode=DELETE").fetchone()
                     if journal_row is None or str(journal_row[0]).lower() != "delete":
@@ -1792,19 +1466,13 @@ def _exclusive_online_copy(
                 f"copy source {source} changed while SQLite copied it; refusing"
             )
     except BaseException as exc:
-        # Retain-on-failure (P-fixes 7): the staging file keeps whatever it
-        # received; nothing is deleted, and no public name was ever touched.
+        # Retain-on-failure: the staging file keeps whatever it received; nothing is deleted, and no public name was ever touched.
         if isinstance(exc, sqlite3.Error):
             raise BackupError(f"online backup into staging failed: {exc}") from exc
         raise
     finally:
         if source_fd is not None:
             os.close(source_fd)
-    # P-fixes 8: digest OUR inode through the descriptor held since the
-    # O_EXCL creation - os.pread on an open fd never re-resolves the name,
-    # so this binds the actually-copied bytes; it also replaces the
-    # pragma_page/database_list hashing that silently re-read the namespace
-    # (no page TVF exists in this SQLite build).
     copied_sha = _hash_fd(creation_fd)
     with contextlib.suppress(OSError):
         os.fsync(creation_fd)
@@ -1851,14 +1519,7 @@ def _existing_objects_safe(
 
 
 def _assert_writable_version(conn: sqlite3.Connection, stage: str) -> None:
-    """Re-check ``user_version`` on an already-open connection.
-
-    The read-only gate in :func:`connect` closes with a snapshot: between that
-    probe and any later write another connection can commit a schema bump.
-    Therefore every write-capable path re-reads the version *after* its own
-    connection/lock exists: ``connect`` before any persistent pragma, and
-    :func:`transaction`/:func:`migrate_to_head` under the exclusive write lock.
-    """
+    """Re-check ``user_version`` on an already-open connection."""
 
     try:
         row = conn.execute("PRAGMA user_version").fetchone()
@@ -1881,34 +1542,7 @@ def _migration_record(conn: sqlite3.Connection) -> int | None:
 
 
 def _assert_schema_consistent(conn: sqlite3.Connection, stage: str) -> None:
-    """Ordinary transactions require a coherent, audited schema.
-
-    Version-range alone let a database through whose ``user_version`` says v1
-    while ``schema_migrations`` is missing, empty, or disagrees (review
-    P-fixes 5): such a database cannot prove which migration actually produced
-    it.  An UNINITIALISED database (version 0) is now refused outright
-    (review P-fixes 8): the public write gate has no legitimate v0 write —
-    the old v0 pass-through let ``transaction()`` CREATE TABLE and COMMIT on
-    a virgin file, producing unversioned junk that ``migrate_to_head`` must
-    then refuse to adopt.  Publishing schema versions is exclusively the job
-    of the private, privileged migration transaction inside
-    :func:`migrate_to_head`, which runs its own BEGIN IMMEDIATE boundary
-    and never calls this function.  Mirrors
-    :func:`_assert_restorable_snapshot` for live databases; the too-new case
-    keeps :class:`SchemaTooNewError`.
-
-    Completeness is checked against the tables REQUIRED BY THE RECORDED
-    VERSION (CEO review M1-04 fix 1): an audited, un-upgraded v1 database
-    requires exactly the v1 floor and keeps satisfying the M1-03 storage
-    contracts (plain gated writes, backup, restore) until its owner chooses
-    the forward migration; a database whose recorded version claims v2 must
-    actually carry v2's tables, or it is inconsistent and refused.  Requiring
-    HEAD regardless of the recorded version remains the *domain* layer's job
-    (:class:`teamcraft.errors.SchemaOutOfDateError`), not this gate's.  CEO
-    review M1-05 P1 extends the same version-aware completeness to the
-    integrity OBJECTS (append-only triggers, lookup indexes) the recorded
-    version requires.
-    """
+    """Ordinary transactions require a coherent, audited schema."""
 
     _assert_writable_version(conn, stage)
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -1936,9 +1570,6 @@ def _assert_schema_consistent(conn: sqlite3.Connection, stage: str) -> None:
             f"missing columns: {list(missing_columns)}; run "
             f"teamcraft.migrate_to_head() ({stage})"
         )
-    # CEO review M1-05 P1: the append-only triggers and lookup indexes are
-    # part of the recorded version's integrity contract — a schema that lost
-    # one must fail closed here rather than let UPDATE/DELETE through.
     required_triggers, required_indexes = _required_objects_for(version)
     try:
         triggers, indexes = _existing_objects_safe(conn)
@@ -1964,13 +1595,7 @@ def _assert_schema_consistent(conn: sqlite3.Connection, stage: str) -> None:
             f"schema ({stage})"
         )
 
-#: SQLite authorizer action codes that never mutate database contents.  The
-#: authorizer callback runs inside SQLite's own prepare/step machinery, so the
-#: enforcement below is SQLite's, not a SQL-text parser: probes on SQLite
-#: 3.53.1 confirm it fires for plain ``INSERT``/``UPDATE``/``DELETE``,
-#: ``WITH ... INSERT/UPDATE/DELETE`` prefixes, ``INSERT ... RETURNING``,
-#: DDL, ATTACH/DETACH/VACUUM/REINDEX/ANALYZE, transaction and savepoint
-#: control, and PRAGMA (with the pragma name supplied by SQLite).
+# SQLite authorizer action codes that never mutate database contents.
 _READ_OK_ACTIONS = frozenset(
     {
         sqlite3.SQLITE_READ,
@@ -1979,37 +1604,13 @@ _READ_OK_ACTIONS = frozenset(
         sqlite3.SQLITE_RECURSIVE,
     }
 )
-#: Action codes that are refused on every facade channel regardless of the
-#: gate depth (review P-fixes 1).  ``mode=ro`` binds the main file only, so
-#: ATTACH was a hole where the "read-only" channel could reach writable
-#: neighbouring databases and a bare COMMIT statement persisted the result;
-#: DETACH and VACUUM have no first-party use inside a TeamCraft session.
-#: The SQLite Online Backup API used by ``backup_database``/``restore_backup``
-#: runs on private raw connections and fires no authorizer at all, so these
-#: refusals never remove needed migration/backup capability.
-#: Action codes refused on every facade channel regardless of gate depth
-#: (review P-fixes 1).  ``mode=ro`` binds the main file only, so ATTACH was
-#: a hole where the "read-only" channel could reach writable neighbouring
-#: databases and a bare COMMIT statement persisted the result; DETACH has no
-#: first-party use either.  We deny ONLY codes CPython verifiably exports
-#: (SQLITE_ATTACH/SQLITE_DETACH — probed equal to the ABI values 24/25 on
-#: this build): numeric guessing is unsafe because other action numbers vary
-#: between SQLite versions (e.g. code 23 is emitted by ordinary DDL here, so
-#: hard-coding "VACUUM=23" would break migration).  VACUUM stays refused
-#: outside the gate simply because it is not in the read allowlist; the
-#: Online Backup API used by backup/restore runs on private raw connections
-#: and fires no authorizer, so needed migration capability is untouched.
+# Action codes that are refused on every facade channel regardless of the gate depth.
 _NEVER_OK_ACTIONS = frozenset(
     {
         sqlite3.SQLITE_ATTACH,
         sqlite3.SQLITE_DETACH,
     }
 )
-#: Exact SQLite/CPython error messages proving SQLite itself refused a write
-#: (authorizer DENY, VDBE authorization failure, or a write attempted on the
-#: mode=ro channel).  These are used only to *map* SQLite's already-made
-#: refusal into a StorageError subtype -- they never decide permission, and no
-#: SQL statement text is parsed for security anywhere in this module.
 _AUTH_DENIED_MARKERS = (
     "not authorized",
     "authorization denied",
@@ -2023,16 +1624,7 @@ def _authorization_denied(exc: sqlite3.Error) -> bool:
 
 
 class _GatedCursor:
-    """Controlled cursor facade; the write channel is re-resolved per call.
-
-    Chaining never yields a raw ``sqlite3.Cursor`` write path: while no
-    :func:`teamcraft.transaction` gate is open, statements run on the strict
-    ``mode=ro`` channel where SQLite itself refuses writes and persistent
-    PRAGMA assignments, and the writable connection carries a permanent
-    authorizer that denies every mutating action while the gate is closed.
-    So even a cursor object held across gate boundaries cannot write once the
-    gate has closed.
-    """
+    """Controlled cursor facade; the write channel is re-resolved per call."""
 
     def __init__(self, owner: "TeamCraftConnection") -> None:
         self._owner = owner
@@ -2096,52 +1688,7 @@ class _GatedCursor:
 
 
 class TeamCraftConnection:
-    """Narrowed public facade: two channels, one SQLite-enforced write gate.
-
-    A raw ``sqlite3.Connection`` hands out ungated write paths (``execute``,
-    ``executemany``, chained cursors, ``executescript``, ``commit``) — a
-    schema bump committed by another process after :func:`connect` could
-    still be written through them.  The facade removes that surface by
-    construction rather than by statement parsing:
-
-    * **Read channel**: reads run on a strict ``mode=ro`` connection (WAL
-      readers still see everything other connections have committed).  Writes
-      and persistent PRAGMA assignments — including ``WITH ... INSERT``
-      prefixes, ``INSERT ... RETURNING`` and ``PRAGMA name(value)`` forms —
-      fail there at SQLite's own execution boundary.  Because ``mode=ro``
-      binds the main file only, the read channel carries the same permanent
-      authorizer as the writable one (review P-fixes 1): it cannot ATTACH a
-      writable neighbour database and persist through it with a bare COMMIT.
-    * **Writable channel**: never handed to callers.  A permanent
-      ``sqlite3.set_authorizer`` denies every mutating action code
-      (INSERT/UPDATE/DELETE, DDL, ATTACH/DETACH, transaction/savepoint
-      control, PRAGMA, ...) while the gate is closed; the authorizer runs
-      inside SQLite at prepare/step time, so even an escaped cursor cannot
-      write.  Re-preparing identical SQL re-invokes it (no prepared-statement
-      cache leak; pinned by regression test).  ATTACH/DETACH/VACUUM are
-      denied on BOTH channels even with the gate open: a schema-blessed
-      transaction is no licence to mutate attached foreign databases.
-    * **Gate**: :func:`teamcraft.transaction` acquires ``BEGIN IMMEDIATE``,
-      re-checks ``user_version`` under the lock, and only then opens the
-      writable channel for the duration of the block.  ``executescript``,
-      ``commit`` and ``rollback`` are not exposed at all — commit boundaries
-      belong to :func:`transaction`.  Neither is ``backup``: the SQLite
-      Online Backup API is page-level, bypasses SQL authorization, and could
-      overwrite another database straight through the gate (review R6), so
-      copying lives in :func:`backup_database` instead (atomic O_EXCL target,
-      never overwrites, version-checked).
-
-    All public execution methods return :class:`_GatedCursor`, and chained
-    calls re-resolve the channel against the *current* gate state, so normal
-    chaining never yields a raw write entry point.  SQLite refusals
-    (``not authorized`` / ``authorization denied`` / read-only channel) are
-    surfaced as :class:`WriteOutsideTransactionError`.
-
-    Honest scope: this is a boundary against ordinary public use, not
-    against deliberate reflection into private attributes (``_rw``,
-    ``_ro``, ``set_authorizer(None)``) — that surface belongs to trusted
-    first-party code and review, and is not claimed as defended here.
-    """
+    """Narrowed public facade: two channels, one SQLite-enforced write gate."""
 
     def __init__(
         self, rw: sqlite3.Connection, path: str, busy_timeout_ms: int
@@ -2150,12 +1697,12 @@ class TeamCraftConnection:
         self.path = path
         self._busy_timeout_ms = busy_timeout_ms
         self._ro: sqlite3.Connection | None = None
-        self._write_depth = 0  # open teamcraft.transaction() gate
-        self._internal_depth = 0  # first-party primitives (BEGIN/COMMIT/DDL)
+        self._write_depth = 0  # Open teamcraft.transaction() gate
+        self._internal_depth = 0  # First-party primitives (BEGIN/COMMIT/DDL)
         self._row_factory: Any = None
         rw.set_authorizer(self._authorize)
 
-    # -- SQLite-enforced boundary ---------------------------------------------
+    # SQLite-enforced boundary
     def _authorize(
         self,
         action: int,
@@ -2165,11 +1712,7 @@ class TeamCraftConnection:
         trigger: Any,
     ) -> int:
         if action in _NEVER_OK_ACTIONS:
-            # ATTACH/DETACH/VACUUM are denied at SQLite's execution boundary
-            # on every facade channel, gate open or closed (review P-fixes 1):
-            # ATTACH turned the mode=ro read channel into a write path to
-            # foreign databases (the ro flag binds main only), and gate-open
-            # sessions get no schema-blessing to mutate attached databases.
+            # ATTACH/DETACH/VACUUM are denied at SQLite's execution boundary on every facade channel, gate open or closed.
             return sqlite3.SQLITE_DENY
         if self._write_depth or self._internal_depth:
             return sqlite3.SQLITE_OK
@@ -2185,19 +1728,7 @@ class TeamCraftConnection:
         database: Any,
         trigger: Any,
     ) -> int:
-        """Authorizer for the strict ``mode=ro`` channel (review P-fixes 1).
-
-        ATTACH/DETACH stay denied regardless of anything else — SQLite's
-        ``mode=ro`` flag binds the main file only, so ATTACH was the write
-        hole into neighbouring databases.  Named PRAGMA forms are let through
-        to the channel's PHYSICAL read-only enforcement: persistent
-        assignments (``user_version=``, ``journal_mode=``, ...) fail there
-        with "attempt to write a readonly database" and get mapped to
-        :class:`WriteOutsideTransactionError`, while legitimate read pragmas
-        (``integrity_check``, ``user_version``, ``foreign_keys`` reads,
-        ``journal_mode`` reads) keep working — blanket-denaming them would
-        only break diagnostics, since they were never write paths.
-        """
+        """Authorizer for the strict ``mode=ro`` channel."""
 
         if action in _NEVER_OK_ACTIONS:
             return sqlite3.SQLITE_DENY
@@ -2225,22 +1756,15 @@ class TeamCraftConnection:
     def _close_write_gate(self) -> None:
         self._write_depth = max(0, self._write_depth - 1)
 
-    # -- channel routing -------------------------------------------------------
+    # Channel routing
     def _read_channel(self) -> sqlite3.Connection:
         if self._ro is None:
             self._ro = sqlite3.connect(
                 _sqlite_uri(Path(self.path), "mode=ro"), uri=True
             )
             self._ro.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_ms)}")
-            # Mirror connection-local settings so pragma reads on the facade
-            # describe the facade, not one arbitrary channel (reads on a
-            # read-only channel are advisory; writes still go through _rw).
             self._ro.execute("PRAGMA foreign_keys=ON")
-            # mode=ro binds the MAIN file only: without its own authorizer,
-            # this channel could ATTACH a writable neighbour, write through
-            # it, and persist with a bare COMMIT statement (review P-fixes 1).
-            # The same permanent authorizer as _rw closes that hole; it is
-            # installed after the channel's own setup pragmas above.
+            # Mode=ro binds the MAIN file only.
             self._ro.set_authorizer(self._authorize_ro)
             if self._row_factory is not None:
                 self._ro.row_factory = self._row_factory
@@ -2280,7 +1804,7 @@ class TeamCraftConnection:
                 ) from exc
             raise
 
-    # -- public surface ----------------------------------------------------------
+    # Public surface
     def execute(self, sql: str, parameters: Any = None) -> _GatedCursor:
         facade_cursor = _GatedCursor(self)
         facade_cursor._cursor = self._execute(sql, parameters, "execute")
@@ -2359,13 +1883,7 @@ class TeamCraftConnection:
 
 
 def _inner_connection(conn: TeamCraftConnection) -> sqlite3.Connection:
-    """The underlying writable sqlite connection, first-party internals only.
-
-    Public code receives :class:`TeamCraftConnection`; this accessor exists
-    only for first-party migration/transaction internals.  Accepting a raw
-    ``sqlite3.Connection`` here would silently bypass the facade's authorizer
-    and write gate.
-    """
+    """The underlying writable sqlite connection, first-party internals only."""
 
     if not isinstance(conn, TeamCraftConnection):
         raise TypeError("expected TeamCraftConnection")
@@ -2378,34 +1896,7 @@ def connect(
     busy_timeout_ms: int = 5000,
     allow_unverified_location: bool = False,
 ) -> TeamCraftConnection:
-    """Open a validated local database with FK, WAL and busy timeout.
-
-    Too-new-schema protection is layered, because a read-only probe alone is
-    a snapshot that a concurrent upgrade can race past (TOCTOU):
-
-    1. strict read-only gate *before* any write-capable open;
-    2. a re-check on the writable connection *before* any persistent pragma
-       (``journal_mode``/``foreign_keys`` are never applied to an
-       unexpectedly-new database);
-    3. re-checks under the exclusive write lock inside :func:`transaction`
-       and :func:`migrate_to_head`.
-
-    Guarantee boundary (honest scope): the returned
-    :class:`TeamCraftConnection` keeps callers off the writable handle.  Reads
-    run on a strict ``mode=ro`` channel; every mutating action on the hidden
-    writable connection (DML, DDL, ATTACH/VACUUM, transaction/savepoint
-    control, PRAGMA) is refused by a permanent SQLite authorizer while the
-    write gate is closed, and ``executescript``/``commit``/``rollback`` are
-    not exposed at all.  Durable writes only run inside :func:`transaction`,
-    which re-checks the version under the write lock.  Chained cursors
-    returned by public methods are controlled facades, so normal chaining
-    cannot reach a raw write entry point.  Deliberate reflection into private
-    attributes (``_rw``/``_ro``/``set_authorizer(None)``) is out of scope and
-    not claimed defended.  ``remote`` locations are always refused and
-    ``unknown`` locations require the explicit auditable
-    ``allow_unverified_location=True`` acknowledgement; WAL enablement is a
-    capability probe, not proof of locality.
-    """
+    """Open a guarded SQLite connection (WAL is a capability probe, not proof of locality)."""
 
     resolved = _validate_database_path(path)
     if busy_timeout_ms < 0:
@@ -2418,12 +1909,7 @@ def connect(
                 f"database schema version {version} is newer than this build "
                 f"supports ({SCHEMA_VERSION}); refusing to write"
             )
-    # Creation ownership is decided atomically (O_EXCL) and pinned to the
-    # created inode: cleanup candidates are limited to files this call
-    # created.  Since review P-fixes 6 the failure policy is conservative
-    # RETENTION (never unlink): between any ownership check and the unlink,
-    # another process can adopt this same inode and commit into it, and no
-    # check closes that window (see _retain_created_file).
+    # Creation ownership is decided atomically (O_EXCL) and pinned to the created inode.
     owned_token: tuple[int, int] | None = None
     try:
         creation_fd = os.open(str(resolved), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
@@ -2442,15 +1928,12 @@ def connect(
         _retain_created_file(resolved, owned_token)
         raise StorageError(f"cannot open connection for {resolved}: {exc}") from exc
     try:
-        # Layer 2 of the TOCTOU defence: never configure a database that
-        # out-grew this build between the ro gate and this open.
+        # Layer 2 of the TOCTOU defence: never configure a database that out-grew this build between the ro gate and this open.
         _assert_writable_version(
             conn, "re-checked on the writable connection before persistent pragmas"
         )
         conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
-        # Concurrent first-time WAL conversion can surface a transient I/O error
-        # to the loser of the race; retry briefly, but still fail closed when the
-        # filesystem genuinely cannot sustain WAL.
+        # Concurrent first-time WAL conversion can surface a transient I/O error to the loser of the race.
         journal: tuple[Any, ...] | None = None
         for attempt in range(10):
             try:
@@ -2467,12 +1950,7 @@ def connect(
                 "network or exotic filesystems are outside the support boundary "
                 "(WAL success is capability evidence, not proof of locality)"
             )
-        # A newly WAL-enabled connection can have only its -shm sidecar until
-        # SQLite performs a database read. The public facade immediately adds
-        # a second strict mode=ro channel; current SQLite rejects that reader
-        # when no -wal sidecar exists. This read has no state effect beyond
-        # letting SQLite create its own empty WAL sidecar before the facade is
-        # exposed.
+        # A newly WAL-enabled connection can have only its -shm sidecar until SQLite performs a database read.
         conn.execute("PRAGMA user_version").fetchone()
         conn.execute("PRAGMA foreign_keys=ON")
     except sqlite3.Error as exc:
@@ -2480,11 +1958,7 @@ def connect(
         _retain_created_file(resolved, owned_token)
         raise StorageError(f"cannot initialise connection for {resolved}: {exc}") from exc
     except BaseException:
-        # Every non-sqlite exit (SchemaTooNewError, UnsupportedLocationError,
-        # KeyboardInterrupt, ...) must still release the connection; the file
-        # this call created is conservatively RETAINED, never unlinked
-        # (review P-fixes 6: check-then-unlink cannot exclude adoption of
-        # the same inode by another process).
+        # Every non-sqlite exit (SchemaTooNewError, UnsupportedLocationError, KeyboardInterrupt,...) must still release the connection.
         conn.close()
         _retain_created_file(resolved, owned_token)
         raise
@@ -2495,24 +1969,7 @@ def connect(
 def transaction(
     conn: TeamCraftConnection, *, immediate: bool = True
 ) -> Iterator[TeamCraftConnection]:
-    """The module's write gate: lock, version re-check, then open the gate.
-
-    Ordering is the security contract: by default ``BEGIN IMMEDIATE`` first
-    takes the write lock, ``user_version`` is re-read under that lock (a bump
-    committed by another process *after* :func:`connect` aborts here with
-    :class:`SchemaTooNewError`), and only then is the facade's writable
-    channel opened for the body of the block.  ``immediate=False`` deliberately
-    uses SQLite's deferred ``BEGIN`` semantics; callers must treat ``BUSY`` as
-    a failed whole transaction and retry from the beginning.  On exit the gate
-    closes before the commit primitive runs.  The public API accepts only
-    :class:`TeamCraftConnection`; migration code uses its own private,
-    privileged transaction boundary.  A prepared statement compiled inside
-    the gate does not smuggle a later write through: identical text
-    re-prepared outside the gate is refused by the read channel and by the
-    authorizer (pinned by regression test).  Uninitialised databases
-    (``user_version=0``) are refused: only the private migration boundary may
-    publish v1 (review P-fixes 8).
-    """
+    """The module's write gate: lock, version re-check, then open the gate."""
 
     inner = _inner_connection(conn)
     gated = conn
@@ -2554,22 +2011,7 @@ def migrate_to_head(
     busy_timeout_ms: int = 10000,
     allow_unverified_location: bool = False,
 ) -> MigrationReport:
-    """Create/upgrade to :data:`SCHEMA_VERSION` atomically and concurrently safe.
-
-    Version judgement and DDL live inside ONE ``BEGIN IMMEDIATE`` transaction
-    with a fresh re-read under the exclusive write lock: two migrators racing
-    on an empty database converge (winner creates, loser observes head and
-    no-ops) instead of hitting "table already exists".  Repeated runs are
-    idempotent; newer schemas and unversioned junk are refused without any
-    modification.
-
-    M1-04 added the forward-only v1 -> v2 step (adds ``task_dependencies``
-    only).  An audited v1 database upgrades in place: its rows are untouched,
-    no v1 table is rewritten, and every migration step is recorded in
-    ``schema_migrations`` (1, then 2) inside the same transaction, so an
-    interrupted upgrade leaves the database exactly at v1 (SQLite rollback),
-    never half-at-head.
-    """
+    """Create/upgrade to:data:`SCHEMA_VERSION` atomically and concurrently safe."""
 
     conn = connect(
         path,
@@ -2578,9 +2020,7 @@ def migrate_to_head(
     )
     inner = _inner_connection(conn)
     try:
-        # Migration primitives (BEGIN, DDL, user_version bump, COMMIT) run as
-        # first-party internals; the public write gate stays closed so no
-        # caller-visible write path exists during migration.
+        # Migration primitives (BEGIN, DDL, user_version bump, COMMIT) run as first-party internals.
         with conn._privileged():
             inner.execute("BEGIN IMMEDIATE")
             try:
@@ -2591,8 +2031,7 @@ def migrate_to_head(
                 user_version = int(inner.execute("PRAGMA user_version").fetchone()[0])
                 tables = _existing_tables_safe(inner)
                 if user_version > SCHEMA_VERSION:
-                    # Defensive: ``connect`` already gates this before any
-                    # write-capable open; re-asserted under the write lock.
+                    # Defensive: ``connect`` already gates this before any write-capable open; re-asserted under the write lock.
                     raise SchemaTooNewError(
                         f"database schema version {user_version} is newer than "
                         f"this build supports ({SCHEMA_VERSION})"
@@ -2610,10 +2049,6 @@ def migrate_to_head(
                             f"user_version={SCHEMA_VERSION} but tables are missing: "
                             f"{sorted(missing)}; refusing to continue"
                         )
-                    # CEO review M1-05 P1: integrity triggers/indexes are part
-                    # of head completeness — a v3 database that lost one is
-                    # NOT healthy; migrate refuses instead of silently
-                    # adopting or repairing it.
                     head_triggers, head_indexes = _head_objects()
                     triggers, indexes = _existing_objects_safe(inner)
                     missing_objects = (
@@ -2641,14 +2076,7 @@ def migrate_to_head(
                         applied=(),
                     )
                 if user_version != 0:
-                    # Forward-only incremental upgrade (M1-04: audited v1 ->
-                    # v2).  Preconditions, all under the exclusive write lock:
-                    # the audit record must agree with user_version (an audited
-                    # v1 database carries exactly its floor table set plus a
-                    # matching schema_migrations row), and no half-applied
-                    # artifacts of a later step may pre-exist.  Every step's
-                    # DDL is additive, so legacy rows are never rewritten and
-                    # an interrupted upgrade rolls back to exactly v1.
+                    # Forward-only incremental upgrade.
                     recorded = inner.execute(
                         "SELECT MAX(version) FROM schema_migrations"
                     ).fetchone()
@@ -2668,8 +2096,7 @@ def migrate_to_head(
                             f"cannot upgrade from schema version {user_version}: "
                             f"tables are missing: {sorted(missing_floor)}"
                         )
-                    # (too-new schemas were already refused under the write
-                    # lock above, so here 0 < user_version < SCHEMA_VERSION.)
+                    # (too-new schemas were already refused under the write lock above, so here 0 < user_version < SCHEMA_VERSION.)
                     pending: frozenset[str] = frozenset()
                     for step, step_tables in _TABLES_BY_VERSION.items():
                         if user_version < step <= SCHEMA_VERSION:
@@ -2681,13 +2108,7 @@ def migrate_to_head(
                             f"later-step tables already present: {sorted(overlap)}; "
                             "refusing to continue"
                         )
-                    # M3-04: the same half-applied refusal for ADDITIVE
-                    # COLUMNS (v7/v9/v10/v11/v14/v15 add columns without new
-                    # tables).  A column owned by a later step surviving under
-                    # an older claimed version is exactly as much a corrupt
-                    # intermediate state as a stray table would be, and the
-                    # step's ALTER would die with "duplicate column"; refuse
-                    # instead so nothing is silently adopted or rewritten.
+                    # The same half-applied refusal for ADDITIVE COLUMNS (v7/v9/v10/v11/v14/v15 add columns without new tables).
                     column_overlap: set[str] = set()
                     for step, mapping in _COLUMNS_BY_VERSION.items():
                         if not user_version < step <= SCHEMA_VERSION:
@@ -2767,24 +2188,7 @@ def migrate_to_head(
 
 
 def verify_database(path: str | os.PathLike[str]) -> dict[str, Any]:
-    """Read-only inspection used after restore (8.2-13).
-
-    Two distinct verdicts, deliberately not conflated (review P-fixes 5):
-
-    * ``ok`` + ``integrity`` + ``user_version``: SQLite's own
-      ``PRAGMA integrity_check`` plus the version range — is the FILE a
-      structurally sound SQLite database this build can talk to (an empty
-      v0 file is legitimately ``ok`` and re-migratable);
-    * ``schema_usable``: is it a usable, audited TeamCraft schema — all
-      tables REQUIRED BY THE RECORDED VERSION are present (v1 floor for v1;
-      plus ``task_dependencies`` once the version claims v2),
-      ``schema_migrations`` carries a record, and that record agrees with
-      ``user_version``.  A pristine empty ``sqlite3`` database is
-      integrity-``ok`` but NOT schema-usable.
-
-    Write-side callers gate on BOTH (an intact file is not yet a usable
-    schema); diagnostics can tell the two failure classes apart.
-    """
+    """Read-only inspection used after restore."""
 
     resolved = _validate_database_path(path)
     if not resolved.exists():
@@ -2802,15 +2206,8 @@ def verify_database(path: str | os.PathLike[str]) -> dict[str, Any]:
             raise CorruptDatabaseError(f"integrity check failed to run: {exc}") from exc
         recorded = _migration_record(conn)
     missing = sorted(_V1_TABLES - tables)
-    # CEO review M1-04 fix 1: usability is judged against the tables the
-    # RECORDED version requires — an intact v1 database stays usable
-    # (M1-03 support), but user_version=2 without task_dependencies is
-    # inconsistent and must not be reported usable.
     missing_for_version = sorted(_required_tables_for(version) - tables)
     missing_columns = list(missing_columns)
-    # CEO review M1-05 P1: same rule for the recorded version's integrity
-    # objects — a v3 claim missing an append-only trigger or a v3 index is
-    # NOT schema-usable even though the file itself is integrity-"ok".
     required_triggers, required_indexes = _required_objects_for(version)
     missing_triggers = sorted(required_triggers - triggers)
     missing_indexes = sorted(required_indexes - indexes)
@@ -2824,11 +2221,7 @@ def verify_database(path: str | os.PathLike[str]) -> dict[str, Any]:
         and 0 <= version <= SCHEMA_VERSION
     )
     ok = integrity == "ok" and 0 <= version <= SCHEMA_VERSION
-    # ``at_head`` distinguishes "audited and usable at some historical schema"
-    # from "up to date with this build": an un-upgraded v1 database is
-    # usable (storage contracts hold) but lags the domain layer, which needs
-    # head for M1-04 features.  Diagnostics only; never weakens the checks
-    # above.
+    # ``at_head`` distinguishes "audited and usable at some historical schema" from "up to date with this build".
     missing_head = sorted(_head_tables() - tables)
     head_triggers, head_indexes = _head_objects()
     missing_head_objects = sorted(
@@ -2869,20 +2262,7 @@ def _sha256(path: Path) -> str:
 
 
 def _hash_fd(fd: int) -> str:
-    """SHA-256 of OUR inode's current bytes, read through an open descriptor.
-
-    The descriptor has been held since the ``O_EXCL`` creation of the file,
-    so these bytes are bound to the very inode this call created and wrote
-    into: a concurrent replacement of the NAME cannot redirect an ``os.pread``
-    on an already-open fd, and no path is re-entered at digest time (review
-    P-fixes 8).  This replaces the previous ``pragma_page`` attempt: this
-    SQLite build exposes no ``pragma_page`` table-valued function at all, so
-    the old code silently fell through to hashing ``PRAGMA database_list``'s
-    path — a namespace re-read that can digest a concurrent replacement and
-    contradicted the binding this digest exists to provide.  Callers must
-    close the writing sqlite connection first so every page is flushed to
-    the file (WAL is checkpointed on close).
-    """
+    """SHA-256 of OUR inode's current bytes, read through an open descriptor."""
 
     digest = hashlib.sha256()
     offset = 0
@@ -2896,14 +2276,7 @@ def _hash_fd(fd: int) -> str:
 
 
 def _snapshot_versions(path: Path) -> tuple[int, int | None, frozenset[str]]:
-    """(user_version, schema_migrations_max, missing_version_required_objects).
-
-    The missing set is version-aware (CEO review M1-04 fix 1): a snapshot at
-    v1 requires only the v1 floor; a snapshot whose recorded version claims
-    v2 must also carry ``task_dependencies``.  CEO review M1-05 P1 folds in
-    the recorded version's integrity objects (append-only triggers, lookup
-    indexes): an otherwise-intact file that lost one is not restorable.
-    """
+    """(user_version, schema_migrations_max, missing_version_required_objects)."""
 
     with _open_read_connection(path) as conn:
         user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -2913,8 +2286,7 @@ def _snapshot_versions(path: Path) -> tuple[int, int | None, frozenset[str]]:
         if "schema_migrations" in tables:
             row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
             recorded = int(row[0]) if row and row[0] is not None else None
-        # Completeness for the recorded schema version is a hard consistency
-        # requirement for any snapshot we would copy or restore.
+        # Completeness for the recorded schema version is a hard consistency requirement for any snapshot we would copy or restore.
         missing = _required_tables_for(user_version) - tables
         missing = set(missing) | set(_missing_required_columns(conn, user_version))
         required_triggers, required_indexes = _required_objects_for(user_version)
@@ -2925,17 +2297,7 @@ def _snapshot_versions(path: Path) -> tuple[int, int | None, frozenset[str]]:
 def _assert_restorable_snapshot(
     version: int, recorded: int | None, missing: frozenset[str], *, subject: str
 ) -> None:
-    """Single source of truth for what counts as a restorable snapshot.
-
-    ``backup_database`` applies this to the live source before copying and to
-    the freshly copied snapshot after copying; ``restore_backup`` applies the
-    identical predicates to the backup.  Therefore a backup can only be
-    reported successful when restoring it would pass the same schema/version
-    acceptance (review R8: an empty ``sqlite3``-created database must not be
-    ``success``-backed up only to be refused at restore for lacking
-    ``schema_migrations`` and the v1 tables).  ``missing`` is the set of
-    tables required by the snapshot's own recorded version.
-    """
+    """Single source of truth for what counts as a restorable snapshot."""
 
     if missing:
         raise BackupError(
@@ -2981,12 +2343,7 @@ def checkpoint_database(
     database_path: str | os.PathLike[str], *, timeout_seconds: float = 5.0,
     allow_unverified_location: bool = False,
 ) -> tuple[int, int, int]:
-    """Checkpoint a WAL database for an explicit runtime replacement.
-
-    The returned SQLite tuple is ``(busy, log_frames, checkpointed_frames)``.
-    Callers must require ``busy == 0`` before moving or replacing the database.
-    This is a maintenance API; ordinary writes remain behind ``TeamCraftConnection``.
-    """
+    """Checkpoint a WAL database for an explicit runtime replacement."""
     path = _validate_database_path(database_path)
     if not path.exists():
         raise BackupError(f"checkpoint source does not exist: {path}")
@@ -3012,7 +2369,7 @@ def checkpoint_database(
             raw.close()
 
 
-#: Fields every restore must find in a backup manifest (audit completeness).
+# Fields every restore must find in a backup manifest (audit completeness).
 _REQUIRED_MANIFEST_FIELDS = (
     "backup_file",
     "backup_sha256",
@@ -3030,12 +2387,7 @@ _REQUIRED_MANIFEST_FIELDS = (
 def _manifest_integer(
     manifest: dict[str, Any], field: str, *, minimum: int = 0
 ) -> int:
-    """Return a strictly typed manifest integer or fail as backup metadata.
-
-    JSON booleans are Python integers, and ``int()`` also accepts numeric
-    strings and truncates floats.  None of those are valid for a persisted
-    backup manifest: accepting them would make the on-disk schema ambiguous.
-    """
+    """Return a strictly typed manifest integer or fail as backup metadata."""
 
     value = manifest.get(field)
     if isinstance(value, bool) or not isinstance(value, int):
@@ -3049,51 +2401,7 @@ def _manifest_integer(
     return value
 
 
-#: Target-publication mechanism (P-fixes 14: user-authorized P10 model).
-#:
-#: TRUST MODEL (explicit, user-accepted 2026-10-31): this is a local
-#: single-machine library; OTHER SAME-UID PROCESSES ARE DECLARED TRUSTED.
-#: Same-uid path games — renaming/pivoting names around our private staging,
-#: planting sidecars, or replacing contents at public names after a
-#: successful publish — are OUT OF SCOPE by that declaration (they can
-#: neither be reliably defended against nor reliably detected from
-#: userspace, so we do not pretend otherwise).  The conservative anomaly
-#: checks below (path identity, st_nlink, post-publish inode+digest proof)
-#: remain because they are cheap accident detection, but safety claims do
-#: NOT rest on them.  Journal/WAL sidecars beside the staged copy are
-#: deliberately tolerated: SQLite may retain transient WAL/shm files in the
-#: private staging dir while it makes the copied main database standalone,
-#: and what we publish is exactly the verified, digest-bound main inode
-#: (sidecars are never published).
-#:
-#: Guarantees that hold unconditionally (independent of the trust model):
-#:
-#: * private staging: copies land ONLY inside a fresh 0700 staging dir in
-#:   the target's own directory (same filesystem; files created with
-#:   O_CREAT | O_EXCL so the kernel proved the names were free); no public
-#:   name is ever opened for writing;
-#: * full verification BEFORE publishing: integrity_check, v1 schema
-#:   completeness and exact version agreement run against the staged file
-#:   while it is still private.  WAL sources include every committed frame;
-#:   SQLite then changes the private copy to DELETE journal mode so the
-#:   published main file verifies without sidecars.  No raw header rewriting
-#:   is used anywhere;
-#: * non-overwriting atomic publish: the final name appears ONLY via
-#:   os.link — the content is already complete in the staged inode, the
-#:   link fails atomically with EEXIST, so a pre-existing public file is
-#:   never overwritten or replaced, and a crash before the link leaves NO
-#:   final name at all;
-#: * post-publish identity proof (public name resolves to the verified
-#:   inode and digests to the verified bytes): anomaly DETECTION only —
-#:   mismatch fails closed and retains everything (revocation is never
-#:   attempted, and none of it is a load-bearing claim);
-#: * retain-never-delete: nothing is ever unlinked or truncated (reviews
-#:   P-fixes 7/12); staging dirs are RETAINED on success AND failure —
-#:   because publication hard-links the staged inode, retention costs zero
-#:   extra data blocks (directory entries only);
-#: * plan_retention stays dry-run only: delete=True is refused (review
-#:   P-fixes 6), because no check-then-unlink sequence is atomic against
-#:   cross-process replacement; leftover cleanup is operator/M1-06 work.
+# Target-publication mechanism.
 TARGET_PUBLICATION_MECHANISM = (
     "verify-in-private-0700-staging + os.link non-overwriting atomic "
     "publish; same-uid-trusted local model (path games out of scope by "
@@ -3106,15 +2414,7 @@ _STAGING_PREFIX = ".tc-staging-"
 
 
 def _create_staging_dir(parent: Path) -> Path:
-    """Create a private 0700 staging directory (same fs as its parent).
-
-    Names are unpredictable but never relied upon for security (same-uid
-    processes are declared trusted for this local library; the real
-    guarantees are private-staging-only writes, verify-before-publish and
-    the non-overwriting link publish, see
-    :data:`TARGET_PUBLICATION_MECHANISM`); the dir is RETAINED on success
-    AND on failure — nothing in this module unlinks (P-fixes 7/14).
-    """
+    """Create a private 0700 staging directory (same fs as its parent)."""
 
     for _attempt in range(5):
         candidate = parent / f"{_STAGING_PREFIX}{datetime.now().strftime('%Y%m%dT%H%M%S')}-{os.urandom(4).hex()}"
@@ -3137,16 +2437,7 @@ def _write_all(fd: int, payload: bytes) -> None:
 
 
 def _link_publish(staged: Path, dest: Path, *, what: str) -> None:
-    """Create ``dest`` atomically as a hard link to the verified staging inode.
-
-    P-fixes 14 (user-authorized P10 model): the payload is already complete
-    inside the private staging inode when this runs, so the public name
-    appears ONLY when the link succeeds — a crash before this call leaves NO
-    final name at all, and EEXIST makes overwriting any pre-existing public
-    file impossible.  The link shares the staged inode, so our
-    retain-never-delete policy costs zero extra data blocks (review
-    P-fixes 12's retention economics carry over).
-    """
+    """Create ``dest`` atomically as a hard link to the verified staging inode."""
 
     try:
         os.link(str(staged), str(dest))
@@ -3159,22 +2450,7 @@ def _link_publish(staged: Path, dest: Path, *, what: str) -> None:
 
 
 def _assert_staging_intact(staged: Path, expect_inode: tuple[int, int], *, what: str) -> None:
-    """Cheap pre-publish sanity gate: identity and adoption.
-
-    * the path must still resolve to the inode we created, verified and
-      hashed (a renamed-away or plugged-in path fails closed);
-    * ``st_nlink`` must still be 1 — a visible hard-link adoption of our
-      staged inode is refused (we would otherwise ship an inode whose
-      namespace position someone else shares; the other name is never
-      deleted).
-
-    Journal/WAL sidecars beside the staged file are deliberately NOT
-    refused: SQLite may leave transient WAL/shm files in the private staging
-    directory while making the copied main database standalone. Publication
-    ships ONLY the main inode verified through our own descriptor. The
-    same-uid world is declared trusted (:data:`TARGET_PUBLICATION_MECHANISM`);
-    this gate is accident detection, not adversarial proof.
-    """
+    """Cheap pre-publish sanity gate: identity and adoption."""
 
     st = os.stat(str(staged))
     if (st.st_dev, st.st_ino) != expect_inode:
@@ -3199,38 +2475,14 @@ def _publish_atomically(
     expect_sha: str,
     what: str,
 ) -> None:
-    """Atomically publish the fully-written, fully-verified staging file.
-
-    P-fixes 14 (user-authorized P10 model, carrying P-fixes 12 forward):
-    writing the payload into the
-    FINAL name and then discovering an error (or crashing) mid-write left an
-    incomplete file under the name a later restore would consider, which is
-    not "publish only after full verification".  Therefore:
-
-    * every byte is written to a PRIVATE staging file first (crash there =
-      no final name exists at all, and the evidence is retained);
-    * the final public name is created ONLY by ``os.link`` — atomic, and
-      EEXIST-refused against any pre-existing file (never overwrite);
-    * identity/adoption checks bracket the publish: before (path still
-      ours, nlink==1) and after (the public name must resolve to the
-      verified inode with the verified digest — mismatch fails closed and
-      everything is retained); transient SQLite sidecars in private
-      staging are tolerated by design (review P-fixes 14).
-    """
+    """Atomically publish the fully-written, fully-verified staging file."""
 
     dest = directory / name
-    # Conservative anomaly hygiene: refuse early on swap/adoption/sidecar
-    # signs (cheap accident detection under the declared same-uid trust
-    # model; not the load-bearing safety argument).
+    # Conservative anomaly hygiene: refuse early on swap/adoption/sidecar signs (cheap accident detection under the declared same-uid trust model.
     _assert_staging_intact(staging_file, expect_inode, what=what)
-    # Atomic, non-overwriting publication (review P-fixes 14): the bytes
-    # were complete and verified in private staging BEFORE any public name
-    # exists; the public name appears only via os.link, whose EEXIST
-    # refuses incumbents; a crash before this call leaves no final name.
+    # Atomic, non-overwriting publication: the bytes were complete and verified in private staging BEFORE any public name exists.
     _link_publish(staging_file, dest, what=what)
-    # Post-publish identity proof: anomaly DETECTION only (it can neither
-    # revoke the name nor be relied upon to; mismatch fails closed and
-    # retains everything).
+    # Post-publish identity proof: anomaly DETECTION only (it can neither revoke the name nor be relied upon to.
     try:
         dir_fd = os.open(str(directory), os.O_RDONLY)
     except OSError as exc:
@@ -3278,40 +2530,7 @@ def backup_database(
     app_version: str = APP_VERSION,
     allow_unverified_location: bool = False,
 ) -> BackupResult:
-    """Consistent online backup with staged verification + hardlink publish.
-
-    Flow (review P-fixes 10): accept the source under restore-grade
-    criteria (R8) → copy via the SQLite Online Backup API into a private
-    0700 staging file created O_EXCL by THIS call → digest the copied bytes
-    through that creation fd (fd-bound, never path-resolved) → verify the
-    staged snapshot fully (integrity, v1 completeness, version agreement) →
-    publish the verified staged inode at the public name with ``os.link``,
-    whose EEXIST semantics make overwriting any pre-existing file
-    impossible → re-assert publish identity (same inode + digest via an
-    O_NOFOLLOW fd) → write and publish the manifest the same way.  A
-    BackupResult is returned ONLY after every check passed; a refusal
-    publishes nothing more than already-published names, and NOTHING is
-    ever unlinked (retain-on-failure, P-fixes 7).
-
-    Trust boundary and guarantees (review P-fixes 14, user-authorized P10
-    model): OTHER SAME-UID PROCESSES ARE DECLARED TRUSTED for this local
-    single-machine library — name games against private staging, or public
-    content changed AFTER a successful publish, are out of scope by that
-    declaration (cheap anomaly checks remain, but nothing claims to defend
-    the same-uid world, and post-publish tampering stays detectable later
-    via the manifest digest chain).  Guarantees that hold unconditionally:
-    never overwrite a pre-existing public target (os.link EEXIST), ship
-    only bytes that passed full verification while still private, retain
-    everything on every failure, RETAIN the staging dir on SUCCESS too
-    (the published hard link shares the staged inode, so retention costs
-    zero extra data blocks), and plan_retention stays dry-run — delete=True
-    is refused.  Details: :data:`TARGET_PUBLICATION_MECHANISM`.
-
-    The manifest records schema version, app version, digest, size, filename,
-    integrity result and the applicable cutover generation (``None`` means
-    unbound; retention will never delete unbound evidence; the generation
-    protocol itself is M1-06 work).
-    """
+    """Create a verified SQLite backup via private staging; same-uid processes are trusted (post-publish changes after link remain detectable via digests)."""
 
     source = _validate_database_path(source_path)
     if not source.exists():
@@ -3330,9 +2549,7 @@ def backup_database(
 
     db_fd: int | None = None
     try:
-        # Acceptance gate first (strict mode=ro, WAL-aware): the source must
-        # already satisfy the exact criteria restore_backup will later apply,
-        # so a "successful" backup is always a restorable snapshot (R8).
+        # Acceptance gate first (strict mode=ro, WAL-aware).
         _ensure_supportable(source.parent, allow_unverified_location=allow_unverified_location)
         version, recorded, missing = _snapshot_versions(source)
         _assert_restorable_snapshot(
@@ -3343,16 +2560,9 @@ def backup_database(
         staged_manifest = staging_dir / manifest_path.name
         db_fd = os.open(str(staged_db), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
         db_inode = _fd_token(db_fd)
-        # The copy writes ONLY into this private O_EXCL-created staged file
-        # inside the private 0700 staging dir; public names are never opened
-        # for writing (reviews P-fixes 10 + 14; same-uid path games are out
-        # of scope under the declared trust model).
+        # The copy writes ONLY into this private O_EXCL-created staged file inside the private 0700 staging dir.
         copied_sha = _exclusive_online_copy(source, staged_db, creation_fd=db_fd)
-        # Full verification of the standalone STAGED FILE (still private)
-        # BEFORE anything is published: integrity, v1 completeness and exact
-        # version agreement. WAL sources retain their committed rows, while
-        # SQLite has changed the private copy to DELETE journal mode; this
-        # module contains no raw header rewriting.
+        # Full verification of the standalone STAGED FILE (still private) BEFORE anything is published.
         report = verify_database(staged_db)
         if not (report["ok"] and report["schema_usable"]):
             raise BackupError(f"backup failed verification: {report}")
@@ -3379,11 +2589,7 @@ def backup_database(
             "applicable_generation": generation,
             "tool": "teamcraft.storage",
         }
-        # Publish atomically (P-fixes 12/14): the verified staging inode was
-        # written completely BEFORE any public name exists; the public name
-        # appears only via os.link (EEXIST = refuse, never overwrite), with
-        # adoption/swap checks before the link and an inode+digest proof
-        # after it.  A crash anywhere earlier leaves NO final name.
+        # Publish atomically: the verified staging inode was written completely BEFORE any public name exists.
         _publish_atomically(
             staged_db,
             destination_dir,
@@ -3395,8 +2601,7 @@ def backup_database(
         payload = (
             json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
         ).encode("utf-8")
-        # The manifest is fully written and digest-proven inside our private
-        # staging directory first, then link-published the same way.
+        # The manifest is fully written and digest-proven inside our private staging directory first, then link-published the same way.
         staged_manifest_fd = os.open(
             str(staged_manifest), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600
         )
@@ -3421,14 +2626,7 @@ def backup_database(
         finally:
             os.close(staged_manifest_fd)
     except BaseException:
-        # Failure policy (reviews R7/P-fixes 7/12): NOTHING is deleted and
-        # nothing is truncated — the staging directory keeps the staged
-        # database (with whatever bytes the copy reached) and any staged
-        # manifest as crash-recovery evidence; any already-published name
-        # stays in place, unclaimed.  The raise means no BackupResult
-        # exists, and published-but-unmanifested files are invisible to
-        # plan_retention; leftover removal is human work (or M1-06), never
-        # a check-then-unlink or truncate here.
+        # Failure policy: NOTHING is deleted and nothing is truncated.
         raise
     finally:
         if db_fd is not None:
@@ -3464,34 +2662,7 @@ def restore_backup(
     require_manifest: bool = True,
     allow_unverified_location: bool = False,
 ) -> RestoreResult:
-    """Restore a verified backup into a *new* destination (P-fixes 10).
-
-    Truth hierarchy: the backup snapshot itself (user_version +
-    schema_migrations) is authoritative for what the backup contains; the
-    manifest must agree with it on schema version, digest, size and filename,
-    carry every required audit field, and report a clean integrity check.
-    Snapshot reads are strict ``mode=ro`` — committed WAL frames included —
-    so a stale main-file view can never smuggle a wrong version through.
-
-    The copy runs ONLY into a private 0700 staging file (O_EXCL, this call's
-    inode) beside the destination; the manifest digest and snapshot version
-    are bound through the creation fd of the copied bytes; integrity,
-    schema-usability and version agreement are verified on the STAGED file;
-    and only then is the verified inode published at ``dest_path`` via
-    ``os.link`` — whose EEXIST semantics make overwriting a pre-existing
-    destination impossible, race included — followed by the post-publish
-    inode+digest identity proof (fail closed).  A RestoreResult is returned
-    only after every check passed.  NOTHING is ever unlinked: a failed
-    restore leaves staging (and, if the publish had already succeeded,
-    nothing more) in place as inert evidence, and post-restore domain
-    reconciliation (DB/Herdr/Git) remains the caller's duty before dispatch
-    resumes (8.2-13).  The declared same-uid trust boundary (same-uid
-    processes are TRUSTED for this local library; path games are out of
-    scope by declaration) and the unconditional guarantees — never-overwrite
-    link publish (EEXIST), verify-before-publish, retain-never-delete with
-    success staging retained — are documented on
-    :data:`TARGET_PUBLICATION_MECHANISM` (reviews P-fixes 10 + 14).
-    """
+    """Restore a manifest-verified backup via non-overwriting publish; same-uid processes are trusted (changes after restore remain detectable via digests)."""
 
 
     backup = _validate_database_path(backup_path)
@@ -3525,10 +2696,7 @@ def restore_backup(
                 f"manifest backup_file {manifest.get('backup_file')!r} does not "
                 f"match backup {backup.name!r}"
             )
-        # Bind through a NOFOLLOW read fd (review P-fixes 11): the size and
-        # digest checked here are of the inode we opened, not of whatever
-        # path position resolves to at check time; the copy step re-binds
-        # the digest onto the actually-copied bytes through the staged fd.
+        # Bind through a NOFOLLOW read fd.
         bfd = os.open(str(backup), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         try:
             expected_size = _manifest_integer(manifest, "backup_size_bytes")
@@ -3545,8 +2713,7 @@ def restore_backup(
             )
 
     snapshot_user_version, snapshot_recorded, missing = _snapshot_versions(backup)
-    # Identical predicate set that backup_database applied before shipping
-    # this snapshot (single source of truth, review R8).
+    # Identical predicate set that backup_database applied before shipping this snapshot.
     _assert_restorable_snapshot(
         snapshot_user_version,
         snapshot_recorded,
@@ -3567,11 +2734,6 @@ def restore_backup(
             )
 
     integrity = "unknown"
-    # P-fixes 2 + 10: hand the verified identity (manifest digest + snapshot
-    # version) into the copy step so verification binds the bytes that are
-    # ACTUALLY copied into the staging creation fd; a source replaced after
-    # the checks above aborts the restore instead of being reported
-    # successful.
     bound_sha: str | None = None
     if manifest is not None:
         bound_sha = str(manifest.get("backup_sha256"))
@@ -3588,9 +2750,7 @@ def restore_backup(
             expect_sha256=bound_sha,
             expect_version=snapshot_user_version,
         )
-        # Full verification of the STAGED destination (still private)
-        # before publication: integrity, schema usability, exact
-        # snapshot-version agreement and v1 completeness.
+        # Full verification of the STAGED destination (still private) before publication.
         report = verify_database(staged_dest)
         if not (report["ok"] and report["schema_usable"]):
             raise BackupError(f"restore failed verification: {report}")
@@ -3606,12 +2766,7 @@ def restore_backup(
             staged_version, staged_recorded, staged_missing,
             subject="restored database",
         )
-        # Publish atomically (P-fixes 12/14): the staged destination holds the
-        # complete verified bytes before any public name exists; the public
-        # destination appears only via os.link (EEXIST = refuse — a
-        # pre-existing destination, including one created during a race, is
-        # never overwritten), bracketed by adoption/swap checks before the
-        # link and an inode+digest proof after it.
+        # Publish atomically: the staged destination holds the complete verified bytes before any public name exists.
         _publish_atomically(
             staged_dest,
             dest.parent,
@@ -3621,15 +2776,7 @@ def restore_backup(
             what="restore destination",
         )
     except BaseException:
-        # Failure policy (reviews R7 + P-fixes 7/12): NOTHING is deleted
-        # and nothing is truncated.  Staging — the only place our writes
-        # ever land — is retained whole as crash-recovery evidence; the
-        # public destination was either never created (any failure before
-        # the link leaves NO final name) or was link-published only after
-        # full verification with the fd-bound content proof.  No
-        # RestoreResult is returned on failure, so nothing can be *reported*
-        # as a successful restore; leftover cleanup belongs to human review
-        # or a future provably-safe mechanism (M1-06).
+        # Failure policy: NOTHING is deleted and nothing is truncated.
         raise
     finally:
         if dest_fd is not None:
@@ -3649,32 +2796,14 @@ def plan_retention(
     older_than_days: int | None = None,
     delete: bool = False,
 ) -> list[Path]:
-    """Conservative retention PLANNING entry point (dry-run only).
-
-    Never deletable (8.2-13 audit protection): entries with no readable
-    manifest (unknown provenance), manifests flagged ``protect: true``, and
-    entries whose ``applicable_generation`` is missing/None (generation-
-    unknown recovery evidence cannot be proven superseded).  Only
-    generation-bound, unprotected backups participate in keep_last/age
-    selection.  Real defaults belong to M1-06 policy work.
-
-    Actual deletion is currently REFUSED (review P-fixes 6): no portable,
-    cross-process-safe primitive can make "verify, then unlink" atomic —
-    even an inode-token + digest re-check leaves a final window in which a
-    replacement (reproduced via ``Path.unlink`` injection) lands before the
-    unlink and the policy destroys another process's file.  ``delete=True``
-    therefore raises :class:`BackupError` (fail closed); the selection is
-    returned unchanged for inspection via ``delete=False``.  Re-enabling
-    deletion belongs to M1-06 behind an atomic, ownership-proving mechanism.
-    """
+    """Dry-run backup retention planner; delete=True is always refused."""
 
     directory = Path(backup_dir)
     if not directory.is_dir():
         raise BackupError(f"backup directory missing: {directory}")
     if keep_last is None and older_than_days is None:
         raise ValueError("plan_retention requires keep_last and/or older_than_days")
-    # Negative retention knobs are always nonsense (keep_last=-1 would select
-    # EVERY entry).  Reject loudly (review P-fixes 3).
+    # Negative retention knobs are always nonsense (keep_last=-1 would select EVERY entry).
     if isinstance(keep_last, bool) or (keep_last is not None and keep_last < 0):
         raise ValueError(f"keep_last must be a non-negative integer, got {keep_last!r}")
     if isinstance(older_than_days, bool) or (
@@ -3688,7 +2817,7 @@ def plan_retention(
     for backup_file in sorted(directory.glob("*.db")):
         manifest_path = backup_file.with_name(backup_file.name + ".manifest.json")
         if not manifest_path.is_file():
-            continue  # unknown provenance: never touch
+            continue  # Unknown provenance: never touch
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -3698,9 +2827,9 @@ def plan_retention(
         if manifest.get("protect") is True:
             continue
         if manifest.get("applicable_generation") in (None, ""):
-            continue  # generation-unknown recovery evidence: never auto-delete
+            continue  # Generation-unknown recovery evidence: never auto-delete
         if manifest.get("backup_file") != backup_file.name:
-            continue  # manifest does not describe this file: conservative skip
+            continue  # Manifest does not describe this file: conservative skip
         entries.append((str(manifest.get("created_at_utc", "")), backup_file, manifest_path))
     entries.sort(key=lambda item: item[0])
 
@@ -3716,7 +2845,7 @@ def plan_retention(
             try:
                 when = datetime.fromisoformat(entry[0]).timestamp()
             except (TypeError, ValueError):
-                continue  # unparseable timestamp: conservative, keep it
+                continue  # Unparseable timestamp: conservative, keep it
             if when < cutoff:
                 selected.append(entry)
                 chosen_paths.add(entry[1])
@@ -3724,13 +2853,7 @@ def plan_retention(
     seen: set[Path] = set()
     unique = [entry[1] for entry in selected if not (entry[1] in seen or seen.add(entry[1]))]
 
-    # Actual deletion is refused (review P-fixes 6): "verify everything,
-    # then unlink" is not atomic against cross-process races — a replacement
-    # landing between the LAST re-check and the unlink (reproduced with a
-    # Path.unlink injection) would still delete another process's file, and
-    # no further re-checking can close that last window.  Until the M1-06
-    # retention protocol provides an atomic, ownership-proving mechanism,
-    # delete=True fails closed and only dry-run selection is offered.
+    # Actual deletion is refused: "verify everything, then unlink" is not atomic against cross-process races.
     if delete:
         raise BackupError(
             "plan_retention(delete=True) is refused: check-then-unlink cannot "

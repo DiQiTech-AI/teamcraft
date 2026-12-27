@@ -1,40 +1,4 @@
-"""M5-06 local pilot harness: single (strong) vs mixed (router-selected).
-
-This is a deliberately small diagnostic harness, not the formal roadmap
-experiment.  It talks only to a loopback oMLX endpoint, uses two same-family
-quantized models, and performs N=1 per (arm, task).  The router is consumed as
-a library (``teamcraft.router.route``) and is not wired into the main dispatch
-path.
-
-The harness never reads credentials.  It stores only a redacted, size-capped
-copy of ``message.content`` under ``<output>/contents/`` for reproducibility
-and ignores ``message.reasoning_content``: only ``message.content`` is a
-candidate answer.
-
-Verifier hardening (second pilot round):
-
-* every task carries explicit boundary cases that the task prompt also states,
-  so the verifier is not a hidden trap;
-* a verifier only counts as passing when it exits 0 *and* its final stdout line
-  is ``PASS:<nonce>``, where the nonce is a fresh per-invocation secret passed
-  through ``M506_VERIFIER_NONCE``.  ``os._exit(0)``/``sys.exit(0)`` inside a
-  candidate solution therefore fail instead of bypassing the assertions;
-* verifier child processes run with a ``sitecustomize`` shim that disables
-  outbound sockets and process creation, a CPU rlimit, and a minimal
-  ``HOME``/``TMPDIR`` pointing at the throwaway working directory.
-
-Third pilot round adds ``--replay``: it re-judges retained ``contents`` from a
-previous results directory with the current (fixed) verifiers, verifies every
-``content_sha256`` before running, and writes ``replay.json``.  Replay never
-calls a model or touches the network and never rewrites the original results.
-
-The verifier is a *correctness guard, not a security boundary*.  Candidate
-solutions run as in-process Python, so code that reaches libc (for example via
-``ctypes``) or forges the nonce/excepthook from inside the same process can
-bypass it.  A passing verifier therefore means "this non-adversarial model
-output computes the required answer without boundary violations", not "this
-code is safe to run".  See :data:`LIMITATIONS`.
-"""
+"""Local pilot harness: single (strong) vs mixed (router-selected)."""
 
 from __future__ import annotations
 
@@ -67,7 +31,7 @@ if str(ROOT) not in sys.path:
 
 from teamcraft import providers, router  # noqa: E402
 
-# Hard-coded loopback endpoint.  `validate_endpoint` rejects anything else.
+# Hard-coded loopback endpoint. `validate_endpoint` rejects anything else.
 ENDPOINT = "http://127.0.0.1:8000"
 CHAT_PATH = "/v1/chat/completions"
 MODELS_PATH = "/v1/models"
@@ -76,11 +40,11 @@ CHEAP_MODEL = "Qwen3.8-Flash-Next-4bit-mtp"
 STRONG_MODEL = "Qwen3.8-Flash-Next-oQ4e-mtp"
 MODELS = (CHEAP_MODEL, STRONG_MODEL)
 
-#: Default arms preserve the pre-M5-06 local-only pilot exactly.
+# Default arms preserve the pre-M5-06 local-only pilot exactly.
 ARMS = ("single", "mixed")
 LOCAL_ARMS = ARMS
 CLOUD_ARMS = ("cloud", "hybrid")
-#: Every arm the CLI accepts.  ``--arms`` defaults to :data:`ARMS`.
+# Every arm the CLI accepts. ``--arms`` defaults to:data:`ARMS`.
 VALID_ARMS = ARMS + CLOUD_ARMS
 ARM_DESCRIPTIONS = {
     "single": "every task uses the strong oQ4e model",
@@ -94,8 +58,7 @@ HARNESS_NAME = "opencode-local"
 PROVIDER_NAME = "omlx"
 POLICY = router.RouterPolicy(high_risk_min_assurance=2)
 
-# Cloud arm configuration.  This is an OpenCode *provider* call made from the
-# local CLI, not the TeamCraft cloud transport.
+# Cloud arm configuration.
 CLOUD_MODEL = "deepseek/deepseek-flash"
 CLOUD_PROVIDER_NAME = "opencode-cloud"
 CLOUD_HARNESS_NAME = "opencode-cloud-cli"
@@ -180,8 +143,7 @@ CLOUD_LIMITATIONS = (
     "control arm, not as a percentage improvement claim.",
 )
 
-# Only these fields may reach results.json.  Unknown keys (for example raw
-# model content or reasoning text) are dropped rather than serialized.
+# Only these fields may reach results.json.
 RESULT_FIELDS = (
     "arm",
     "task_id",
@@ -218,7 +180,6 @@ RESULT_FIELDS = (
 )
 
 # Installed as ``sitecustomize.py`` on PYTHONPATH for every verifier process.
-# ``site`` imports it at interpreter startup, before solution.py is imported.
 SANDBOX_SITECUSTOMIZE = '''"""M5-06 verifier sandbox (installed by the pilot harness)."""
 
 import os
@@ -271,8 +232,7 @@ for _name in (
         setattr(os, _name, _blocked("os." + _name))
 '''
 
-# Appended to every verifier after its own assertions.  It must remain the last
-# source statement so that the sentinel is the last stdout line.
+# Appended to every verifier after its own assertions.
 SENTINEL_TRAILER = (
     "\n\n# --- M5-06 harness verifier sentinel (must be the final stdout line) ---\n"
     "import os as _m506_os\n"
@@ -378,9 +338,7 @@ def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
-# ---------------------------------------------------------------------------
 # Provenance helpers
-# ---------------------------------------------------------------------------
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -411,11 +369,7 @@ def compute_provenance(tasks: Sequence[Task]) -> dict[str, Any]:
 
 
 def validate_endpoint(url: str) -> str:
-    """Return the bare loopback origin or raise ``PilotError``.
-
-    Named hosts such as ``localhost`` are rejected on purpose: the trust
-    decision must not depend on mutable DNS/hosts state.
-    """
+    """Return the bare loopback origin or raise ``PilotError``."""
 
     try:
         parsed = urlsplit(url)
@@ -510,11 +464,7 @@ def load_tasks(path: str | Path | None = None) -> tuple[Task, ...]:
 
 
 def extract_code(content: str | None) -> str:
-    """Extract Python from a model message.
-
-    Priority: the first python fenced block, then the first fenced block of any
-    language, then the whole message.  A missing/blank message is an error.
-    """
+    """Extract Python from a model message."""
 
     if not isinstance(content, str) or not content.strip():
         raise CodeExtractionError("model returned empty content")
@@ -611,12 +561,7 @@ def build_candidates(
 def build_cloud_snapshots(
     model: str, now: datetime
 ) -> tuple[providers.CapabilitySnapshot, providers.CapabilitySnapshot]:
-    """Build harness/provider snapshots for the OpenCode CLI cloud provider.
-
-    ``source=pilot_catalog`` marks these as harness-constructed catalogue
-    entries, not live probes.  They are intentionally simple: healthy for one
-    hour, advertising exactly the requested model id.
-    """
+    """Build harness/provider snapshots for the OpenCode CLI cloud provider."""
 
     observed = _iso(now)
     valid_until = _iso(now + timedelta(hours=1))
@@ -703,15 +648,7 @@ def route_arm(
     cloud_model: str = CLOUD_MODEL,
     cloud_candidates: Sequence[router.RouteCandidate] | None = None,
 ) -> ArmSelection:
-    """Apply the arm's selection rule without ever silently falling back.
-
-    ``single`` routes over the strong candidate only, so it always selects
-    oQ4e while still producing a real decision digest.  ``mixed`` routes over
-    both local candidates.  ``cloud`` routes over the cloud candidate only.
-    ``hybrid`` routes over local + cloud candidates; its cloud provider
-    snapshot has ``source=pilot_catalog`` because it is not a live probe.  A
-    refusal is returned as ``refused`` with no model.
-    """
+    """Apply the arm's selection rule without ever silently falling back."""
 
     if arm not in VALID_ARMS:
         raise PilotError(f"unknown arm: {arm}")
@@ -734,7 +671,7 @@ def route_arm(
         considered = tuple(candidates)
     elif arm == "cloud":
         considered = cloud
-    else:  # hybrid
+    else:  # Hybrid
         considered = tuple(candidates) + cloud
 
     if not considered:
@@ -760,8 +697,7 @@ def route_arm(
     locality = chosen.locality if chosen is not None else "local"
     if arm == "hybrid" and decision.effective_risk in {"high", "critical"}:
         if locality != CLOUD_LOCALITY:
-            # Never silently fall back to a local model for a high-risk task
-            # in the hybrid arm: record the refusal instead.
+            # Never silently fall back to a local model for a high-risk task in the hybrid arm: record the refusal instead.
             return ArmSelection(
                 None,
                 "high_risk_requires_cloud",
@@ -985,11 +921,7 @@ def response_usage_metadata(
 
 
 def resolve_opencode_bin(binary: str | None = None) -> str:
-    """Return the OpenCode CLI path from the argument, env, or PATH.
-
-    Only the executable location is inspected; this function never reads or
-    writes credentials.
-    """
+    """Return the OpenCode CLI path from the argument, env, or PATH."""
 
     if binary:
         return binary
@@ -1005,12 +937,7 @@ def resolve_opencode_bin(binary: str | None = None) -> str:
 
 
 def parse_cloud_jsonl(stdout: str) -> CloudTranscript:
-    """Parse ``opencode run --format json`` JSONL into text + final usage.
-
-    Every non-blank line must be a JSON object.  ``type=text`` parts are
-    concatenated in order; the last ``step_finish`` event supplies tokens and
-    cost.  Missing text or usage is classified by :func:`run_cloud`.
-    """
+    """Parse ``opencode run --format json`` JSONL into text + final usage."""
 
     pieces: list[str] = []
     prompt_tokens = completion_tokens = reasoning_tokens = None
@@ -1073,14 +1000,7 @@ def run_cloud(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     binary: str | None = None,
 ) -> CloudRun:
-    """Run one task through the local OpenCode CLI cloud provider.
-
-    The command is executed in a fresh empty temporary directory without
-    ``--auto``.  No repository file is written by this harness.  Non-zero
-    exits, timeouts, empty text, and missing ``step_finish`` usage are returned
-    as explicit ``error`` values (except a missing CLI, which is an
-    :class:`InfrastructureError`).
-    """
+    """Run one task through the local OpenCode CLI cloud provider."""
 
     command_bin = resolve_opencode_bin(binary)
     argv = [
@@ -1243,12 +1163,7 @@ def run_verifier(
     python: str | None = None,
     nonce: str | None = None,
 ) -> VerifierOutcome:
-    """Run the verifier in a sandboxed child and require the PASS sentinel.
-
-    A zero exit status is not enough: the final non-empty stdout line must be
-    ``PASS:<nonce>``.  The nonce is fresh per invocation and is only passed to
-    the child through ``M506_VERIFIER_NONCE``.
-    """
+    """Run the verifier in a sandboxed child and require the PASS sentinel."""
 
     interpreter = python or sys.executable or "python3"
     nonce = nonce or secrets.token_hex(16)
@@ -1434,10 +1349,10 @@ def aggregate(results: Iterable[dict[str, Any]], *, arms: Sequence[str] = ARMS) 
             "success_rate_total": (
                 round(len(succeeded) / len(arm_rows), 4) if arm_rows else None
             ),
-            # wall model time includes model load and switching.
+            # Wall model time includes model load and switching.
             "model_seconds": _sum("model_seconds"),
             "wall_model_seconds": _sum("model_seconds"),
-            # generation time excludes load/switch.
+            # Generation time excludes load/switch.
             "generation_seconds": _timing_sum("generation_duration"),
             "model_load_seconds": _timing_sum("model_load_duration"),
             "server_total_seconds": _timing_sum("total_time"),
@@ -1947,12 +1862,7 @@ def run_pilot(
     cloud_model: str = CLOUD_MODEL,
     cloud_bin: str | None = None,
 ) -> dict[str, Any]:
-    """Run every selected (arm, task), then write results.json + summary.md.
-
-    Local arms warm both local models first.  The cloud arm makes no warmup
-    call; the hybrid arm warms the local 4bit model only.  Cloud calls use the
-    OpenCode CLI provider and never touch the TeamCraft transport.
-    """
+    """Run every selected (arm, task), then write results.json + summary.md."""
 
     arm_order = _normalize_arms(arms)
     origin = validate_endpoint(base_url)
@@ -2226,12 +2136,7 @@ def replay_results(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     python: str | None = None,
 ) -> dict[str, Any]:
-    """Re-judge retained outputs read-only and write ``replay.json``.
-
-    The source ``results.json`` and ``contents/`` are never modified.  Every
-    retained file must match its recorded ``content_sha256``; a mismatch is a
-    hard error.  No model request is made and no network is used.
-    """
+    """Re-judge retained outputs read-only and write ``replay.json``."""
 
     source_root = Path(results_dir)
     results_path = source_root / "results.json"

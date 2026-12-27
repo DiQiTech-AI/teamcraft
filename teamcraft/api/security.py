@@ -1,21 +1,4 @@
-"""Local session-token lifecycle (M3-01).
-
-The token is the single shared secret between the local CLI/UI bootstrap and
-the API.  Design points:
-
-* 256 bits of CSPRNG entropy (``secrets``), URL-safe encoding;
-* on-disk storage under the project runtime directory, directory ``0700`` and
-  file ``0600``, written atomically (temp + ``os.replace``) so a crash can
-  never leave a half-written token;
-* rotation is a single active token: after :meth:`SessionTokenStore.rotate`
-  the previous token stops verifying immediately;
-* verification is constant-time (:func:`hmac.compare_digest`).
-
-The plaintext token file is deliberate: it is the credential store itself (a
-local bearer token), and hashing it on disk would not raise the bar for an
-attacker who can already read the file — owner-only modes are the boundary.
-The token is never accepted from, or written to, URLs or logs.
-"""
+"""Local session-token lifecycle."""
 
 from __future__ import annotations
 
@@ -33,13 +16,7 @@ _TOKEN_SHAPE_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 
 
 class SessionTokenStore:
-    """Issue, persist, verify and rotate the local session token.
-
-    Args:
-        path: Optional file for durable storage.  ``None`` keeps the token in
-            memory only (useful for tests and embedded use); nothing is
-            created until :meth:`ensure` is called.
-    """
+    """Issue, persist, verify and rotate the local session token."""
 
     def __init__(self, path: str | os.PathLike[str] | None = None) -> None:
         self._path = Path(path) if path is not None else None
@@ -71,8 +48,7 @@ class SessionTokenStore:
         if existing is not None and self._validate_shape(existing):
             self._token = existing
             return self._token
-        # Missing, empty, or malformed (tampered/truncated) material is
-        # replaced rather than trusted; the old value is unusable anyway.
+        # Missing, empty, or malformed (tampered/truncated) material is replaced rather than trusted; the old value is unusable anyway.
         return self.rotate()
 
     def token(self) -> str:
@@ -113,10 +89,7 @@ class SessionTokenStore:
         os.chmod(self._path, 0o600)
 
     def rotate(self) -> str:
-        """Replace the active token with a fresh random one and return it.
-
-        Any previously issued token stops verifying at this point.
-        """
+        """Replace the active token with a fresh random one and return it."""
 
         token = self.generate_token()
         if self._path is None:

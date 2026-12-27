@@ -1,40 +1,4 @@
-"""M4-05 GitHub PR adapter (M0 review §9.4 M4-05).
-
-Bounded question this module answers, fail-closed:
-
-    "For one TeamCraft delivery, can we tell — WITHOUT ever talking to the
-    network in tests and WITHOUT a shell — whether ``gh`` is even usable, and,
-    when it is, create/adopt exactly one pull request, read back its live
-    head/base/check facts, and merge it into the INTENDED base — while making
-    missing-tooling and missing-authentication a safe BLOCKED outcome rather
-    than a crash, a partial write, or a false DONE?"
-
-Design pinned by this module (mirrors :mod:`teamcraft.delivery`'s audited
-Git-runner discipline):
-
-* **Injectable runner.**  Every GitHub effect funnels through a
-  ``GitHubRunner = (argv: Sequence[str], cwd: str) -> bytes`` seam.  The
-  production default (:func:`default_run_gh`) execs the ``gh`` CLI with
-  ``shell=False`` and a hard timeout; tests inject a deterministic fake so the
-  suite NEVER opens a socket, spawns ``gh``, or needs credentials.
-* **No shell, ever.**  ``default_run_gh`` builds an argv list and passes it
-  straight to :func:`subprocess.run`; there is no string-interpolated command
-  line and no ``shell=True`` anywhere.  Callers (``teamcraft.delivery``) are
-  required to pass already-validated atoms (repo ``owner/name``, branch names,
-  opaque PR numbers, digests) — this adapter is the last line that refuses a
-  syntactically dangerous atom before exec.
-* **Probe before effect.**  :func:`probe_gh` reports presence and
-  authentication as a value (never an exception) so the caller can turn "no
-  ``gh``" or "not authenticated" into a clean BLOCKED verdict with zero writes.
-* **Idempotent by construction.**  :func:`find_open_pr` lets the caller ask
-  "does a PR already exist for exactly this head→base?" before it creates one,
-  which is what lets a lost-response retry ADOPT the same PR instead of
-  filing a duplicate.
-* **Checks are facts, not guesses.**  head SHA, base ref/SHA, mergeability and
-  the status-check rollup are parsed into structured :class:`PullRequestFacts`;
-  "ready" (open + mergeable + no failing/pending check) is a derived verdict,
-  never a caller-supplied claim.
-"""
+"""GitHub PR adapter."""
 
 from __future__ import annotations
 
@@ -67,29 +31,19 @@ __all__ = [
     "read_pr",
 ]
 
-#: ``runner(argv, cwd) -> stdout_bytes``.  argv[0] is a bare verb (e.g. "pr",
-#: "auth"), NOT including the ``gh`` binary: :func:`default_run_gh` prepends
-#: it.  This keeps the seam identical in shape to ``workspaces.GitRunner``.
+# ``runner(argv, cwd) -> stdout_bytes``. argv[0] is a bare verb (e.g.
 GitHubRunner = Callable[[Sequence[str], str], bytes]
 
-#: The GitHub CLI binary name resolved via ``PATH`` (never a fixed path).
+# The GitHub CLI binary name resolved via ``PATH`` (never a fixed path).
 GH_BINARY = "gh"
-#: Hard upper bound on any single ``gh`` invocation (wall clock seconds).  A
-#: hung command fails closed as :class:`GitHubError`; it is never retried here.
+# Hard upper bound on any single ``gh`` invocation (wall clock seconds).
 GH_TIMEOUT_SECONDS = 60
 
-#: Top-level ``gh`` commands this adapter is permitted to issue.  Everything
-#: else (release, gist, codespace, repo edit ...) is out of scope and refused
-#: before exec — the adapter is a PR tool, not a general GitHub driver.
+# Top-level ``gh`` commands this adapter is permitted to issue.
 ALLOWED_GH_COMMANDS = frozenset({"auth", "pr"})
-#: Complete allowlist for the bounded PR adapter.  ``gh`` adds subcommands over
-#: time, so refusing everything outside this set keeps a newly installed CLI
-#: from silently broadening TeamCraft's external-effect surface.
+# Complete allowlist for the bounded PR adapter.
 ALLOWED_PR_SUBCOMMANDS = frozenset({"list", "create", "view", "merge"})
-#: ``gh pr`` subcommands the adapter must NEVER run: none of them belong to a
-#: create/read/merge delivery slice, and ``checkout`` would mutate a local tree.
-#: This named set documents known dangerous operations; the allowlist above is
-#: authoritative and also refuses unknown or newly introduced operations.
+# ``gh pr`` subcommands the adapter must NEVER run.
 FORBIDDEN_PR_SUBCOMMANDS = frozenset({
     "checkout", "close", "reopen", "review", "ready", "comment", "edit",
     "diff", "status",
@@ -102,23 +56,16 @@ _PR_JSON_FIELDS = (
     "state", "mergeable", "statusCheckRollup", "mergedAt", "mergeCommit",
 )
 
-# Status-check rollup conclusion values that still let a PR be considered
-# mergeable-ready.  Anything else (FAILURE, PENDING, IN_PROGRESS, QUEUED,
-# CANCELLED, TIMED_OUT, ACTION_REQUIRED, STARTUP_*) is "not passing".
+# Status-check rollup conclusion values that still let a PR be considered mergeable-ready.
 _PASSING_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 
 
 class GitHubError(Exception):
-    """Adapter-level refusal: ``gh`` missing/unusable, malformed input, or a
-    hard timeout.  Callers treat this as a fail-closed BLOCKED signal."""
+    """Adapter-level refusal: ``gh`` missing/unusable, malformed input, or a hard timeout."""
 
 
 class GitHubInvocationError(GitHubError):
-    """``gh`` ran (or the fake ran) but reported a non-zero exit / bad output.
-
-    ``stderr`` is bounded and only for the caller's diagnostics; it may be
-    shown to an operator but must never be treated as an authoritative fact.
-    """
+    """``gh`` ran (or the fake ran) but reported a non-zero exit / bad output."""
 
     def __init__(self, message: str, *, exit_code: int | None = None,
                  stderr: str = "") -> None:
@@ -180,8 +127,7 @@ class PullRequestFacts:
 
 @dataclass(frozen=True)
 class MergeResult:
-    """Outcome of a merge attempt; authoritative confirmation comes from a
-    follow-up :func:`read_pr` (``merged`` here is the CLI's own claim)."""
+    """Outcome of a merge attempt; authoritative confirmation comes from a follow-up:func:`read_pr` (``merged`` here is the CLI's own claim)."""
 
     merged: bool
     merge_commit_sha: str | None
@@ -189,9 +135,7 @@ class MergeResult:
     raw: str
 
 
-# ---------------------------------------------------------------------------
-# argv construction safety (last line before exec)
-# ---------------------------------------------------------------------------
+# Argv construction safety (last line before exec)
 
 
 def normalize_repo(repo: str) -> str:
@@ -201,8 +145,7 @@ def normalize_repo(repo: str) -> str:
         raise GitHubError(
             "repo must be a GitHub 'owner/name' slug (letters, digits, '.', "
             "'_' and '-' around a single '/'); refusing unsafe repo value")
-    # ".."/"." are shape-valid under the character class but are traversal
-    # atoms, never account names: refuse them too (defense in depth).
+    # ".."/"." are shape-valid under the character class but are traversal atoms, never account names: refuse them too (defense in depth).
     if any(segment in (".", "..") for segment in repo.split("/")):
         raise GitHubError(f"repo {repo!r} contains traversal segments")
     return repo
@@ -242,20 +185,11 @@ def _guard(argv: list[str]) -> list[str]:
     return argv
 
 
-# ---------------------------------------------------------------------------
-# the default runner (production path; tests never call it)
-# ---------------------------------------------------------------------------
+# The default runner (production path; tests never call it)
 
 
 def default_run_gh(args: Sequence[str], cwd: str) -> bytes:
-    """Exec ``gh`` for ``args`` under ``cwd`` with ``shell=False``.
-
-    The binary is resolved through ``PATH``; a missing binary raises
-    :class:`GitHubError` (presence is normally decided earlier by
-    :func:`probe_gh`).  There is no shell interpolation, a hard timeout bounds
-    every call, and stdin/stderr are captured (never inherited) so a hung or
-    chatty ``gh`` cannot stall the caller or leak into the audit trail.
-    """
+    """Exec ``gh`` for ``args`` under ``cwd`` with ``shell=False``."""
 
     argv = _guard(list(args))
     binary = shutil.which(GH_BINARY)
@@ -287,8 +221,7 @@ def default_run_gh(args: Sequence[str], cwd: str) -> bytes:
 
 
 class AuditedGhRunner:
-    """Wraps a runner to enforce the argv policy centrally (parity with the
-    delivery ``_AuditedRunner``)."""
+    """Wraps a runner to enforce the argv policy centrally (parity with the delivery ``_AuditedRunner``)."""
 
     def __init__(self, runner: GitHubRunner) -> None:
         self._runner = runner
@@ -313,9 +246,7 @@ def _json_output(runner: GitHubRunner, args: list[str], cwd: str) -> Any:
             f"gh {' '.join(args)} returned non-JSON output") from exc
 
 
-# ---------------------------------------------------------------------------
-# facts parsing
-# ---------------------------------------------------------------------------
+# Facts parsing
 
 
 def _normalize_checks(rollup: Any) -> tuple[dict[str, Any], ...]:
@@ -372,20 +303,12 @@ def _repo_args(repo: str | None) -> list[str]:
     return ["--repo", normalize_repo(repo)]
 
 
-# ---------------------------------------------------------------------------
-# public adapter surface
-# ---------------------------------------------------------------------------
+# Public adapter surface
 
 
 def probe_gh(runner: GitHubRunner, cwd: str, *,
              resolve: Callable[[str], str | None] | None = None) -> GhProbe:
-    """Bounded presence + auth probe.  NEVER raises for a missing/unauthed
-    ``gh`` — it returns a :class:`GhProbe` the caller turns into BLOCKED.
-
-    ``resolve`` overrides the ``PATH`` lookup (tests inject a fake resolver to
-    simulate a missing binary deterministically); production leaves it ``None``
-    and resolves through :func:`shutil.which`.
-    """
+    """Bounded presence + auth probe."""
 
     which = shutil.which if resolve is None else resolve
     try:
@@ -404,8 +327,7 @@ def probe_gh(runner: GitHubRunner, cwd: str, *,
         return GhProbe(present=True, authenticated=False, account=None,
                       detail=str(exc))
     text = (raw or b"").decode("utf-8", "replace")
-    # A successful `gh auth status` is exit 0 (the fake returns text); detect
-    # the logged-in account line when present, otherwise just authenticated.
+    # A successful `gh auth status` is exit 0 (the fake returns text).
     account: str | None = None
     for line in text.splitlines():
         lowered = line.lower()
@@ -418,12 +340,7 @@ def probe_gh(runner: GitHubRunner, cwd: str, *,
 
 def find_open_pr(runner: GitHubRunner, cwd: str, *, repo: str | None,
                 head: str, base: str) -> PullRequestFacts | None:
-    """Look for an OPEN PR from exactly ``head`` into ``base``.
-
-    Returns the single matching PR, or ``None`` when there is none.  Raises
-    :class:`GitHubInvocationError` if more than one matches (an ambiguous scene
-    the caller must resolve rather than pick a winner from).
-    """
+    """Look for an OPEN PR from exactly ``head`` into ``base``."""
 
     _require_branch(head, "head")
     _require_branch(base, "base")
@@ -449,8 +366,7 @@ def find_open_pr(runner: GitHubRunner, cwd: str, *, repo: str | None,
 
 def create_pr(runner: GitHubRunner, cwd: str, *, repo: str | None, head: str,
               base: str, title: str, body: str) -> PullRequestFacts:
-    """Create a PR (head -> base).  The caller must have already called
-    :func:`find_open_pr` to avoid duplicates; this function does not dedupe."""
+    """Create a PR (head -> base)."""
 
     _require_branch(head, "head")
     _require_branch(base, "base")
@@ -475,13 +391,7 @@ def read_pr(runner: GitHubRunner, cwd: str, *, repo: str | None,
 
 def merge_pr(runner: GitHubRunner, cwd: str, *, repo: str | None, number: int,
              head_sha: str, method: str = "merge") -> MergeResult:
-    """Merge PR ``number`` with a head-commit guard.
-
-    ``--match-head-commit`` pins the merge to the exact head SHA we approved:
-    if GitHub's head moved, ``gh`` refuses and nothing merges.  The caller must
-    STILL confirm the result with :func:`read_pr` before treating it as done —
-    a CLI's own "merged" claim is not durable proof by itself.
-    """
+    """Merge PR ``number`` with a head-commit guard."""
 
     number = _require_number(number, "pr number")
     if not re.match(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$", head_sha or ""):

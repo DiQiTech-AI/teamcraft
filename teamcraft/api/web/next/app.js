@@ -3771,13 +3771,7 @@ function activity() {
   input.oninput=()=>{filter=input.value;apply();};apply();
   return [bar,card(t("activity.card.wakes"),inbox),card(t("activity.card.events"),ledger)];
 }
-/* -- Usage & cost (Lane A5) -------------------------------------------------
- * All figures come from the durable ledger endpoint (/projects/{id}/usage):
- * exact vs estimated vs unavailable stay visibly distinct, NULL is always
- * "unreported (not 0)".  The avoided cloud cost exists only as an estimate over
- * the effective price table. The panel omits missing estimates and only
- * shows a ratio when both sides are comparable.
- * Rendering stays createElement/textContent only (el/table helpers). */
+/* Usage & cost */
 
 function formatTokenCount(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) {

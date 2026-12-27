@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Create and recover role-scoped agents in a Herdr development team.
-
-Runtime state authority (M1-07, SQLite-only Fresh Start):
-all team/member state lives in ``<project>/.teamcraft/teamcraft.db`` through
-the Core Runtime Command Service (``teamcraft.runtime_adapter``).  This CLI
-never reads, writes, imports, or deletes JSON runtime state.  Non-empty
-legacy ``state.json`` (in ``.teamcraft`` or the pre-rename ``.herdr-team``)
-fails closed with the bytes preserved.  Every persistent Herdr side effect
-(pane split / agent start / agent prompt) is a durable Command claimed
-BEFORE the effect executes, confirmed only while this process still holds
-the member's leader lease; ambiguous outcomes become UNKNOWN and must be
-reconciled by ``resume`` from observed facts — never blindly resent.
-"""
+"""Create and recover role-scoped agents in a Herdr development team."""
 
 from __future__ import annotations
 
@@ -50,14 +38,7 @@ def _core_env_enabled(name: str) -> bool:
 
 
 def _core_tree_digests(package_dir: Path) -> dict[str, str] | None:
-    """SHA-256 of every pure-stdlib ``*.py`` below *package_dir*.
-
-    Mirrors the installer's P0.1 packaging rules: recursive walk, the
-    ``api/`` subpackage (FastAPI-dependent) excluded, ``__pycache__``,
-    ``.pyc``/``.pyo`` and ``.DS_Store`` skipped, and symbolic links
-    rejected (reported as ``None``) so the freshness check can never be
-    fooled by a link.  Keys are POSIX paths relative to *package_dir*.
-    """
+    """SHA-256 of every pure-stdlib ``*.py`` below *package_dir*."""
 
     digests: dict[str, str] = {}
     for path in sorted(package_dir.rglob("*")):
@@ -77,13 +58,7 @@ def _core_tree_digests(package_dir: Path) -> dict[str, str] | None:
 
 
 def _core_freshness_report(core_dir: Path, source_root: Path) -> str | None:
-    """Describe why the bundled core cannot be trusted; ``None`` when fresh.
-
-    P0.3: compares the canonical ``./teamcraft`` pure-stdlib tree, the
-    vendored ``scripts/core/teamcraft`` bundle and the deterministic
-    ``scripts/core/.manifest.json`` written by ``install.sh``.  The report
-    is human-readable and is only ever emitted to stderr.
-    """
+    """Describe why the bundled core cannot be trusted; ``None`` when fresh."""
 
     problems: list[str] = []
     canonical = _core_tree_digests(source_root / "teamcraft")
@@ -136,13 +111,7 @@ def _core_freshness_report(core_dir: Path, source_root: Path) -> str | None:
 
 
 def _source_checkout_root() -> Path | None:
-    """The project root when this script runs from a source checkout.
-
-    Detection requires both markers a development checkout always carries
-    and an installed project never carries together: the canonical
-    ``teamcraft`` package directory and ``scripts/install.sh``.  Installed
-    projects have no source tree, so the freshness check skips them.
-    """
+    """The project root when this script runs from a source checkout."""
 
     scripts_dir = Path(__file__).resolve().parent
     if len(scripts_dir.parents) < 4:
@@ -156,16 +125,7 @@ def _source_checkout_root() -> Path | None:
 
 
 def _verify_bundled_core(core_dir: Path) -> None:
-    """Warn on stderr when a development checkout's bundled core is stale.
-
-    A source checkout can drift from the generated ``scripts/core`` snapshot
-    (for example after editing ``./teamcraft`` without rerunning the
-    installer).  The warning never touches stdout, so CLI JSON output stays
-    clean; ``TEAMCRAFT_STRICT_CORE=1`` fails closed instead and
-    ``TEAMCRAFT_DISABLE_CORE_CHECK=1`` silences the check entirely.  The
-    guard is self-protecting: an internal failure degrades to the same
-    warning (or strict-mode refusal), never an unexpected crash.
-    """
+    """Warn on stderr when a development checkout's bundled core is stale."""
 
     if _core_env_enabled("TEAMCRAFT_DISABLE_CORE_CHECK"):
         return
@@ -186,25 +146,12 @@ def _verify_bundled_core(core_dir: Path) -> None:
 
 
 def _bootstrap_core() -> None:
-    """Make the ``teamcraft`` Core importable without network or repo paths.
-
-    Prefer the offline copy shipped next to this script by ``install.sh`` at
-    ``core/teamcraft/`` so the CLI and Core always come from the same release.
-    Fall back to an installed ``teamcraft`` package only when the bundle is
-    absent.  No implicit PYTHONPATH to a source checkout and no runtime
-    downloads.
-
-    In a source checkout the bundled snapshot is additionally compared
-    against the canonical ``./teamcraft`` tree and ``core/.manifest.json``
-    (P0.3); drift warns on stderr only and never breaks JSON output.
-    """
+    """Make the ``teamcraft`` Core importable without network or repo paths."""
 
     core_dir = Path(__file__).resolve().parent / "core"
     if (core_dir / "teamcraft" / "__init__.py").is_file():
         sys.path.insert(0, str(core_dir))
-        # P0.3 stale-core trap: stderr-only warning in a development
-        # checkout; never raises for non-strict modes, so bootstrap (and
-        # JSON output) always continue.  Installed projects skip it.
+        # Stale-core trap: stderr-only warning in a development checkout.
         _verify_bundled_core(core_dir)
         return
     try:
@@ -243,42 +190,42 @@ from teamcraft.errors import (  # noqa: E402
 )
 from teamcraft.herdr_adapter import HerdrAdapter, HerdrError  # noqa: E402
 
-try:  # M4-02 module; a pre-M4-02 bundled core may not carry it.
+try:  # Module; a pre-M4-02 bundled core may not carry it.
     from teamcraft import worktrees as _worktrees  # noqa: E402
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _worktrees = None
 
-try:  # M4-04 module; a pre-M4-04 bundled core may not carry it.
+try:  # Module; a pre-M4-04 bundled core may not carry it.
     from teamcraft import delivery as _delivery  # noqa: E402
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _delivery = None
 
-try:  # M5-01 module; kept optional for a stale bundled core.
+try:  # Module; kept optional for a stale bundled core.
     from teamcraft import providers as _providers  # noqa: E402
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _providers = None
 
-try:  # M5-02 dispatch wiring; a stale bundled core has no route path.
+try:
     from teamcraft import dispatch_routing as _dispatch_routing  # noqa: E402
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _dispatch_routing = None
 
-try:  # M6-03 sanitized diagnostics bundle; kept optional for a stale core.
+try:
     from teamcraft import diagnostics as _diagnostics  # noqa: E402
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _diagnostics = None
 
-try:  # Phase 3 role presets; kept optional for a stale bundled core.
+try:
     from teamcraft import role_presets as _role_presets  # noqa: E402
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _role_presets = None
 
-try:  # Direct-workspace audited closure; kept optional for a stale bundled core.
+try:
     from teamcraft import direct_acceptance as _direct_acceptance  # noqa: E402
 except (ImportError, AttributeError):  # pragma: no cover - only with a stale bundled core
     _direct_acceptance = None
 
-try:  # §12.98 shared milestone sync core; kept optional for a stale bundled core.
+try:
     from teamcraft import milestone_sync as _milestone_sync  # noqa: E402
 except ImportError:  # pragma: no cover - only with a stale bundled core
     _milestone_sync = None
@@ -303,11 +250,7 @@ PREFER_RIGHT_WIDTH = 120
 BOOTSTRAP_NATIVE_SESSION_WAIT_SECONDS = 15.0
 BOOTSTRAP_NATIVE_SESSION_POLL_SECONDS = 0.1
 AGY_PROMPT_READINESS_WAIT_SECONDS = 10.0
-# These Harnesses have a documented Herdr integration that reports a native
-# Session reference.  A missing reference therefore means "not reported yet"
-# or a failed/missed integration callback; it never authorizes a pane/PID
-# identity fallback.  Other kinds remain unverified and use the same
-# fail-closed requirement until their integration contract is established.
+# These Harnesses have a documented Herdr integration that reports a native Session reference.
 NATIVE_SESSION_REPORTING_KINDS = frozenset({"codex", "opencode", "agy", "claude"})
 SKILL_PATH = Path(__file__).resolve().parent.parent / "SKILL.md"
 CEO_SKILL_PATH = SKILL_PATH.parent.parent / "teamcraft-ceo" / "SKILL.md"
@@ -326,8 +269,7 @@ def normalize_role(role: str) -> str:
     """Map CLI short role aliases onto canonical persisted member roles."""
     return ROLE_ALIASES.get(role, role)
 
-# Pane label convention: ``<role> · <task>`` (e.g. ``developer · M4-06 文档同步``).
-# CEO/CTO use their canonical display names; other roles keep their raw name.
+# Pane label convention: ``<role> · <task>``.
 ROLE_DISPLAY_NAMES = {"ceo": "CEO", "cto": "CTO"}
 PANE_LABEL_SEPARATOR = " · "
 PANE_LABEL_SUMMARY_LIMIT = 40
@@ -367,9 +309,7 @@ def _admit_effect(store: Any, command_id: str, lease: _leader.Lease) -> None:
     """Apply just-in-time fencing; minimal non-runtime test doubles omit it."""
     admission = getattr(store, "admit_effect", None)
     if admission is None:
-        # Small adapter contract tests use an in-memory fake store with no
-        # SQLite Command/lease rows. Every production StateStore implements
-        # this validator, and an actual Lease is never accepted without it.
+        # Small adapter contract tests use an in-memory fake store with no SQLite Command/lease rows.
         if isinstance(lease, _leader.Lease):
             raise TeamctlError("runtime store cannot revalidate the project Leader lease")
         return
@@ -428,16 +368,10 @@ class _TeamctlHerdrAdapter(HerdrAdapter):
         return self._translate(super().list_agents)
 
     def rename_pane(self, pane_id: str, label: str) -> dict[str, Any]:
-        """Rename a pane with the CLI's normalized error type.
-
-        Declared on this CLI adapter in addition to the base class so an older
-        bundled Core (which may predate ``HerdrAdapter.rename_pane``) still
-        exposes the capability instead of raising ``AttributeError``; when the
-        base method is available it is preferred and translated uniformly.
-        """
+        """Rename a pane with the CLI's normalized error type."""
         try:
             base = super().rename_pane
-        except AttributeError:  # stale bundled Core: no base implementation
+        except AttributeError:  # Stale bundled Core: no base implementation
             base = None
         if base is None:
             return self._translate(
@@ -448,9 +382,7 @@ class _TeamctlHerdrAdapter(HerdrAdapter):
 
 def _herdr_adapter() -> HerdrAdapter:
     def runner(argv: Sequence[str], timeout: float, accepted: tuple[int, ...]):
-        # Keep the historical low-level seam used by callers embedding or
-        # mocking teamctl. All production lifecycle entry points still invoke
-        # typed adapter methods; this runner only supplies their transport.
+        # Keep the historical low-level seam used by callers embedding or mocking teamctl.
         if list(argv[1:]) == ["agent"] and accepted == (0, 2):
             return run_process(argv, timeout_seconds=timeout, accepted_codes=accepted)
         payload = run_herdr(argv[1:], timeout_seconds=timeout)
@@ -645,13 +577,7 @@ def now_epoch() -> int:
 
 def _operation_ttl(start_timeout_ms: int, wait_timeout_ms: int | None,
                    wait: bool) -> int:
-    """Leader-lease TTL long enough to outlive this operation's Herdr calls.
-
-    Deliberately generous: a lease that expires mid-flight would fence a
-    healthy leader.  A crashed holder's lease instead self-expires after at
-    most this window, and epoch monotonicity fences whatever it tried to
-    commit late.
-    """
+    """Leader-lease TTL long enough to outlive this operation's Herdr calls."""
 
     seconds = 60 + max(0, int(start_timeout_ms)) / 1000
     if wait:
@@ -682,25 +608,13 @@ def _prepare_templated_attempt_brief(
     brief_values: dict[str, Any] | None,
     brief_store_dir: str | None,
 ) -> Any:
-    """Call the resolved core's templated brief path, or refuse actionably.
-
-    The historical/default call never reaches here (see
-    :meth:`StateStore.prepare_prompt_brief`).  Support is proven by
-    ``inspect.signature`` first so a stale bundled core is reported as one
-    actionable :class:`TeamctlError` instead of a bare ``TypeError``; a
-    ``TypeError`` naming ``brief_template`` (e.g. a ``**kwargs`` wrapper) is
-    the fallback signal only.  Every other ``TypeError`` propagates untouched.
-
-    ``brief_store_dir`` is required as well: a core that can render a template
-    but cannot bind the project store would reintroduce the silent
-    cross-project mismatch, so it is refused like a pre-template core.
-    """
+    """Call the resolved core's templated brief path, or refuse actionably."""
 
     try:
         parameters = inspect.signature(
             _adapter.prepare_attempt_brief
         ).parameters
-    except (TypeError, ValueError):  # un-introspectable callable: try it below
+    except (TypeError, ValueError):  # Un-introspectable callable: try it below
         supported: bool | None = None
     else:
         supported = (
@@ -724,16 +638,7 @@ def _prepare_templated_attempt_brief(
 
 
 class StateStore:
-    """SQLite-backed team state (frozen compatibility dict over v4 tables).
-
-    The compatibility dict shape (``version/team_id/project_root/
-    herdr_session/created_at/members``) is unchanged from the JSON era, but
-    the ONLY store is ``.teamcraft/teamcraft.db``.  Construction fails fast on
-    unsafe roots (legacy JSON, symlinks) by pure inspection — it creates
-    nothing.  The Fresh Start provisioning gate (migrate + verify + reopen)
-    runs on the store's first operation, so a refused root provably has
-    nothing created under it.
-    """
+    """SQLite-backed team state (frozen compatibility dict over v4 tables)."""
 
     def __init__(self, project_root: Path) -> None:
         try:
@@ -744,16 +649,13 @@ class StateStore:
             raise TeamctlError(f"project directory is not a directory: {project_root}")
         self.project_root = project_root
         self.directory = project_root / RUNTIME_DIRECTORY_NAME
-        self.path = self.directory / "state.json"  # legacy attr; NEVER written
+        self.path = self.directory / "state.json"  # Legacy attr; NEVER written
         self.lock_path = self.directory / "state.lock"
         self.db_path = self.directory / "teamcraft.db"
         self._holder_id = f"pid:{os.getpid()}:{os.urandom(4).hex()}"
         self._ready = False
         self.fresh_start_report = None
-        # Frozen contract: construction itself fails fast on unsafe roots
-        # (pure inspection — creates nothing).  Database provisioning is
-        # deferred to the first operation so a refused root provably has no
-        # new files under it.
+        # Frozen contract: construction itself fails fast on unsafe roots (pure inspection — creates nothing).
         self._refusal_checks()
 
     def _refusal_checks(self) -> None:
@@ -773,9 +675,7 @@ class StateStore:
             raise TeamctlError(
                 f"runtime directory must not be a symbolic link: {self.directory}"
             )
-        # M1-07 single authority: a pre-existing .teamcraft/state.json is
-        # legacy JSON.  Fail closed, bytes preserved: never read, rewritten,
-        # or deleted here.
+        # Single authority: a pre-existing.teamcraft/state.json is legacy JSON.
         json_state = self.path
         try:
             json_info = json_state.lstat()
@@ -798,9 +698,7 @@ class StateStore:
             )
 
     def _ensure_ready(self) -> None:
-        """Provision once; refusal checks re-run on EVERY operation (TOCTOU:
-        an external legacy JSON marker appearing mid-lifecycle must freeze all
-        further writes, bytes preserved)."""
+        """Provision once; refusal checks re-run on EVERY operation (TOCTOU."""
 
         self._refusal_checks()
         if self._ready:
@@ -812,7 +710,7 @@ class StateStore:
             )
         except _adapter.TeamSessionMismatchError as exc:
             raise TeamctlError(str(exc)) from exc
-        except Exception as exc:  # fresh-start refusals are actionable as-is
+        except Exception as exc:  # Fresh-start refusals are actionable as-is
             raise TeamctlError(
                 f"cannot open SQLite runtime state for {self.project_root}: {exc}"
             ) from exc
@@ -851,17 +749,7 @@ class StateStore:
         prompt_delivery_state: str | None = None,
         milestone_id: str | None = None,
     ) -> None:
-        """Persist the working dict authoritatively, fenced by the lease.
-
-        Member-state changes MUST carry the project's shared Leader lease
-        (CEO gate D): a stale/expired lease is refused, and when no lease
-        object is passed the write admits through a short auto-lease on the
-        canonical project scope. ``member`` is
-        REQUIRED (CEO review follow-up): there is no unfenced identity-free
-        write path at all, and the named member must be one the written dict
-        actually contains.  ``stage_unknown`` style ambiguity records stay
-        lease-free by design.
-        """
+        """Persist the working dict authoritatively, fenced by the lease."""
 
         if not isinstance(member, str) or not member.strip():
             raise TeamctlError(
@@ -962,9 +850,7 @@ class StateStore:
             ) from exc
         except _leader.StaleLeaderError as exc:
             if confirm_command_id is not None:
-                # The Herdr effect may already have happened, but the fenced
-                # confirmation+state transaction rolled back. Preserve that
-                # ambiguity durably so resume must inspect before any retry.
+                # The Herdr effect may already have happened, but the fenced confirmation+state transaction rolled back.
                 self.stage_unknown(
                     confirm_command_id,
                     note=f"leader lease lost before success and member state could commit: {exc}",
@@ -1007,7 +893,7 @@ class StateStore:
             finally:
                 fcntl.flock(operation_file.fileno(), fcntl.LOCK_UN)
 
-    # ----------------------------------------------------------- leases
+    # Leases
 
     def ensure_project(self) -> str:
         """Provision/reuse this root's Project row before taking its lease."""
@@ -1120,8 +1006,7 @@ class StateStore:
             )
 
     def acquire_lease(self, name: str, ttl_seconds: int) -> _leader.Lease:
-        # The first CLI operation must establish the project identity before
-        # it can contend with the Scheduler on the shared project scope.
+        # The first CLI operation must establish the project identity before it can contend with the Scheduler on the shared project scope.
         project_id = self.ensure_project()
         conn = self._connect()
         try:
@@ -1147,7 +1032,7 @@ class StateStore:
         finally:
             conn.close()
 
-    # -------------------------------------------------- stage commands
+    # Stage commands
 
     def stage_claim(self, name: str, stage: str, *, lease: _leader.Lease,
                    payload: dict[str, Any]) -> Any:
@@ -1198,8 +1083,7 @@ class StateStore:
         if (tuple(member.get("agent_args") or ()) != expected.agent_args
                 or member.get("opencode_config_content") != expected.opencode_config_content):
             raise TeamctlError(f"Task {task_id} Attempt {attempt_id} launch arguments changed")
-        # The effect uses the caller's argv. Check it against the durable
-        # member both at claim and immediately before admission.
+        # The effect uses the caller's argv.
         if selection.harness == "opencode" and stage != _adapter.STAGE_PROMPT:
             if stage == _adapter.STAGE_SPLIT:
                 argv = ["pane", "split", "--pane", member["from_pane_id"], "--direction",
@@ -1237,9 +1121,7 @@ class StateStore:
         conn = self._connect()
         try:
             if brief_template is None:
-                # Historical call, byte-identical by design: a bundled core
-                # that predates Task Brief templates must keep serving the
-                # default launch/resume path (no template kwargs are sent).
+                # Historical call, byte-identical by design.
                 brief = _adapter.prepare_attempt_brief(conn, name)
             else:
                 brief = _prepare_templated_attempt_brief(
@@ -1311,14 +1193,7 @@ class StateStore:
             conn.close()
 
     def admit_effect(self, command_id: str, *, lease: _leader.Lease) -> None:
-        """Revalidate shared project authority immediately before Herdr I/O.
-
-        The durable stage claim and this read are separate committed steps;
-        this method never keeps a SQLite transaction open over the effect.
-        Once the external call starts, lease fencing cannot cancel it and
-        cannot provide exactly-once effects. A lost response still requires
-        UNKNOWN/reconciliation.
-        """
+        """Revalidate shared project authority immediately before Herdr I/O."""
         conn = self._connect()
         try:
             project_id = _adapter.project_id_for_root(conn, str(self.project_root))
@@ -1367,12 +1242,7 @@ class StateStore:
     def reconcile_stage(self, command_id: str, *, lease: _leader.Lease,
                         evidence: dict[str, Any],
                         resolved_ok: bool, note: str) -> Any:
-        """Settle a stage command from verified facts — requires the lease.
-
-        Reconciliation commits an authoritative outcome, so it is fenced
-        exactly like ``stage_confirm``: a stale leader is refused and the
-        command stays UNKNOWN for a live leader to settle.
-        """
+        """Settle a stage command from verified facts — requires the lease."""
 
         conn = self._connect()
         try:
@@ -1564,14 +1434,7 @@ def first_nonempty_line(text: str) -> str:
 
 
 def derive_pane_label(role: str, task: str, *, explicit: str | None = None) -> str:
-    """Derive the member pane label ``<role display> · <first task line>``.
-
-    An explicit ``--label`` always wins.  Otherwise the first non-empty line of
-    the task is trimmed and truncated to ``PANE_LABEL_SUMMARY_LIMIT`` code
-    points (Python slices by code point, so multi-byte text is never split
-    mid-character).  When the task has no non-empty line the label degrades to
-    the role display name alone.
-    """
+    """Derive the member pane label ``<role display> · <first task line>``."""
     if explicit is not None and explicit.strip():
         return explicit.strip()
     summary = first_nonempty_line(task)
@@ -1582,13 +1445,7 @@ def derive_pane_label(role: str, task: str, *, explicit: str | None = None) -> s
 
 
 def set_member_pane_label(member: dict[str, Any], explicit: str | None = None) -> str | None:
-    """Best-effort pane rename after a successful member start.
-
-    Never raises: a rename failure only prints a warning and leaves the launch,
-    the already-started member, and the persisted state untouched.  Returns the
-    applied label, or ``None`` when there is no recorded pane or the rename
-    failed.
-    """
+    """Best-effort pane rename after a successful member start."""
     pane_id = member.get("pane_id")
     if not pane_id:
         return None
@@ -1597,7 +1454,7 @@ def set_member_pane_label(member: dict[str, Any], explicit: str | None = None) -
     )
     try:
         _herdr_adapter().rename_pane(str(pane_id), label)
-    except Exception as exc:  # best-effort: any rename failure must not fail launch
+    except Exception as exc:  # Best-effort: any rename failure must not fail launch
         print(
             f"warning: pane label for {member.get('name')!r} was not set: {exc}",
             file=sys.stderr,
@@ -1839,9 +1696,7 @@ def codex_ceo_agent_args(
             "HERDR_SOCKET_PATH must identify the live Herdr Unix socket"
         )
 
-    # Herdr passes these as argv directly, without a shell. JSON's quoted-string
-    # encoding is also valid for a TOML quoted dotted key, including paths that
-    # contain spaces, quotes, or backslashes.
+    # Herdr passes these as argv directly, without a shell.
     quoted_path = json.dumps(str(resolved_socket_path), ensure_ascii=True)
     permission_profile = (
         "permissions.teamcraft-ceo={extends=\":workspace\","
@@ -1932,8 +1787,7 @@ def split_for_member(
         )
         _admit_effect(store, command.id, lease)
         try:
-            # Herdr is outside SQLite. A takeover after admission cannot
-            # cancel an already in-flight split; its result is not exactly-once.
+            # Herdr is outside SQLite.
             pane = _herdr_adapter().split_pane(
                 parent_id, direction, member["cwd"], extra=split_args[9:],
             )
@@ -2031,7 +1885,6 @@ def start_member(
                     break
                 except HerdrCommandError as exc:
                     # Herdr explicitly rejected the request before sending input.
-                    # Ambiguous transport failures must go through reconciliation.
                     remaining = readiness_deadline - time.monotonic()
                     if _herdr_error_code(exc) != "agent_pane_busy" or remaining <= 0:
                         raise
@@ -2106,8 +1959,7 @@ def prompt_member(
                                 timeout_ms, wait)
         )
     try:
-        # Prepare durable Task evidence and the one-time CEO challenge before
-        # changing the member to a possibly-delivered phase.
+        # Prepare durable Task evidence and the one-time CEO challenge before changing the member to a possibly-delivered phase.
         preparer = getattr(store, "prepare_prompt_brief", None)
         if preparer is None:
             bound_brief = {}
@@ -2116,8 +1968,7 @@ def prompt_member(
                 "brief_template": brief_template, "brief_values": brief_values,
             }
             if brief_store_dir is not None:
-                # Bind rendering to the resolved project store; ``--cwd`` must
-                # never fall back to whatever directory is current.
+                # Bind rendering to the resolved project store; ``--cwd`` must never fall back to whatever directory is current.
                 brief_kwargs["brief_store_dir"] = brief_store_dir
             bound_brief = preparer(name, **brief_kwargs)
         else:
@@ -2137,13 +1988,6 @@ def prompt_member(
             store, session, name, lease=lease,
             phase="prompt_submitting", prompt_may_have_been_delivered=True,
         )
-        # On Antigravity (agy), Herdr's ``--wait`` mode returns
-        # ``agent_prompt_stalled`` if no ``working``/``blocked`` transition is
-        # observed within ~5s even after prompt delivery, falsely marking the
-        # delivery ``prompt_ambiguous``.  For ``agy``, rely on the pre-submit
-        # ``interactive_ready`` barrier and send with ``wait=False`` while
-        # preserving post-submit native session reconciliation.  Other
-        # harnesses (codex/opencode/etc.) keep ``wait`` unchanged.
         herdr_wait = False if prepared_member.get("kind") == "agy" else wait
         base_prompt = build_prompt(prepared_member, bound_brief,
                                    ceo_bootstrap=ceo_bootstrap)
@@ -2164,8 +2008,7 @@ def prompt_member(
             bound = json.loads(command.payload_json)
         except (AttributeError, TypeError, json.JSONDecodeError):
             bound = {}
-        # stage_claim only adds bindings; preserve Session and all fields from
-        # the pre-effect preparation, making this byte-identical to base_prompt.
+        # stage_claim only adds bindings; preserve Session and all fields from the pre-effect preparation, making this byte-identical to base_prompt.
         rendered_brief = {**bound_brief, **bound}
         prompt_text = build_prompt(prepared_member, rendered_brief,
                                    ceo_bootstrap=ceo_bootstrap)
@@ -2179,11 +2022,7 @@ def prompt_member(
         pre_submit_native = None
         if ceo_bootstrap is not None:
             store.admit_ceo_bootstrap_effect(ceo_bootstrap["nonce"], lease=lease)
-            # The challenge binds the terminal and any native Session identity
-            # already exposed, while the Herdr API addresses prompts by member
-            # name. Re-resolve that name against its recorded pane immediately
-            # before the external call; never let a recycled name redirect the
-            # CEO bootstrap prompt.
+            # The challenge binds the terminal and any native Session identity already exposed, while the Herdr API addresses prompts by member name.
             if prepared_member.get("kind") == "agy":
                 try:
                     pre_submit_agent = _wait_for_agy_bootstrap_readiness(
@@ -2222,8 +2061,7 @@ def prompt_member(
             if (_worker_window(store, prepared_member["attempt_id"], command.id) or 0) < transport + 15:
                 raise TeamctlError("worker observation window too short; prompt not sent")
         try:
-            # Herdr prompt delivery is external and cannot be cancelled once
-            # in flight; ambiguous results always remain UNKNOWN to reconcile.
+            # Herdr prompt delivery is external and cannot be cancelled once in flight; ambiguous results always remain UNKNOWN to reconcile.
             _herdr_adapter().prompt_agent(
                 name, prompt_text, wait=herdr_wait, timeout_ms=timeout_ms,
             )
@@ -2242,12 +2080,7 @@ def prompt_member(
             raise TeamctlError(
                 f"prompt outcome for {name} is ambiguous; do not resend automatically. Run status, then resume {name} --prompt-action send|skip after inspection. Cause: {exc}"
             ) from exc
-        # Prompt transport success and CEO identity initialization are two
-        # independent durable facts.  Confirm the external prompt Command
-        # under the current Leader fence before any post-submit Session
-        # reconciliation.  A crash/stale lease before this transaction leaves
-        # the Command unresolved for reconciliation; a later missing native
-        # Session cannot rewrite a confirmed submission as delivery-ambiguous.
+        # Prompt transport success and CEO identity initialization are two independent durable facts.
         submitted_evidence = {
             "transport": "submitted",
             "pane_id": (
@@ -2283,9 +2116,7 @@ def prompt_member(
             return dict(store.read_unlocked()["members"][name])
         info = pre_submit_agent
         if ceo_bootstrap is not None:
-            # The temporary default assumption is recorded only after the
-            # transport returned and the exact challenged live session was
-            # observed again. The persisted source remains ``assumed_default``.
+            # The temporary default assumption is recorded only after the transport returned and the exact challenged live session was observed again.
             try:
                 post_submit_agent = _wait_for_bootstrap_native_session(
                     prepared_member, ceo_bootstrap,
@@ -2301,11 +2132,7 @@ def prompt_member(
                     agent_session=post_submit_agent["agent_session"],
                     session_state=live_state(post_submit_agent), lease=lease,
                 )
-                # The preliminary post-submit get may race the Harness Session
-                # allocation.  Persist the exact, later identity that passed
-                # the target recheck; otherwise Core would bind the Session
-                # while members.agent_session_json remained empty and the
-                # dispatch gate would correctly fail closed on its next read.
+                # The preliminary post-submit get may race the Harness Session allocation.
                 info = post_submit_agent
             except TeamctlError as exc:
                 try:
@@ -2392,15 +2219,7 @@ def validate_common_launch(
 def launch_agent_args(
     role: str, kind: str, user_args: Sequence[str],
 ) -> list[str]:
-    """Resolve the harness arguments recorded for a new member.
-
-    Codex launches default to ``--no-daemon`` so its SessionStart hook runs
-    in the newly created pane rather than inheriting a shared app-server
-    daemon pane identity. OpenCode launches default to ``--auto`` so routine,
-    non-denied project commands do not stall on a TUI permission prompt; the
-    role profile's explicit denies (pip/npm/network/destructive/elevated)
-    still apply. Neither default is duplicated when supplied explicitly.
-    """
+    """Resolve the harness arguments recorded for a new member."""
     args = list(codex_ceo_agent_args(role, kind, user_args))
     if kind == "codex" and "--no-daemon" not in args:
         args.append("--no-daemon")
@@ -2411,13 +2230,7 @@ def launch_agent_args(
 
 @dataclass(frozen=True)
 class HarnessLaunchArgs:
-    """The exact argv/config one routed member launch hands to Herdr.
-
-    Immutable and side-effect free: building these arguments must never
-    reserve, split, start, or prompt anything.  ``agent_args`` is the atomic
-    argv passed to the Herdr adapter item by item (never through a shell);
-    ``opencode_config_content`` is only set for OpenCode launches.
-    """
+    """The exact argv/config one routed member launch hands to Herdr."""
 
     kind: str
     agent_args: tuple[str, ...]
@@ -2426,19 +2239,13 @@ class HarnessLaunchArgs:
 
 # Routed launch kinds with a documented Herdr mapping (laneB_spec.md §B2).
 _ROUTED_LAUNCH_KINDS = ("opencode", "codex", "claude", "agy")
-# Mirrors teamcraft.router._SAFE_ID: the frozen selection's model must be a
-# router-legal identifier, and a leading '-' could never be a model name.
+# Mirrors teamcraft.router._SAFE_ID.
 _ROUTED_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
-# Original private-session conflict rule: a routed OpenCode model is delivered
-# through pane-local config only, so a user argument that could re-point the
-# server, model, or session is refused.
+# Original private-session conflict rule.
 _OPENCODE_CONFLICTING_ARG_KEYS = frozenset({
     "--server", "--model", "-m", "--continue", "-c", "--session", "-s",
 })
-# H1: Forbidden third-party endpoint, provider, proxy, and credential override
-# environment variables for scheduled Claude cloud launches.  Any non-empty
-# value fails closed before Herdr split/start/prompt; error messages report
-# only variable names and never echo values.
+# H1: Forbidden third-party endpoint, provider, proxy, and credential override environment variables for scheduled Claude cloud launches.
 _CLAUDE_CLOUD_FORBIDDEN_ENV_VARS: tuple[str, ...] = (
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_API_URL",
@@ -2461,12 +2268,7 @@ _CLAUDE_MODEL_RE = re.compile(r"claude-[a-z0-9][a-z0-9._-]{0,119}\Z")
 def _check_claude_cloud_environment(
     env: Mapping[str, str] | None = None,
 ) -> None:
-    """Fail closed when forbidden Claude endpoint/credential/proxy vars are set.
-
-    Any non-empty value for a variable in :data:`_CLAUDE_CLOUD_FORBIDDEN_ENV_VARS`
-    is rejected before any Herdr side effect.  The raised error names only the
-    forbidden variable(s) and never echoes their values.
-    """
+    """Fail closed when forbidden Claude endpoint/credential/proxy vars are set."""
     source = os.environ if env is None else env
     present = [
         name for name in _CLAUDE_CLOUD_FORBIDDEN_ENV_VARS
@@ -2492,12 +2294,7 @@ _OPENCODE_MAJOR_VERSION_RE = re.compile(r"(?<![A-Za-z0-9.])v?(\d+)(?:\.\d+)*")
 
 
 def _opencode_requires_standalone(version: str | None) -> bool:
-    """Return True when a probed OpenCode version requires ``--standalone``.
-
-    OpenCode v2.x connects to a shared background ``opencode service`` unless
-    ``--standalone`` is passed, ignoring pane-local ``OPENCODE_CONFIG_CONTENT``.
-    OpenCode v1.x (e.g. ``1.18.29``) does not support ``--standalone``.
-    """
+    """Return True when a probed OpenCode version requires ``--standalone``."""
     if not isinstance(version, str):
         return False
     match = _OPENCODE_MAJOR_VERSION_RE.search(version.strip())
@@ -2522,14 +2319,7 @@ def build_routed_launch_args(
     selection: _router.RouteSelection, cloud: bool = False,
     standalone: bool = False,
 ) -> HarnessLaunchArgs:
-    """Resolve the per-harness launch arguments for one frozen route.
-
-    Pure builder (laneB_spec.md §B2 phase 1): no project writes, no Herdr
-    calls, no shell.  ``kind`` must equal the selection's harness, the model
-    comes only from the frozen selection (never from a caller-supplied flag),
-    and every argv item stays atomic.  Only local OpenCode
-    launches accept user arguments and merge inherited configuration.
-    """
+    """Resolve the per-harness launch arguments for one frozen route."""
 
     if selection.harness != kind:
         raise TeamctlError(
@@ -2568,9 +2358,7 @@ def build_routed_launch_args(
                 "a routed OpenCode launch requires a new private session;"
                 f" conflicting user --agent-arg {conflicting!r} was refused"
             )
-        # OpenCode v2.x requires --standalone to prevent connecting to a shared
-        # background service and ignoring pane-local OPENCODE_CONFIG_CONTENT;
-        # OpenCode v1.x (standalone=False) does not support --standalone.
+        # OpenCode v2.x requires --standalone to prevent connecting to a shared background service and ignoring pane-local OPENCODE_CONFIG_CONTENT.
         if standalone and "--standalone" not in args:
             args.append("--standalone")
         return HarnessLaunchArgs(
@@ -2580,10 +2368,6 @@ def build_routed_launch_args(
                 root, role, f"{selection.provider}/{selection.model}"
             ),
         )
-    # Cloud kinds: the route decision fixes model, provider, and session, so
-    # phase 1 refuses every non-empty user --agent-arg (including -mX,
-    # --model=X, resume/fork, config overrides, and '--') before any internal
-    # trusted parameter is generated.
     if user_args:
         raise TeamctlError(
             "routed cloud launches do not accept user --agent-arg;"
@@ -2601,7 +2385,7 @@ def build_routed_launch_args(
         _check_claude_cloud_environment()
     if kind == "codex":
         args = [*launch_agent_args(role, kind, user_args), "-m", selection.model]
-    else:  # claude or agy
+    else:  # Claude or agy
         args = [
             *launch_agent_args(role, kind, user_args),
             "--model", selection.model,
@@ -2612,12 +2396,7 @@ def build_routed_launch_args(
 
 
 def parse_brief_values(assignments: Sequence[str] | None) -> dict[str, str]:
-    """Parse repeatable ``--brief-value KEY=VALUE`` pairs without guessing.
-
-    ``KEY`` must be non-empty after trimming and may not repeat; the value is
-    kept verbatim (including an empty string) and placeholder/vocabulary
-    validation stays in :mod:`teamcraft.templates`.
-    """
+    """Parse repeatable ``--brief-value KEY=VALUE`` pairs without guessing."""
 
     values: dict[str, str] = {}
     for assignment in assignments or []:
@@ -2642,16 +2421,7 @@ def project_brief_store_dir(project_root: Path) -> Path:
 
 
 def resolve_brief_store_dir(project_root: Path) -> Path:
-    """Bind an explicit template launch to its resolved project store.
-
-    The project store always wins.  When it is absent we must NOT silently
-    fall back to the ``TEAMCRAFT_PROJECT_ROOT``/cwd store: from cwd B a
-    ``launch --cwd A`` would otherwise render B's same-id template (a
-    content-level error, not a missing-store refusal).  A different existing
-    store is therefore refused with the exact import remedy; two absent
-    stores are handed to the core, which reports "no active template config"
-    without creating anything.
-    """
+    """Bind an explicit template launch to its resolved project store."""
 
     project_store = project_brief_store_dir(project_root)
     try:
@@ -2680,13 +2450,7 @@ def resolve_brief_store_dir(project_root: Path) -> Path:
 
 
 def _renderer_accepts_store_dir(renderer: Any) -> bool:
-    """True when the resolved renderer can be bound to an explicit store.
-
-    An intermediate core that renders templates but resolves the store itself
-    would silently reintroduce the tested ``--cwd`` mismatch, so it is refused
-    exactly like a pre-template core.  Un-introspectable callables are tried;
-    a resulting ``TypeError`` naming ``store_dir`` is translated by the caller.
-    """
+    """True when the resolved renderer can be bound to an explicit store."""
 
     try:
         parameters = inspect.signature(renderer).parameters.values()
@@ -2704,14 +2468,7 @@ def prepare_launch_brief_options(
     *,
     project_root: Path,
 ) -> tuple[str | None, dict[str, str] | None]:
-    """Validate explicit brief template options BEFORE any launch side effect.
-
-    Rendering once here proves the active template id and values are usable
-    before ``reserve_member``/split/prompt.  Nothing is persisted, executed, or
-    allowed to influence ownership, command allowlists, approvals, or routing.
-    ``project_root`` is the resolved ``--cwd`` project, so its store is the
-    only one consulted.
-    """
+    """Validate explicit brief template options BEFORE any launch side effect."""
 
     template_id = getattr(args, "brief_template", None)
     values = parse_brief_values(getattr(args, "brief_value", None))
@@ -2721,10 +2478,7 @@ def prepare_launch_brief_options(
         return None, None
     renderer = getattr(_adapter, "render_brief_template_text", None)
     if not callable(renderer):
-        # A pre-M6-04 bundled core has no renderer at all.  Refuse with the
-        # same actionable refresh message instead of an AttributeError, and
-        # only on the explicit template path (the default path never gets
-        # here and keeps working against such a core).
+        # A pre-M6-04 bundled core has no renderer at all.
         raise _stale_core_brief_template_error()
     if not _renderer_accepts_store_dir(renderer):
         raise _stale_core_brief_template_error()
@@ -2752,11 +2506,7 @@ def _require_routing_core() -> None:
 
 
 def _route_requested(args: argparse.Namespace) -> bool:
-    """True only when the caller explicitly opted into routing.
-
-    ``--route-risk`` and ``--route-tag`` imply ``--route`` exactly as the
-    documented contract says.  No other launch flag enables routing.
-    """
+    """True only when the caller explicitly opted into routing."""
 
     return bool(
         getattr(args, "route", False)
@@ -2896,13 +2646,7 @@ def _synthesize_role_preset_args(
     explicit_opencode_model: str | None = None,
     standalone: bool = False,
 ) -> _RolePresetLaunch:
-    """Pure parameter synthesis for the 4 supported harnesses.
-
-    This function validates CLI override precedence, argument conflicts,
-    identifier safety, and effort expressibility.  Cloud reservation and
-    native provider binding gates are enforced separately by
-    :func:`_resolve_role_preset_launch`.
-    """
+    """Pure parameter synthesis for the 4 supported harnesses."""
     canonical_role = normalize_role(role)
     role_key = _role_preset_key(canonical_role)
     tokens = [str(item) for item in (user_args or ())]
@@ -3139,11 +2883,7 @@ def _enforce_role_preset_provider_gate(harness: str, provider: str) -> None:
 def _resolve_role_preset_launch(
     args: argparse.Namespace, root: Path,
 ) -> _RolePresetLaunch:
-    """Read, validate, synthesize, and gate a ``--use-role-preset`` launch.
-
-    Runs strictly before member locks, database initialization, leases, or
-    Herdr calls.  Reads ``role_presets.json`` at most once per launch.
-    """
+    """Read, validate, synthesize, and gate a ``--use-role-preset`` launch."""
     if (
         getattr(args, "scheduled_task_id", None)
         or _route_requested(args)
@@ -3187,8 +2927,6 @@ def _resolve_role_preset_launch(
     if explicit_kind is not None and explicit_kind != preset_harness:
         raise TeamctlError(ROLE_PRESET_ERR_KIND_CONFLICT)
 
-    # Gate the preset's original pair first (prevents bypassing reserved pairs
-    # or native-harness provider constraints before CLI override merging).
     _enforce_role_preset_provider_gate(preset_harness, preset_provider)
 
     resolved = _synthesize_role_preset_args(
@@ -3260,11 +2998,7 @@ def _route_catalog_path(args: argparse.Namespace, root: Path) -> Path:
 def _decide_launch_route(
     args: argparse.Namespace, root: Path,
 ) -> Any:
-    """Resolve catalog + probes and decide BEFORE reserve/split.
-
-    Raises :class:`TeamctlError` on every failure; there is no fallback to the
-    explicit or default model.
-    """
+    """Resolve catalog + probes and decide BEFORE reserve/split."""
 
     _require_routing_core()
     catalog_path = _route_catalog_path(args, root)
@@ -3490,8 +3224,7 @@ def providers_probe(args: argparse.Namespace) -> int:
                         harness, provider, ledger_path=Path(rollout), sessions_root=sessions_root())
                 _providers.record_capability_probe(conn, project_id, snapshot)
             except (_CoreError, OSError, sqlite3.Error, ValueError, RuntimeError, OverflowError):
-                # A CLI attestation error must never expose a supplied path,
-                # session root, or persistence implementation detail.
+                # A CLI attestation error must never expose a supplied path, session root, or persistence implementation detail.
                 source = ("session" if native is not None else
                           "transcript" if agy_transcript is not None else "rollout")
                 raise TeamctlError(f"cannot attest {harness} {source}") from None
@@ -3544,9 +3277,6 @@ def providers_probe(args: argparse.Namespace) -> int:
             raise TeamctlError(f"cannot probe oMLX: {exc}") from exc
         inference_snapshot = None
         if inference:
-            # Membership is checked against the just-read catalog BEFORE any
-            # inference request, so an unknown/misspelled model never causes a
-            # POST to the local service.
             if inference_model not in omlx.models:
                 raise TeamctlError(
                     "--inference-model must appear in the oMLX catalog"
@@ -3565,9 +3295,6 @@ def providers_probe(args: argparse.Namespace) -> int:
             except _CoreError as exc:
                 raise TeamctlError(
                     f"cannot probe oMLX inference: {exc}") from exc
-        # Both snapshots share provider entity_type but have distinct names, so
-        # the append-only registry keeps catalog and inference facts separate
-        # instead of overwriting one with the other.
         _providers.record_capability_probe(conn, project_id, omlx)
         snapshots.append({
             "kind": omlx.entity_type,
@@ -3630,12 +3357,7 @@ def _apply_launch_delivery_policy(
     *,
     lease: _leader.Lease,
 ) -> Any:
-    """Apply an explicit launch ``--delivery`` policy before Attempt/Brief creation.
-
-    Runs inside one SQLite write transaction fenced by the active launch
-    project Leader lease. Any lease loss, missing Task, existing Attempt, or
-    Core validation error rolls back and fails closed before any Herdr effect.
-    """
+    """Apply an explicit launch ``--delivery`` policy before Attempt/Brief creation."""
     project_id = store.ensure_project()
     expected_scope = _leader.project_scope(project_id)
     if lease.scope != expected_scope:
@@ -3720,8 +3442,7 @@ def _launch_operation(args: argparse.Namespace) -> int:
         return _scheduled_launch_operation(args)
     launch_delivery = _validate_launch_delivery(getattr(args, "delivery", None))
     launch_task_kind = _validate_launch_task_kind(args)
-    # Routing is opt-in.  A modifier without the switch is refused rather than
-    # silently ignored; the no-route* path below is the historical path.
+    # Routing is opt-in.
     routed = _route_requested(args)
     if not routed and _route_modifier_requested(args):
         raise TeamctlError(
@@ -3731,12 +3452,9 @@ def _launch_operation(args: argparse.Namespace) -> int:
             and (getattr(args, "opencode_model", None) or "").startswith("deepseek/")):
         raise TeamctlError("cloud_task_required: approve a Task and pass --scheduled-task-id")
     if routed:
-        # Kind, explicit-model override and reason shape are checked before
-        # resolving the project or touching Herdr.
+        # Kind, explicit-model override and reason shape are checked before resolving the project or touching Herdr.
         _validate_route_launch_args(args)
-    # Resolve the project FIRST (read-only) so an explicit ``--cwd`` decides
-    # which template store is authoritative; validating brief options before
-    # this would silently bind the launch to the caller's current directory.
+    # Resolve the project FIRST (read-only) so an explicit ``--cwd`` decides which template store is authoritative.
     root, task, responsibility, ownership = validate_common_launch(args)
     if launch_milestone_id is not None:
         if not isinstance(launch_milestone_id, str) or not launch_milestone_id.strip():
@@ -3753,8 +3471,7 @@ def _launch_operation(args: argparse.Namespace) -> int:
             raise _core_error(exc) from exc
         finally:
             pre_conn.close()
-    # Catalog parsing, probe reads and the decision all happen before any
-    # reserve/split effect.  Any failure here dispatches nothing.
+    # Catalog parsing, probe reads and the decision all happen before any reserve/split effect.
     route_outcome = _decide_launch_route(args, root) if routed else None
     brief_template, brief_values = prepare_launch_brief_options(
         args, project_root=root)
@@ -3775,8 +3492,7 @@ def _launch_operation(args: argparse.Namespace) -> int:
         conflicting_args = {"--server", "--model", "-m", "--continue", "-c", "--session", "-s"}
         if any(arg.split("=", 1)[0] in conflicting_args for arg in agent_args):
             raise TeamctlError("--opencode-model requires a new private OpenCode session")
-        # No --standalone is appended: current OpenCode (1.18.29) does not
-        # support it; launch_agent_args already supplied the --auto default.
+        # No --standalone is appended: current OpenCode (1.18.29) does not support it; launch_agent_args already supplied the --auto default.
     _worker_core(args.role, args.kind)
     preflight_kind(args.kind)
     ensure_live_name_available(args.name)
@@ -3853,9 +3569,7 @@ def _launch_operation(args: argparse.Namespace) -> int:
         member = split_for_member(member, store, session, lease=lease)
         member = start_member(member, store, session, lease=lease)
         if route_outcome is not None:
-            # The Started Attempt exists now.  Bind its immutable capability
-            # selection and append route.decided BEFORE any prompt transport;
-            # a failure must stop here so resume can recover the member.
+            # The Started Attempt exists now.
             _commit_launch_route(root, member, route_outcome)
         set_member_pane_label(member, getattr(args, "label", None))
         member = prompt_member(
@@ -3879,11 +3593,7 @@ def _launch_operation(args: argparse.Namespace) -> int:
 
 
 def _cloud_runtime_transports(harness: str) -> tuple[Any, ...]:
-    """Register only adapters implemented by this process.
-
-    The tuple is invocation-local and intentionally never reconstructed from a
-    Task or a command payload.
-    """
+    """Register only adapters implemented by this process."""
     if (harness not in _ROUTED_LAUNCH_KINDS or not callable(launch_reserved)
             or not callable(build_routed_launch_args)):
         raise TeamctlError("cloud_transport_unavailable")
@@ -4095,12 +3805,7 @@ def launch_reserved(
     wait: bool = False,
     timeout_ms: int = 120_000,
 ) -> dict[str, Any]:
-    """Run one Scheduler-reserved Task/Attempt through the member lifecycle.
-
-    This caller-driven handoff consumes the IDs returned by Scheduler
-    dispatch. It never selects an Agent, acquires/releases a lease, or creates
-    a second Task/Attempt. Herdr effects remain outside SQLite transactions.
-    """
+    """Run one Scheduler-reserved Task/Attempt through the member lifecycle."""
     _worker_core(member.get("role"), member.get("kind"))
     require_herdr()
     if timeout_ms <= 0:
@@ -4206,7 +3911,6 @@ def launch_reserved(
     ensure_live_name_available(name)
 
     # Reservation/linkage is written under the same supplied project lease.
-    # RuntimeAdapter validates Task/Attempt identity inside that transaction.
     def recheck():
         if selection:
             if selection.harness == "claude":
@@ -4259,8 +3963,7 @@ def verify_recorded_occupant(
     except (HerdrCommandError, TeamctlError) as exc:
         if _herdr_error_code(exc) not in {None, "pane_not_found"}:
             raise
-        # A moved pane gets a new public ID. Resolve by the still-unique live name,
-        # then require persisted terminal/session identity before adopting it.
+        # A moved pane gets a new public ID.
         try:
             candidate = _herdr_adapter().get_agent(member["name"])
         except TeamctlError as exc:
@@ -4275,10 +3978,7 @@ def verify_recorded_occupant(
         )
     if pane.get("agent"):
         agent = pane
-        # `pane current` reports the harness kind and native session, but a live
-        # response does not necessarily include Herdr's assigned agent name.
-        # Resolve that name explicitly, then require it to identify this exact
-        # terminal before adopting the occupant.
+        # `pane current` reports the harness kind and native session, but a live response does not necessarily include Herdr's assigned agent name.
         if not pane.get("name"):
             try:
                 candidate = _herdr_adapter().get_agent(member["name"])
@@ -4336,13 +4036,7 @@ def _verify_bootstrap_herdr_target(
     member: dict[str, Any], challenge: dict[str, Any], *,
     require_native_session: bool,
 ) -> dict[str, Any]:
-    """Require the live name occupant to remain the challenge-bound target.
-
-    The first pre-send check may legitimately observe no native Harness
-    Session yet.  The post-send check requires one and returns the exact live
-    Agent record so both Core and the compatibility member row persist the
-    same identity.
-    """
+    """Require the live name occupant to remain the challenge-bound target."""
     name = member.get("name")
     pane_id = member.get("pane_id")
     terminal_id = challenge.get("terminal_id")
@@ -4416,15 +4110,7 @@ def _wait_for_agy_bootstrap_readiness(
 def _wait_for_bootstrap_native_session(
     member: dict[str, Any], challenge: dict[str, Any],
 ) -> dict[str, Any]:
-    """Boundedly reconcile a delayed Herdr native Session report.
-
-    Herdr exposes ``agent_session`` only after the Harness integration reports
-    it.  Codex/OpenCode can emit that callback slightly after prompt transport
-    returns, so repeatedly inspect the exact challenge-bound target for a short
-    interval.  This is read-only reconciliation: absence, target drift, or an
-    unverified Harness capability still fails closed and never substitutes a
-    pane, terminal, or process identifier for the native Session identity.
-    """
+    """Boundedly reconcile a delayed Herdr native Session report."""
     deadline = time.monotonic() + BOOTSTRAP_NATIVE_SESSION_WAIT_SECONDS
     while True:
         agent = _verify_bootstrap_herdr_target(
@@ -4450,13 +4136,7 @@ def _wait_for_bootstrap_native_session(
 def _reconcile_observed_stage(store: StateStore, name: str, stage: str,
                               evidence: dict[str, Any], note: str, *,
                               lease: "_leader.Lease") -> None:
-    """Close a still-running/unknown stage command from verified live facts.
-
-    This is inspection-driven reconciliation (CEO gate C): the effect is NOT
-    re-executed; the durable command is settled against what Herdr now shows.
-    Prompt delivery is deliberately never auto-closed by mere occupant
-    presence — that stays an explicit ``--prompt-action`` decision.
-    """
+    """Close a still-running/unknown stage command from verified live facts."""
 
     command = store.latest_stage_command(name, stage)
     if command is None or command.state not in ("running", "unknown"):
@@ -4562,13 +4242,7 @@ def _verify_restarted_agy_process_argv(
     expected_native_id: str,
     restart_args: Sequence[str],
 ) -> dict[str, Any] | None:
-    """Fail-closed foreground process attestation when ``agy`` has not invoked a turn yet.
-
-    Herdr's Antigravity CLI hook (v3) is registered on ``herdr.PreInvocation`` and
-    only reports ``agent_session`` once a turn is invoked.  On an idle
-    ``--conversation <id>`` restart (where TeamCraft must never replay the prompt),
-    verify the exact live foreground ``agy`` process argv and cwd in ``new_pane_id``.
-    """
+    """Fail-closed foreground process attestation when ``agy`` has not invoked a turn yet."""
     try:
         response = adapter.process_info(new_pane_id)
         info = response["result"]["process_info"]
@@ -4987,20 +4661,13 @@ def _resume_operation(args: argparse.Namespace) -> int:
         _operation_ttl(member["start_timeout_ms"], args.timeout_ms, args.wait),
     )
     try:
-        # Resume can split, start, or submit a Worker prompt. Apply the same
-        # project-wide initialization gate as a fresh launch before any of
-        # those lifecycle effects; the supplied lease is the canonical project
-        # lease and each effect is separately fenced at its write boundary.
+        # Resume can split, start, or submit a Worker prompt.
         try:
             store.require_ceo_initialized()
         except TeamctlError:
             if member.get("role") != "ceo" or args.prompt_action == "skip":
                 raise
-            # The first CEO launch may have created its member/Attempt but
-            # failed before a prompt established the initialization challenge.
-            # Permit inspection/recovery only when no challenge record exists;
-            # prompt_member still creates and consumes the one-use challenge
-            # immediately around the Herdr delivery and identity recheck.
+            # The first CEO launch may have created its member/Attempt but failed before a prompt established the initialization challenge.
             store.require_ceo_bootstrap_pending(args.name)
         if getattr(args, "restart", False):
             return _restart_agy_member(
@@ -5008,9 +4675,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
             )
         if _inspect_cloud_history(store, state, member, lease):
             return 0
-        # A durable submitted delivery is never permission to replay the
-        # prompt.  Reconcile its delayed native report before any split/start
-        # path, including an explicit ``--prompt-action send``.
+        # A durable submitted delivery is never permission to replay the prompt.
         existing_prompt = (store.latest_stage_command(member["name"], _adapter.STAGE_PROMPT)
                            if _managed_native_worker(member) else None)
         if existing_prompt is not None:
@@ -5094,8 +4759,7 @@ def _resume_operation(args: argparse.Namespace) -> int:
         if not pane:
             from_pane = getattr(args, "from_pane", None)
             if from_pane:
-                # Resolve now so a stale or unrelated pane cannot be persisted
-                # as the parent for a recovery split.
+                # Resolve now so a stale or unrelated pane cannot be persisted as the parent for a recovery split.
                 resolve_pane(from_pane)
                 member["from_pane_id"] = from_pane
             member = split_for_member(member, store, session, lease=lease)
@@ -5160,38 +4824,19 @@ def _resume_operation(args: argparse.Namespace) -> int:
         store.release_lease(lease)
 
 
-#: -----------------------------------------------------------------------
-#: Lane D: opt-in worker settled-observation chain (``status
-#: --record-worker-activity``).  The watch state machine is keyed only by
-#: durable facts (project/member/Task/Attempt/Session/confirmed prompt
-#: Command); polling time, windows, pane names and transient state names
-#: are never task keys.  ``wake.worker_active`` carries the ``wake.``
-#: prefix the existing Wake ingest already ignores, so activity evidence
-#: advances the cursor but never queues a Wake; ``watch.worker_settled``
-#: is an ordinary business event consumed by the existing wake-dispatch
-#: ingest/budget/ack flow.  This code never fabricates WorkerReports,
-#: Attempt/Task transitions, ownership releases, approvals, or Wake rows.
-#: -----------------------------------------------------------------------
+# Lane D.
 _WORKER_ACTIVE_KIND = "wake.worker_active"
 _WORKER_SETTLED_KIND = "watch.worker_settled"
 _WORKER_SETTLED_PRIORITY = 50
 _WORKER_WATCH_LEASE_NAME = "worker-watch"
 _WORKER_WATCH_LEASE_TTL_SECONDS = 30
-#: Live states that count as work in progress / settled for the watch
-#: state machine.  ``unknown``/``missing`` never advance and never erase
-#: proven activity.
+# Live states that count as work in progress / settled for the watch state machine.
 _WORKER_ACTIVE_STATES = frozenset({"working", "blocked"})
 _WORKER_SETTLED_STATES = frozenset({"idle", "done"})
 
 
 class _WorkerWatchPause(Exception):
-    """Internal: pause watching ONE member after a coarse diagnostic.
-
-    Raised when durable prompt-delivery evidence is ambiguous or in
-    flight; callers skip the member for this round and surface only the
-    coarse reason (never delivery evidence, native sessions, or internal
-    snapshot fields).
-    """
+    """Internal: pause watching ONE member after a coarse diagnostic."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -5239,23 +4884,7 @@ def _worker_watch_payloads(name: str, command_id: str,
 def _worker_watch_binding(conn: Any, name: str, member: dict[str, Any],
                           project_id: str,
                           ceo_names: frozenset[str]) -> str | None:
-    """Validate one managed non-CEO worker's durable watch eligibility.
-
-    Returns the confirmed version-bound prompt ``command_id``, or ``None``
-    when the member must be silently skipped: name/identity malformed,
-    CEO/target-CEO, not a managed codex worker, phase other than
-    ``prompt_submitted``, missing pane/terminal/task/attempt/session
-    binding, Task/Attempt/Session cross-binding mismatch, terminal
-    Attempt, missing or changed bound native identity, or no unique
-    submitted/acknowledged delivery for the current Attempt.  Legacy
-    commands without a version binding are never guessed and the newest
-    command is never picked by name alone.
-
-    Raises :class:`_WorkerWatchPause` when competing ``sending``/``unknown``
-    deliveries or ambiguous evidence exist (caller pauses that member with
-    a coarse diagnostic).  Raises :class:`TeamctlError` on deterministic
-    event-id collisions (storage anomalies are never muted or retried).
-    """
+    """Validate one managed non-CEO worker's durable watch eligibility."""
 
     if not NAME_RE.fullmatch(str(name)):
         return None
@@ -5296,10 +4925,7 @@ def _worker_watch_binding(conn: Any, name: str, member: dict[str, Any],
             or session.backend != member.get("kind")
             or session.pane_id != pane_id):
         return None
-    # Reuse the existing managed-worker native-session verification rules:
-    # the bound native identity must exist, be well formed, distinct from
-    # recorded ids, and unchanged since Session registration.  A missing or
-    # changed identity skips the member instead of guessing.
+    # Reuse the existing managed-worker native-session verification rules.
     try:
         clean = _adapter.harness_usage._worker_session_fields(
             member.get("agent_session"), kind=member.get("kind"))
@@ -5328,7 +4954,7 @@ def _worker_watch_binding(conn: Any, name: str, member: dict[str, Any],
         raise _WorkerWatchPause(
             "ambiguous prompt delivery evidence; not watching")
     if not valid:
-        return None  # no confirmed versioned submission for this Attempt
+        return None  # No confirmed versioned submission for this Attempt
     command_id = str(valid[0][0])
     if (valid[0][2] != session_id
             or int(valid[0][3]) != brief.task_version
@@ -5359,12 +4985,7 @@ def _worker_watch_binding(conn: Any, name: str, member: dict[str, Any],
 def _worker_watch_event(conn: Any, event_id: str, kind: str,
                         project_id: str, task_id: str, attempt_id: str,
                         payload_json: str) -> Any:
-    """Return the stored row when a deterministic id names this exact event.
-
-    ``None`` means absent.  A deterministic id that already names a
-    DIFFERENT event (kind, binding, or canonical payload) is a storage
-    anomaly: fail closed instead of muting or double-writing.
-    """
+    """Return the stored row when a deterministic id names this exact event."""
 
     row = conn.execute(
         "SELECT kind, project_id, task_id, attempt_id, payload_json"
@@ -5386,15 +5007,7 @@ def _worker_watch_ceo_names(members: dict[str, Any]) -> frozenset[str]:
 
 def _worker_watch_snapshot(conn: Any, state: dict[str, Any],
                            project_id: str) -> dict[str, tuple[str, bool]]:
-    """Minimal read-only watch snapshot, taken inside the member snapshot
-    lock and BEFORE any Herdr probe (one short read transaction).
-
-    Returns ``{name: (prompt_command_id, armed_before_probe)}``.  Members
-    already settled for their delivery are skipped; ``armed_before_probe``
-    is set only when a correctly bound activity event is already committed.
-    Delivery evidence, native sessions, and internal snapshot fields never
-    leave this function (nothing here reaches the status output).
-    """
+    """Minimal read-only watch snapshot, taken inside the member snapshot lock and BEFORE any Herdr probe (one short read transaction)."""
 
     snapshot: dict[str, tuple[str, bool]] = {}
     members = state.get("members") or {}
@@ -5421,7 +5034,7 @@ def _worker_watch_snapshot(conn: Any, state: dict[str, Any],
         if _worker_watch_event(conn, settled_id, _WORKER_SETTLED_KIND,
                                project_id, str(task_id), str(attempt_id),
                                settled_payload) is not None:
-            continue  # already settled for this delivery; never notify twice
+            continue  # Already settled for this delivery; never notify twice
         armed = _worker_watch_event(
             conn, active_id, _WORKER_ACTIVE_KIND, project_id, str(task_id),
             str(attempt_id), active_payload) is not None
@@ -5433,23 +5046,7 @@ def _record_worker_activity(store: "StateStore", snapshot: dict[str, Any],
                             project_id: str,
                             watched: dict[str, tuple[str, bool]],
                             samples: dict[str, str]) -> None:
-    """Lane D opt-in write phase: durable activity/settled evidence.
-
-    Runs after the Herdr probes and before the status output — never while
-    holding the member snapshot file lock and never across Herdr I/O.  The
-    only writer is ONE ``BEGIN IMMEDIATE`` transaction fenced by a short
-    ``worker-watch`` project lease: every identity, binding, phase, and
-    command id is re-read and re-compared against the snapshot, stale
-    samples are dropped, settled is checked before active inside the
-    transaction, the lease is re-verified immediately before COMMIT, and
-    the connection/lease are released in ``finally``.  Busy/expired/failed
-    transactions roll back and surface through the CLI's existing error
-    path (non-zero exit; the console re-samples next round and never
-    reuses stale samples).  Events are appended through
-    :func:`teamcraft.events.append_event_idempotent`, so a replay with the
-    same deterministic id and canonical payload is a no-op and a different
-    event under the same id fails closed.
-    """
+    """Opt-in write phase: durable activity/settled evidence."""
 
     members = snapshot.get("members") or {}
     candidates: list[tuple[str, str, bool, str, str, str]] = []
@@ -5470,7 +5067,7 @@ def _record_worker_activity(store: "StateStore", snapshot: dict[str, Any],
             candidates.append((str(name), command_id, armed, str(task_id),
                                str(attempt_id), str(session_id)))
     if not candidates:
-        return  # nothing advanceable: no lease, no transaction, no writes
+        return
     lease = None
     conn = None
     try:
@@ -5489,7 +5086,7 @@ def _record_worker_activity(store: "StateStore", snapshot: dict[str, Any],
             for name, command_id, armed, task_id, attempt_id, session_id \
                     in candidates:
                 if not team_stable:
-                    break  # team identity/session changed: drop every sample
+                    break  # Team identity/session changed: drop every sample
                 before = members.get(name)
                 fresh_member = fresh_members.get(name)
                 if (not isinstance(before, dict)
@@ -5499,15 +5096,15 @@ def _record_worker_activity(store: "StateStore", snapshot: dict[str, Any],
                                            "terminal_id", "agent_session",
                                            "phase", "task_id", "attempt_id",
                                            "session_id"))):
-                    continue  # identity changed: drop the stale sample
+                    continue  # Identity changed: drop the stale sample
                 try:
                     rebound = _worker_watch_binding(
                         conn, name, fresh_member, project_id,
                         fresh_ceo_names)
                 except _WorkerWatchPause:
-                    continue  # evidence turned ambiguous: drop the sample
+                    continue  # Evidence turned ambiguous: drop the sample
                 if rebound != command_id:
-                    continue  # delivery/command changed: drop the sample
+                    continue  # Delivery/command changed: drop the sample
                 digest = _worker_watch_digest(project_id, name, task_id,
                                               attempt_id, session_id,
                                               command_id)
@@ -5518,12 +5115,9 @@ def _record_worker_activity(store: "StateStore", snapshot: dict[str, Any],
                                        _WORKER_SETTLED_KIND, project_id,
                                        task_id, attempt_id,
                                        settled_payload) is not None:
-                    continue  # settled before this transaction; never twice
+                    continue  # Settled before this transaction; never twice
                 if armed:
-                    # A settled write requires BOTH pre-probe arming AND the
-                    # activity event committed inside this transaction; this
-                    # keeps an early idle sample from consuming a concurrent
-                    # new activity window.
+                    # A settled write requires BOTH pre-probe arming AND the activity event committed inside this transaction.
                     if _worker_watch_event(conn, active_id,
                                            _WORKER_ACTIVE_KIND, project_id,
                                            task_id, attempt_id,
@@ -5538,8 +5132,7 @@ def _record_worker_activity(store: "StateStore", snapshot: dict[str, Any],
                         conn, _WORKER_ACTIVE_KIND, event_id=active_id,
                         project_id=project_id, task_id=task_id,
                         attempt_id=attempt_id, payload_json=active_payload)
-            # Re-verify the lease immediately before COMMIT; a lost/expired
-            # lease rolls the whole transaction back.
+            # Re-verify the lease immediately before COMMIT; a lost/expired lease rolls the whole transaction back.
             _leader.require_project_lease(conn, lease, project_id)
     except _leader.LeaderBusyError as exc:
         raise TeamctlError(
@@ -5563,9 +5156,7 @@ def status(args: argparse.Namespace) -> int:
     require_herdr()
     root, session = resolve_project_root(args.cwd), current_session_identity()
     store = StateStore(root)
-    # Lane D: opt-in durable worker activity evidence.  ``getattr`` keeps
-    # foreign/hand-built Namespace objects (and older callers) working
-    # without the new flag; a missing field simply means "read-only".
+    # Opt-in durable worker activity evidence.
     record_worker_activity = bool(
         getattr(args, "record_worker_activity", False))
     watched: dict[str, tuple[str, bool]] = {}
@@ -5577,10 +5168,6 @@ def status(args: argparse.Namespace) -> int:
         session_match = state.get("herdr_session") == session
         snapshot = json.loads(json.dumps(state))
         if record_worker_activity and session_match:
-            # Read the minimal watch snapshot INSIDE the member snapshot
-            # lock and BEFORE any Herdr probe, in one short read
-            # transaction that closes immediately.  No team or session
-            # mismatch never reaches the write path.
             conn = store._connect()
             try:
                 with _storage.transaction(conn, immediate=False):
@@ -5619,11 +5206,7 @@ def status(args: argparse.Namespace) -> int:
         if error:
             item["inspection_error"] = error
         results.append(item)
-        # Lane D: only a real, fully verified live sample may advance the
-        # watch state machine.  The member_output cache fallback above is
-        # never a sample source; unknown/missing/inspection errors do not
-        # advance and do not erase proven activity (identity that cannot be
-        # recovered waits for reconciliation).
+        # Only a real, fully verified live sample may advance the watch state machine.
         name = member.get("name")
         if (watched and session_match and isinstance(name, str)
                 and name in watched and agent is not None and not error
@@ -5632,10 +5215,7 @@ def status(args: argparse.Namespace) -> int:
             samples[name] = live_state(agent)
     if record_worker_activity and session_match and project_id is not None \
             and watched:
-        # Lane D: the durable write phase runs BEFORE printing.  Busy,
-        # expired, or failed transactions roll back and exit non-zero via
-        # the CLI's existing error path; the console re-samples next round
-        # and stale samples are never reused.
+        # The durable write phase runs BEFORE printing.
         _record_worker_activity(store, snapshot, project_id, watched, samples)
     print(
         json.dumps(
@@ -5690,12 +5270,7 @@ def reset_runtime(args: argparse.Namespace) -> int:
             if not report.get("ok") or not report.get("schema_usable"):
                 raise TeamctlError(f"fresh runtime database did not verify: {report}")
             _storage.checkpoint_database(staged_db)
-            # A checkpoint alone leaves the database header in WAL mode. The
-            # reset publishes only the main database file below, so leaving
-            # WAL mode here strands the empty -wal/-shm sidecars in stage_root
-            # and makes strict read-only probes of the published database
-            # fail. Convert the fully checkpointed fresh database to DELETE
-            # mode so the published main file is independently readable.
+            # A checkpoint alone leaves the database header in WAL mode.
             staged_conn = sqlite3.connect(str(staged_db), isolation_level=None)
             try:
                 journal = staged_conn.execute("PRAGMA journal_mode=DELETE").fetchone()
@@ -5712,10 +5287,7 @@ def reset_runtime(args: argparse.Namespace) -> int:
                     f"standalone fresh runtime database did not verify: {report}"
                 )
 
-            # Preserve the old main database and any WAL sidecars in the
-            # archive. The verified online backup above is authoritative for
-            # committed WAL content; checkpointing makes the retained main
-            # database independently current before its hard link is made.
+            # Preserve the old main database and any WAL sidecars in the archive.
             _storage.checkpoint_database(store.db_path)
             archived_main = archive_dir / "teamcraft.pre-reset.db"
             os.link(store.db_path, archived_main)
@@ -5739,9 +5311,7 @@ def reset_runtime(args: argparse.Namespace) -> int:
     except (OSError, _CoreError) as exc:
         raise TeamctlError(f"runtime reset failed safely: {exc}") from exc
     finally:
-        # A successful swap has a new database with no lease row. Releasing
-        # against it would target the wrong runtime generation. On all earlier
-        # failures the original database is still canonical, so release there.
+        # A successful swap has a new database with no lease row.
         if not swapped:
             store.release_lease(lease)
 
@@ -6019,12 +5589,7 @@ def _native_session(member: dict[str, Any]) -> str | None:
 
 
 def _worker_core(role, kind):
-    """Refuse managed native workers before any lifecycle side effect.
-
-    CEO sessions retain their historical initialization path.  Non-CEO Codex
-    and OpenCode workers need the Core method which creates the native
-    observation window and records the verified Herdr identity.
-    """
+    """Refuse managed native workers before any lifecycle side effect."""
     if kind not in NATIVE_SESSION_REPORTING_KINDS or role == "ceo":
         return
     usage_core = getattr(_adapter, "harness_usage", None)
@@ -6157,11 +5722,7 @@ def _poll_worker(store, member, deadline, *, before=False):
             if current_session_identity() != session:
                 return "conflict", None
             if _worker_target(member, agent, pane):
-                # Antigravity's successful start may precede its TUI input
-                # handler.  Its verified Herdr contract exposes readiness on
-                # the exact named target, so a direct launch must observe the
-                # positive signal before prompt transport.  Other Harnesses
-                # retain their existing target-observation behavior.
+                # Antigravity's successful start may precede its TUI input handler.
                 if (before and member.get("kind") == "agy"
                         and agent.get("interactive_ready") is not True):
                     time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
@@ -6238,24 +5799,7 @@ def _reconcile_worker_native(
 
 
 def _stop_evidence(member: dict[str, Any], *, require_live_agent: bool) -> dict[str, Any]:
-    """Inspect the recorded occupant, failing closed on any identity ambiguity.
-
-    ``identity_verified`` keeps its recovery contract meaning: the recorded
-    terminal/native-session identity was positively accounted for.  The
-    ``identity_mode`` field makes *how* that was proven explicit so the
-    status is never mistaken for a live-identity check:
-
-    * ``live_pane`` — the recorded pane is still present and its live Agent
-      was re-inspected; ``process_alive`` reflects that Agent.
-    * ``recorded_identity_absent`` — the recorded pane is gone and the whole
-      Herdr inventory (agents + every workspace's panes) was searched without
-      finding the recorded name/pane/terminal/native identity.  This proves
-      *absence*, so ``process_alive`` is ``False``; ``recorded_identity_absent``
-      is an explicit, non-misleading marker for that mode.
-
-    ``recovery.resolve_unknown`` still requires ``identity_verified is True``
-    and a matching ``process_alive``; the extra fields do not widen that gate.
-    """
+    """Inspect the recorded occupant, failing closed on any identity ambiguity."""
     pane, agent = verify_recorded_occupant(member)
     native, terminal = _native_session(member), member.get("terminal_id")
     if not isinstance(terminal, str) or not terminal or not native:
@@ -6367,8 +5911,7 @@ def _admit_recovery_effect(store: StateStore, command_id: str, lease: _leader.Le
     """Revalidate the complete cancellation binding at the stop admission point."""
     conn = store._connect()
     try:
-        # Keep persisted Command/Task/Attempt facts and the lease check in one
-        # immediate transaction, directly adjacent to the external stop call.
+        # Keep persisted Command/Task/Attempt facts and the lease check in one immediate transaction, directly adjacent to the external stop call.
         with _adapter.storage.transaction(conn):
             row = conn.execute(
                 "SELECT kind, state, payload_json, evidence_json FROM commands WHERE id = ?",
@@ -6483,15 +6026,13 @@ def recovery_cancel(args: argparse.Namespace) -> int:
             raise TeamctlError(f"recovery Command is {command.state}; inspect/reconcile before another stop")
         _claim_recovery(store, command_id, lease)
         try:
-            _stop_evidence(member, require_live_agent=True)  # verify immediately before effect
+            _stop_evidence(member, require_live_agent=True)  # Verify immediately before effect
             _admit_recovery_effect(store, command_id, lease)
         except Exception as exc:
             try:
                 _expire_uninvoked_recovery(store, command_id, lease, str(exc))
             except Exception as settle_exc:
-                # The effect is certainly absent; if the lease was lost, the
-                # stale holder cannot settle the Command. Leave it RUNNING for
-                # a later fenced reconciliation, and do not mislabel it UNKNOWN.
+                # The effect is certainly absent; if the lease was lost, the stale holder cannot settle the Command.
                 raise TeamctlError(
                     "stop was not invoked; recovery Command remains RUNNING "
                     "because its lease could not record the no-effect outcome"
@@ -6503,7 +6044,7 @@ def recovery_cancel(args: argparse.Namespace) -> int:
             _unknown_recovery(store, command_id, f"stop outcome ambiguous: {exc}")
             raise TeamctlError("stop outcome is UNKNOWN; inspect/reconcile and do not retry") from exc
         try:
-            evidence = _stop_evidence(member, require_live_agent=False)  # re-verify after effect
+            evidence = _stop_evidence(member, require_live_agent=False)  # Re-verify after effect
         except TeamctlError as exc:
             _unknown_recovery(store, command_id, str(exc))
             raise
@@ -6675,16 +6216,7 @@ def _dump(obj: Any) -> str:
 
 
 def _task_lifecycle(args: argparse.Namespace, action: str) -> int:
-    """task-pause / task-resume: the API applied tier, CLI side.
-
-    Mirrors POST /api/v1/tasks/{id}/commands (pause/resume) exactly: one
-    transaction runs submit -> claim -> :func:`teamcraft.domain.pause_task`/
-    :func:`teamcraft.domain.resume_task` -> confirm under the same durable
-    Command kind (task.pause/task.resume).  Version and lifecycle gates live
-    in Core (single enforcement point); a replay of the same key + identical
-    content returns the stored result and applies nothing again.  These
-    transitions never touch the Leader lease — neither does the API.
-    """
+    """Task-pause / task-resume: the API applied tier, CLI side."""
 
     if args.expected_version < 0:
         raise TeamctlError("expected_version must be >= 0")
@@ -6728,8 +6260,7 @@ def _task_lifecycle(args: argparse.Namespace, action: str) -> int:
                         "paused": bool(updated.paused),
                         "version": updated.version}))
             except _CoreError as exc:
-                # surface Core's machine-readable reason code too, mirroring
-                # the API error body's details.reason_code
+                # Surface Core's machine-readable reason code too, mirroring the API error body's details.reason_code
                 reason = getattr(exc, "reason_code", None)
                 raise TeamctlError(
                     f"{exc} ({reason})" if reason else str(exc)) from exc
@@ -6742,11 +6273,7 @@ def _task_lifecycle(args: argparse.Namespace, action: str) -> int:
     return 0
 
 
-#: Canonical delivery modes fallback.  The single source of truth remains
-#: ``teamcraft.domain.DELIVERY_MODES``; this copy exists only so parser
-#: construction never hard-crashes when an offline bundle predates that
-#: constant (an older, v14-era ``scripts/core`` copy).  Handlers guard on the
-#: real Core capabilities before they touch any M3-04 API.
+# Canonical delivery modes fallback.
 _DELIVERY_MODES_FALLBACK = ("direct_pr", "local_only", "report_only", "ship")
 
 
@@ -6760,14 +6287,7 @@ def _delivery_choices() -> tuple[str, ...]:
 
 
 def _require_m304_core() -> None:
-    """Fail fast, with a fix hint, when the resolved Core predates M3-04 APIs.
-
-    ``_bootstrap_core`` may resolve an installed package or the offline
-    bundled copy shipped by ``install.sh``; if that copy is stale (schema v14)
-    the M3-04 transitions simply are not there.  A clear actionable error beats
-    an AttributeError mid-command, and parser construction stays independent of
-    this guard so ``--help`` always works.
-    """
+    """Fail fast, with a fix hint, when the resolved Core predates M3-04 APIs."""
 
     missing = sorted(
         name for name in (
@@ -6814,16 +6334,7 @@ def task_usage_baseline(args: argparse.Namespace) -> int:
 
 
 def usage_recollect(args: argparse.Namespace) -> int:
-    """usage-recollect: safe re-collection of finalized-unavailable usage.
-
-    Append-only by construction: the original ``usage.collection_finalized``
-    marker is never mutated.  A terminal Attempt whose collection sealed
-    ``unavailable`` is re-observed; when its harness ledger is now readable,
-    the real ledger record and session binding are recorded durably and a
-    validated ``usage.collection_reconciled`` marker supersedes the old
-    seal.  Replays are idempotent; a ledger that is still unavailable
-    reports the honest reason and fabricates nothing.
-    """
+    """Usage-recollect: safe re-collection of finalized-unavailable usage."""
     harness_usage = getattr(_adapter, "harness_usage", None)
     if harness_usage is None or not callable(
             getattr(harness_usage, "reconcile_terminal_usage", None)) \
@@ -6890,12 +6401,7 @@ def task_resume(args: argparse.Namespace) -> int:
 
 
 def task_cancel(args: argparse.Namespace) -> int:
-    """task-cancel: cancel a Task that has zero occupying Attempts.
-
-    Delegates to :func:`teamcraft.runtime_adapter.cancel_unoccupied_task` under
-    a project Leader lease, preserving member phase and refusing any occupying
-    Attempt (created/starting/active/unknown) with recovery guidance.
-    """
+    """Task-cancel: cancel a Task that has zero occupying Attempts."""
     if not callable(getattr(_adapter, "cancel_unoccupied_task", None)):
         raise TeamctlError(
             "the resolved TeamCraft core does not support task-cancel;"
@@ -6935,13 +6441,7 @@ def task_cancel(args: argparse.Namespace) -> int:
 
 
 def task_policy(args: argparse.Namespace) -> int:
-    """task-policy: same applied tier as POST /api/v1/tasks/{id}/policy.
-
-    Kind task.policy_update; Core's :func:`teamcraft.domain.set_execution_policy`
-    is the single enforcement point for the closed key set and value ranges,
-    mirrors max_attempts onto the enforced column, and CAS-bumps the Task
-    (which auto-expires stale bound commands).
-    """
+    """Task-policy: same applied tier as POST /api/v1/tasks/{id}/policy."""
 
     _require_m304_core()
     policy = {}
@@ -7000,15 +6500,7 @@ def task_policy(args: argparse.Namespace) -> int:
 
 
 def _scheduler_control(args: argparse.Namespace, *, paused: bool) -> int:
-    """scheduler-pause / scheduler-resume: durable dispatch gate, lease-free.
-
-    Delegates wholesale to :func:`teamcraft.scheduler.pause_schedule`/
-    :func:`teamcraft.scheduler.resume_schedule` — the same core entry points
-    the API's /scheduler/pause|resume routes call: one transaction writes the
-    Command (scheduler.pause/scheduler.resume) + control row + linked event.
-    The Leader lease table is neither read nor written; pausing withholds NEW
-    dispatch decisions only.
-    """
+    """Scheduler-pause / scheduler-resume: durable dispatch gate, lease-free."""
 
     if not args.actor.strip() or not args.reason.strip():
         raise TeamctlError("actor and reason must not be blank")
@@ -7058,13 +6550,7 @@ def _core_error(exc: _CoreError) -> TeamctlError:
 
 
 def create_task(args: argparse.Namespace) -> int:
-    """create-task: same conversion as POST /api/v1/tasks.
-
-    One transaction: submit task.create (project-stamped evidence) -> claim ->
-    optional milestone check -> domain.create_task -> dependencies (atomic
-    with creation) -> optional milestone assignment -> confirm.
-    Replay of the same key + identical content returns the stored result.
-    """
+    """Create-task: same conversion as POST /api/v1/tasks."""
 
     if not args.title.strip():
         raise TeamctlError("title must not be blank")
@@ -7099,7 +6585,7 @@ def create_task(args: argparse.Namespace) -> int:
     try:
         with _storage.transaction(conn):
             try:
-                _domain.get_project(conn, project_id)  # existence first (API 404)
+                _domain.get_project(conn, project_id)  # Existence first (API 404)
                 submission = _commands.submit_command(
                     conn, idempotency_key=args.idempotency_key, kind="task.create",
                     payload_json=_dump(payload),
@@ -7293,7 +6779,6 @@ def task_ready(args: argparse.Namespace) -> int:
         store.release_lease(lease)
     print(json.dumps(out, ensure_ascii=False, sort_keys=True))
     return 0
-
 
 
 _MILESTONE_SYNC_SCHEMA = 1
@@ -7619,12 +7104,7 @@ def _check_milestone_database(conn: sqlite3.Connection) -> None:
 def _open_milestone_readonly(
     store: StateStore, *, missing_ok: bool
 ) -> Iterator[sqlite3.Connection | None]:
-    """Read main DB (and committed WAL frames) via an isolated temp snapshot.
-
-    The project's ``.teamcraft/`` files are only ever opened ``O_RDONLY`` with
-    ``O_NOFOLLOW`` so read-only commands never create ``-wal``/``-shm``
-    sidecars in the workspace and stay compatible with Python 3.10+.
-    """
+    """Read main DB (and committed WAL frames) via an isolated temp snapshot."""
 
     if not store.db_path.exists() and not store.db_path.is_symlink():
         if missing_ok:
@@ -8333,12 +7813,7 @@ def milestone_unassign(args: argparse.Namespace) -> int:
 
 
 def edit_task(args: argparse.Namespace, *, priority_only: bool = False) -> int:
-    """edit-task / set-priority: same conversion as PATCH /api/v1/tasks/{id}.
-
-    kind task.update; Core's domain.update_task is the CAS and editability
-    enforcement point; the confirmed result carries previous/current versions
-    (the version bump auto-expires PENDING commands bound to old evidence).
-    """
+    """Edit-task / set-priority: same conversion as PATCH /api/v1/tasks/{id}."""
 
     fields: dict[str, Any] = {}
     if not priority_only:
@@ -8411,12 +7886,7 @@ def set_priority(args: argparse.Namespace) -> int:
 
 
 def _dependency_change(args: argparse.Namespace, *, add: bool) -> int:
-    """add-dependency / remove-dependency: same conversion as the API routes.
-
-    Kinds task.dependency_add/remove; domain enforces version CAS, editable
-    statuses, self/cycle refusal (with the concrete closed cycle path), and
-    bumps the owning Task version so DAG churn is never invisible.
-    """
+    """Add-dependency / remove-dependency: same conversion as the API routes."""
 
     kind = "task.dependency_add" if add else "task.dependency_remove"
     _require_m304_core()
@@ -8499,8 +7969,6 @@ def _cloud_decide_ceo_identity(store: StateStore) -> tuple[str, Any]:
         raise TeamctlError("cloud decisions must be made from the initialized CEO pane")
     if initialization.identity_mode != "native":
         raise TeamctlError("cloud decisions require a native CEO Session binding")
-    # This also compares the inherited Herdr socket identity, native Session,
-    # terminal, pane, live Agent, and canonical member against initialization.
     _live_agent, observed = _observe_native_session_identity(member, initialization)
     if (observed["native_session_id"] != initialization.native_session_id
             or _native_session(member) != initialization.native_session_id):
@@ -8596,14 +8064,7 @@ def cloud_decide(args: argparse.Namespace) -> int:
 
 
 def wake_request(args: argparse.Namespace) -> int:
-    """wake-request: same conversion as POST /api/v1/ceo/commands (recorded).
-
-    Delegates to :func:`teamcraft.wake.request_ceo_attention`: one durable
-    TTL-bounded ceo.wake_request Command + one linked ceo.wake_requested
-    event. Queues intent only — never admits, prompts, or dispatches; the
-    next fenced scheduler tick folds the event into an ordinary Wake
-    candidate.
-    """
+    """Wake-request: same conversion as POST /api/v1/ceo/commands (recorded)."""
 
     if not args.actor.strip() or not args.reason.strip():
         raise TeamctlError("actor and reason must not be blank")
@@ -8656,8 +8117,7 @@ def verification_configure(args: argparse.Namespace) -> int:
 
 def verification_run(args: argparse.Namespace) -> int:
     store = StateStore(resolve_project_root(args.cwd))
-    # Approved verifier timeout is capped at one hour; keep the project lease
-    # live through the subprocess plus the fenced result commit.
+    # Approved verifier timeout is capped at one hour; keep the project lease live through the subprocess plus the fenced result commit.
     lease = store.acquire_lease("verification-run", 3700)
     try:
         conn = store._connect()
@@ -8733,12 +8193,7 @@ def verification_artifact(args: argparse.Namespace) -> int:
 
 
 def _require_m503_core() -> None:
-    """Fail fast, with a fix hint, when the resolved Core predates M5-03.
-
-    The wake-budget surface lives entirely in ``teamcraft.wake``; an older
-    bundled copy has no durable budget API at all, and refusing before any
-    write beats an ``AttributeError`` mid-command.
-    """
+    """Fail fast, with a fix hint, when the resolved Core predates M5-03."""
 
     missing = sorted(name for name in (
         "record_wake_budget", "get_wake_budget", "wake_budget_usage",
@@ -8751,20 +8206,13 @@ def _require_m503_core() -> None:
             " scripts/install.sh or reinstall the package")
 
 
-#: Reason prefix Core uses when the window budget refused an URGENT Wake.
-#: Read from the core when present so the CLI and the decision layer cannot
-#: drift apart silently; the literal keeps stale cores behaving as before.
+# Reason prefix Core uses when the window budget refused an URGENT Wake.
 URGENT_WAKE_BUDGET_EXHAUSTED_REASON = str(getattr(
     _wake, "URGENT_WAKE_BUDGET_EXHAUSTED_REASON", "urgent_wake_budget_exhausted"))
 
 
 class _WakeDeferred(Exception):
-    """Internal control flow: this Wake was refused before any Herdr I/O.
-
-    It carries the operator-facing ``deferred`` payload out of the delivery
-    block so the deferral path cannot be mistaken for a delivery attempt whose
-    outcome is UNKNOWN (nothing was prompted, nothing is recorded as sent).
-    """
+    """Internal control flow: this Wake was refused before any Herdr I/O."""
     def __init__(self, output: dict[str, Any]) -> None:
         super().__init__(json.dumps(output, sort_keys=True))
         self.output = output
@@ -8772,14 +8220,7 @@ class _WakeDeferred(Exception):
 
 def _urgent_interrupt_candidate(store: StateStore, project_id: str,
                                wake_item: Any) -> bool:
-    """Does the durable policy even permit an urgent interrupt attempt?
-
-    This only decides whether admission is *attempted* while the CEO looks
-    busy.  :func:`teamcraft.wake.admit_pending_wake` still decides
-    authoritatively from durable state (session state, priority floor, and
-    remaining window budget), so a false positive here can never deliver
-    over budget or without the persisted opt-in.
-    """
+    """Does the durable policy even permit an urgent interrupt attempt?"""
 
     if not callable(getattr(_wake, "get_wake_budget", None)):
         return False
@@ -8969,10 +8410,6 @@ def wake_dispatch(args: argparse.Namespace) -> int:
                 raise TeamctlError("initialized CEO member is absent; no new session will be started")
             _, agent = _verify_wake_herdr_target(member, initialized)
             observed_state = live_state(agent)
-            # M5-03: a busy CEO still defers ordinary Wakes before Core is
-            # consulted, but an urgent item under the durably opted-in policy
-            # is handed to Core, which alone decides the interrupt from
-            # durable state (session state, priority floor, remaining budget).
             urgent_candidate = (observed_state == "working"
                                and _urgent_interrupt_candidate(store, project_id,
                                                             item))
@@ -8992,16 +8429,10 @@ def wake_dispatch(args: argparse.Namespace) -> int:
                     "status": "deferred", "wake_id": item.id,
                     "reason": admitted.deferred_reason or "wake_deferred"})
             command_payload = json.loads(admitted.command.payload_json or "{}")
-            # Core marks the only dispatch that may interrupt a busy CEO, and
-            # the flag is durable (command payload + wake.sending event), so
-            # this transport decision stays auditable after the fact.
             urgent_bypass = command_payload.get("urgent_bypass") is True
             prompt_text = _wake_prompt(store, admitted.wake, initialized.native_session_id)
             _admit_wake_effect(store, project_id, item.id, admitted.command.id, lease)
-            # Recheck the exact runtime occupant immediately adjacent to the
-            # name-addressed Herdr prompt call.  An opted-in urgent bypass is
-            # the sanctioned way to deliver while the CEO is working, so the
-            # recheck only hard-stops deliveries that are not a bypass.
+            # Recheck the exact runtime occupant immediately adjacent to the name-addressed Herdr prompt call.
             _, live_agent = _verify_wake_herdr_target(member, initialized)
             if live_state(live_agent) not in {"idle", "done"} and not urgent_bypass:
                 raise TeamctlError("CEO became active before Wake delivery; delivery is uncertain")
@@ -9010,10 +8441,7 @@ def wake_dispatch(args: argparse.Namespace) -> int:
             )
         except _WakeDeferred as deferred_signal:
             output = dict(deferred_signal.output)
-            # An urgent item the durable window budget refused must reach a
-            # human.  This runs outside the delivery-ambiguous path: nothing
-            # was prompted, the Wake stays pending, and the record is
-            # idempotent per wake and budget window.
+            # An urgent item the durable window budget refused must reach a human.
             if str(output.get("reason", "")).startswith(
                     URGENT_WAKE_BUDGET_EXHAUSTED_REASON):
                 output["urgent_escalation"] = _record_urgent_wake_escalation(
@@ -9044,8 +8472,7 @@ def wake_dispatch(args: argparse.Namespace) -> int:
                 receipt_json=json.dumps(receipt, sort_keys=True, separators=(",", ":")),
             )
         except Exception as exc:
-            # The external effect returned successfully but durable commit may
-            # have lost its lease; preserve ambiguity rather than resend.
+            # The external effect returned successfully but durable commit may have lost its lease; preserve ambiguity rather than resend.
             try:
                 _wake.record_submission_result(
                     conn, project_id, item.id, lease, outcome="unknown",
@@ -9060,8 +8487,7 @@ def wake_dispatch(args: argparse.Namespace) -> int:
                             "command_id": submitted.command_id,
                             "target_session_id": submitted.target_session_id}
         if urgent_bypass:
-            # Additive only on the opted-in interrupt path: the legacy
-            # dispatch output stays byte-for-byte unchanged.
+            # Additive only on the opted-in interrupt path: the legacy dispatch output stays byte-for-byte unchanged.
             submitted_output["urgent_bypass"] = True
         print(json.dumps(submitted_output, sort_keys=True))
         return 0
@@ -9231,16 +8657,7 @@ def cmd_wake_dismiss(args: argparse.Namespace) -> int:
 
 
 def wake_budget_set(args: argparse.Namespace) -> int:
-    """wake-budget-set: durably configure the CEO wake budget (M5-03).
-
-    Writes one lease-fenced ``wake.budget_config`` audit event; the newest
-    record is authoritative and EVERY later ``wake-dispatch`` enforces it —
-    including urgent CEO interrupts, which additionally require the explicit
-    ``--allow-urgent-interrupt`` opt-in plus the priority floor.  This never
-    contacts Herdr, never emits a Command, and never drops existing Wakes;
-    consumption already spent inside the current window is reported so the
-    effect of a shrink is visible immediately.
-    """
+    """Wake-budget-set: durably configure the CEO wake budget."""
 
     if not args.actor.strip() or not args.reason.strip():
         raise TeamctlError("actor and reason must not be blank")
@@ -9276,13 +8693,7 @@ def wake_budget_set(args: argparse.Namespace) -> int:
 
 
 def wake_budget_get(args: argparse.Namespace) -> int:
-    """wake-budget-get: read the durable wake budget and current usage.
-
-    Read-only.  ``configured: false`` means no budget has ever been set, so
-    dispatch behaves exactly as it did before M5-03 (no counting, no
-    interrupt).  A persisted but unreadable configuration fails closed here
-    and in ``wake-dispatch`` rather than silently running unenforced.
-    """
+    """Wake-budget-get: read the durable wake budget and current usage."""
 
     _require_m503_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9331,13 +8742,7 @@ def _core_refusal(exc: _CoreError) -> TeamctlError:
 
 
 def worktree_allocate(args: argparse.Namespace) -> int:
-    """M4-02: deliver/adopt one member's isolated worktree.
-
-    Writable members are routed into ``<root>/.teamcraft/worktrees/<attempt>``
-    on branch ``tc/<task>/<attempt>``; read-only members are routed to the
-    project root and receive no worktree.  Re-runs adopt the exact recorded
-    identity (restart/retry adoption).
-    """
+    """Deliver/adopt one member's isolated worktree."""
 
     store = StateStore(resolve_project_root(args.cwd))
     conn = store._connect()
@@ -9354,11 +8759,7 @@ def worktree_allocate(args: argparse.Namespace) -> int:
 
 
 def worktree_mark_cleanable(args: argparse.Namespace) -> int:
-    """Safely ALLOCATED->CLEANABLE for the member's worktree (never deletes).
-
-    Refuses fail closed: non-terminal Attempt, dirty/unmerged workspace, and
-    foreign/identity-ambiguous worktrees are never marked and never removed.
-    """
+    """Safely ALLOCATED->CLEANABLE for the member's worktree (never deletes)."""
 
     store = StateStore(resolve_project_root(args.cwd))
     conn = store._connect()
@@ -9391,9 +8792,7 @@ def worktree_status(args: argparse.Namespace) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# M4-06 integration conflict detection + evidence-gated safe cleanup CLI
-# ---------------------------------------------------------------------------
+# Integration conflict detection + evidence-gated safe cleanup CLI
 
 
 def _require_m406_core() -> None:
@@ -9486,12 +8885,7 @@ def worktree_cleanup_status(args: argparse.Namespace) -> int:
 
 
 def worktree_cleanup(args: argparse.Namespace) -> int:
-    """Release one CLEANABLE worktree under the full evidence gate (M4-06).
-
-    Refusals preserve the workspace and land durable audit facts; only a
-    CLEANABLE workspace whose delivery Task is DONE with complete current
-    evidence is removed (``git worktree remove``, never ``--force``).
-    """
+    """Release one CLEANABLE worktree under the full evidence gate."""
 
     _require_m406_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9512,7 +8906,7 @@ def worktree_cleanup(args: argparse.Namespace) -> int:
 
 
 def worktree_cleanup_reconcile(args: argparse.Namespace) -> int:
-    """Adopt a landed-but-unrecorded cleanup (crash recovery, M4-06)."""
+    """Adopt a landed-but-unrecorded cleanup."""
 
     _require_m406_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9532,9 +8926,7 @@ def worktree_cleanup_reconcile(args: argparse.Namespace) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# M4-03 worktree verifier CLI (parity with teamcraft.verification additions)
-# ---------------------------------------------------------------------------
+# Worktree verifier CLI (parity with teamcraft.verification additions)
 
 
 def _require_m403_core() -> None:
@@ -9557,7 +8949,7 @@ def _require_m403_core() -> None:
 def _verifier_artifact_root(store: StateStore, args: argparse.Namespace) -> str | None:
     value = getattr(args, "artifact_root", None)
     if value is None:
-        return None  # core default: <repo>/.teamcraft/verifications
+        return None  # Core default: <repo>/.teamcraft/verifications
     expanded = os.path.expanduser(value)
     if not os.path.isabs(expanded):
         expanded = str(store.project_root / expanded)
@@ -9565,7 +8957,7 @@ def _verifier_artifact_root(store: StateStore, args: argparse.Namespace) -> str 
 
 
 def verifier_profile_configure(args: argparse.Namespace) -> int:
-    """Approve one P0 verifier profile argv for the project (M4-03)."""
+    """Approve one P0 verifier profile argv for the project."""
 
     _require_m403_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9596,8 +8988,7 @@ def worktree_verify(args: argparse.Namespace) -> int:
 
     _require_m403_core()
     store = StateStore(resolve_project_root(args.cwd))
-    # Pinned profile timeout is capped at one hour; keep the project lease
-    # live through the subprocess plus the fenced result commit.
+    # Pinned profile timeout is capped at one hour; keep the project lease live through the subprocess plus the fenced result commit.
     lease = store.acquire_lease("worktree-verify", 3700)
     try:
         conn = store._connect()
@@ -9618,7 +9009,7 @@ def worktree_verify(args: argparse.Namespace) -> int:
 
 
 def worktree_verify_suite(args: argparse.Namespace) -> int:
-    """Run the approved P0 profile suite in the member's worktree (M4-03)."""
+    """Run the approved P0 profile suite in the member's worktree."""
 
     _require_m403_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9679,9 +9070,7 @@ def worktree_verify_artifact(args: argparse.Namespace) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# M4-04 local delivery CLI (parity with teamcraft.delivery + adapter additions)
-# ---------------------------------------------------------------------------
+# Local delivery CLI (parity with teamcraft.delivery + adapter additions)
 
 
 def _require_m404_core() -> None:
@@ -9706,7 +9095,7 @@ def _require_m404_core() -> None:
 def _delivery_artifact_root(store: StateStore, args: argparse.Namespace) -> str | None:
     value = getattr(args, "artifact_root", None)
     if value is None:
-        return None  # core default: <repo>/.teamcraft/deliveries
+        return None  # Core default: <repo>/.teamcraft/deliveries
     expanded = os.path.expanduser(value)
     if not os.path.isabs(expanded):
         expanded = str(store.project_root / expanded)
@@ -9714,11 +9103,7 @@ def _delivery_artifact_root(store: StateStore, args: argparse.Namespace) -> str 
 
 
 def commit_create(args: argparse.Namespace) -> int:
-    """Create/adopt the local Commit on the member's own Attempt worktree (M4-04).
-
-    Never pushes or merges; commits only on the isolated ``tc/<task>/<attempt>``
-    branch and only verified-owned changes.  Replay-safe via the idempotency key.
-    """
+    """Create/adopt the local Commit on the member's own Attempt worktree."""
 
     _require_m404_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9741,11 +9126,7 @@ def commit_create(args: argparse.Namespace) -> int:
 
 
 def commit_reconcile(args: argparse.Namespace) -> int:
-    """Reconcile a lost/interrupted Commit receipt against live Git facts.
-
-    Adopts a proven commit (never a second one) or expires an empty run; an
-    ambiguous scene fails closed and preserves the worktree.
-    """
+    """Reconcile a lost/interrupted Commit receipt against live Git facts."""
 
     _require_m404_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9767,7 +9148,7 @@ def commit_reconcile(args: argparse.Namespace) -> int:
 
 
 def ship_record(args: argparse.Namespace) -> int:
-    """Bind immutable ship evidence and PROPOSE local-only acceptance (M4-04)."""
+    """Bind immutable ship evidence and PROPOSE local-only acceptance."""
 
     _require_m404_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9789,12 +9170,7 @@ def ship_record(args: argparse.Namespace) -> int:
 
 
 def delivery_status(args: argparse.Namespace) -> int:
-    """Currentness view of the member's commit/ship/approval chain (audit).
-
-    ``--offline`` skips the live Git re-check (durable facts only); a stale or
-    failed link is reported as ``current=false`` with ``problems`` so callers
-    fail closed instead of trusting a settled-but-stale PASS.
-    """
+    """Currentness view of the member's commit/ship/approval chain (audit)."""
 
     _require_m404_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9812,7 +9188,7 @@ def delivery_status(args: argparse.Namespace) -> int:
 
 
 def delivery_diff(args: argparse.Namespace) -> int:
-    """Read + integrity-verify the COMPLETE base..commit diff artifact (M4-04)."""
+    """Read + integrity-verify the COMPLETE base..commit diff artifact."""
 
     _require_m404_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9831,7 +9207,7 @@ def delivery_diff(args: argparse.Namespace) -> int:
 
 
 def _local_delivery_decision(args: argparse.Namespace, decision: str) -> int:
-    """Shared accept/reject path bound to an exact commit + branch (M4-04)."""
+    """Shared accept/reject path bound to an exact commit + branch."""
 
     _require_m404_core()
     store = StateStore(resolve_project_root(args.cwd))
@@ -9856,11 +9232,7 @@ def _local_delivery_decision(args: argparse.Namespace, decision: str) -> int:
 
 
 def delivery_accept(args: argparse.Namespace) -> int:
-    """Accept local-only delivery for the EXACT echoed commit and branch.
-
-    This is the only path that moves a local-only Task to DONE; a mismatched or
-    drifted commit/branch is refused fail-closed by the Core gate.
-    """
+    """Accept local-only delivery for the EXACT echoed commit and branch."""
 
     return _local_delivery_decision(args, "accept")
 
@@ -9871,9 +9243,7 @@ def delivery_reject(args: argparse.Namespace) -> int:
     return _local_delivery_decision(args, "reject")
 
 
-# ---------------------------------------------------------------------------
-# M4-05 direct-PR CLI
-# ---------------------------------------------------------------------------
+# Direct-PR CLI
 
 
 def _require_m405_core() -> None:
@@ -10065,12 +9435,7 @@ def _open_readonly_diagnostics_db(store: StateStore) -> sqlite3.Connection:
 
 
 def diagnostics_cmd(args: argparse.Namespace) -> int:
-    """Preview or atomically export a sanitized M6-03 diagnostics bundle.
-
-    Strictly read-only against the SQLite store (never creates a missing DB)
-    and delegates all allowlist, redaction, size-limit, and atomic-export
-    enforcement to :mod:`teamcraft.diagnostics`.
-    """
+    """Preview or atomically export a sanitized M6-03 diagnostics bundle."""
 
     _require_m603_core()
     output_dir = getattr(args, "output", None)
@@ -10727,8 +10092,7 @@ def build_parser() -> argparse.ArgumentParser:
                                       action=_SingleAttestationAction)
     recollect_parser.set_defaults(handler=usage_recollect)
 
-    # M3-04 CLI/API parity: task lifecycle + policy + dispatch gate, routed
-    # through the same Core transitions the /api/v1 routes apply.
+    # CLI/API parity: task lifecycle + policy + dispatch gate, routed through the same Core transitions the /api/v1 routes apply.
     for lifecycle_name, lifecycle_handler in (
         ("task-pause", task_pause), ("task-resume", task_resume),
         ("task-cancel", task_cancel),
@@ -10765,8 +10129,7 @@ def build_parser() -> argparse.ArgumentParser:
         gate_parser.add_argument("--idempotency-key", required=True)
         gate_parser.set_defaults(handler=gate_handler)
 
-    # M3-04 CLI/API parity, part 2: task CRUD, dependencies, priority, and the
-    # manual CEO wake request — same Core conversions as the API routes.
+    # CLI/API parity, part 2: task CRUD, dependencies, priority, and the manual CEO wake request — same Core conversions as the API routes.
     create_parser = commands.add_parser("create-task", aliases=["task-create"])
     add_cwd(create_parser)
     create_parser.add_argument("--project-id",
@@ -11048,7 +10411,7 @@ def build_parser() -> argparse.ArgumentParser:
     worktree_status_parser.add_argument("--member", required=True)
     worktree_status_parser.set_defaults(handler=worktree_status)
 
-    # M4-06: integration conflict detection + evidence-gated safe cleanup.
+    # Integration conflict detection + evidence-gated safe cleanup.
     integration_check_parser = commands.add_parser("integration-check")
     add_cwd(integration_check_parser)
     integration_check_parser.add_argument("--member", required=True)

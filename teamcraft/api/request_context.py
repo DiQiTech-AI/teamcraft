@@ -1,9 +1,4 @@
-"""Request-correlation helpers (M3-01).
-
-Every response carries ``X-Request-Id``.  A caller may supply its own id for
-tracing; we only echo ids that are safely opaque so hostile header content
-cannot reach logs or browsers unsanitized.
-"""
+"""Request-correlation helpers."""
 
 from __future__ import annotations
 

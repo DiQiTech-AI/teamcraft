@@ -1,10 +1,4 @@
-"""Fenced report-only Verification and human Approval service (M2-06).
-
-Only a project-persisted, explicitly approved argv is executed. Verifier
-output is captured as an immutable, bounded database artifact; it is evidence,
-not a Task transition. Only a current human acceptance of a passing scout
-report can move a Task to DONE. Ship delivery remains reserved for M4.
-"""
+"""Fenced report-only Verification and human Approval service."""
 from __future__ import annotations
 
 import hashlib
@@ -32,7 +26,6 @@ from .ids import DEFAULT_ID_FACTORY, IdFactory, require_entity_id
 
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024
 # JSON escaping and UTF-8 replacement can expand hostile output substantially.
-# This lower aggregate limit keeps the final bounded artifact under 2 MiB.
 MAX_CAPTURE_BYTES = 256 * 1024
 MAX_ARGV_COUNT = 128
 MAX_ARG_BYTES = 4096
@@ -111,18 +104,7 @@ def _run_bounded(
     argv: Sequence[str], *, cwd: str, timeout_seconds: int,
     env: dict[str, str] | None = None,
 ) -> tuple[int | None, bytes, bytes, bool, bool, str | None]:
-    """Run without a shell and cap combined stdout/stderr while reading pipes.
-
-    At most MAX_CAPTURE_BYTES are retained. A one-byte probe detects overflow;
-    upon overflow the entire process group is killed and remaining pipe data is
-    drained/discarded (with a bounded cleanup window) before the process is
-    reaped. The timeout path uses the same termination and reaping mechanism.
-
-    ``env`` (M4-03): when provided it is the COMPLETE, pinned environment of
-    the child — inherited ambient variables (tokens, proxy settings, harness
-    secrets) never reach an approved verifier command. ``None`` preserves the
-    M2-06 inherit-the-ambient behaviour for the legacy repo-root verifier.
-    """
+    """Run without a shell and cap combined stdout/stderr while reading pipes."""
     proc = subprocess.Popen(
         list(argv), cwd=cwd, shell=False, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
@@ -145,8 +127,7 @@ def _run_bounded(
         nonlocal cleanup_deadline, hard_cleanup_deadline, terminated, cleanup_error
         now = time.monotonic()
         if hard_cleanup_deadline is None:
-            # All post-kill draining and reaping share this hard four-second
-            # budget; subsequent cleanup paths cannot extend it.
+            # All post-kill draining and reaping share this hard four-second budget; subsequent cleanup paths cannot extend it.
             hard_cleanup_deadline = now + 4.0
         cleanup_deadline = min(now + 2.0, hard_cleanup_deadline)
         terminated = True
@@ -164,19 +145,10 @@ def _run_bounded(
                 timed_out = True
                 terminate()
             if proc.poll() is not None and cleanup_deadline is None:
-                # Normally both pipes reach EOF with the process. Bound the
-                # case where a detached descendant inherited either pipe.
+                # Normally both pipes reach EOF with the process.
                 cleanup_deadline = now + 1.0
             if cleanup_deadline is not None and now >= cleanup_deadline:
-                # Retention deadline reached.  Drain whatever readiness is
-                # ALREADY pending before condemning the run: when the verifier
-                # exited it closed both write ends atomically, so an EOF may be
-                # sitting unread purely because this loop was descheduled
-                # (CI flake at 83a3ab8: without this drain a healthy PASS was
-                # labelled "retained an output pipe", and the SIGKILL below
-                # raced a recycled process group -> EPERM cleanup_error).
-                # Limit the final drain so an inherited pipe with a
-                # continuous producer cannot extend the cleanup indefinitely.
+                # Retention deadline reached.
                 for key in list(selector.get_map().values()):
                     stream = key.fileobj
                     fd = stream.fileno()
@@ -185,7 +157,7 @@ def _run_bounded(
                         try:
                             chunk = os.read(fd, 64 * 1024)
                         except BlockingIOError:
-                            break  # write end still open: genuine retention
+                            break  # Write end still open: genuine retention
                         except OSError as exc:
                             cleanup_error = f"could not drain verifier output: {exc}"
                             break
@@ -193,8 +165,7 @@ def _run_bounded(
                             reached_eof = True
                             break
                         if not terminated:
-                            # Honour the capture bound exactly as the main
-                            # loop does; oversized output stays truncated.
+                            # Honour the capture bound exactly as the main loop does; oversized output stays truncated.
                             remaining = MAX_CAPTURE_BYTES - sum(
                                 len(value) for value in outputs.values())
                             accepted = min(len(chunk), max(0, remaining))
@@ -230,8 +201,7 @@ def _run_bounded(
                 stream = key.fileobj
                 fd = stream.fileno()
                 remaining = MAX_CAPTURE_BYTES - sum(len(value) for value in outputs.values())
-                # Once terminating, only drain/discard. Otherwise read no more
-                # than remaining+1, retaining only the allowed prefix.
+                # Once terminating, only drain/discard.
                 read_size = 64 * 1024 if terminated else min(64 * 1024, remaining + 1)
                 try:
                     chunk = os.read(fd, max(1, read_size))
@@ -249,22 +219,12 @@ def _run_bounded(
                         terminate()
         if proc.poll() is None:
             # Both pipes reached EOF, yet waitpid has not reported the exit.
-            # The kernel closes pipe write ends slightly before a finished
-            # child's termination status becomes collectable, so this is the
-            # normal state for an exit caught mid-signal (CI flake at
-            # 83a3ab8: SIGKILLing that already-exited process raced a
-            # recycled process group -> EPERM, and terminate() mislabelled
-            # a passed run with a cleanup error).  Give the imminent exit a
-            # short bounded grace; a process that CLOSED its pipes and keeps
-            # running past the grace is the genuine runaway and is still
-            # terminated here.
             try:
                 proc.wait(timeout=0.2)
             except subprocess.TimeoutExpired:
                 terminate()
         if hard_cleanup_deadline is None:
-            # The process exited naturally; wait(0) only collects its already
-            # available return code and cannot extend the process deadline.
+            # The process exited naturally; wait(0) only collects its already available return code and cannot extend the process deadline.
             returncode = proc.wait(timeout=0)
         else:
             wait_budget = max(0.0, hard_cleanup_deadline - time.monotonic())
@@ -286,8 +246,7 @@ def _run_bounded(
             except subprocess.TimeoutExpired:
                 _terminate_verifier(proc)
             except Exception:
-                # Preserve any collection exception; cleanup is best-effort
-                # and never adds an unbounded wait.
+                # Preserve any collection exception; cleanup is best-effort and never adds an unbounded wait.
                 pass
         selector.close()
         for stream in (proc.stdout, proc.stderr):
@@ -392,8 +351,7 @@ def configure_verifier(
         events.append_event(conn, "verification.configured", project_id=project.id,
             payload_json=_json({**body, "config_id": config_id, "command_id": command.id}), clock=clock)
         commands.confirm_command(conn, command.id, result_json=_json({"config_id": config_id, "config_version": version}), clock=clock)
-        # A new verifier rules/config version invalidates accepted report
-        # approvals and reopens completed scouts in the same transaction.
+        # A new verifier rules/config version invalidates accepted report approvals and reopens completed scouts in the same transaction.
         approved = conn.execute(
             "SELECT DISTINCT t.id FROM tasks t JOIN approvals a ON a.task_id=t.id "
             "JOIN verifications v ON v.id=a.verification_id "
@@ -425,15 +383,7 @@ def _is_exact_local_only_policy_rebind(
     brief: briefs.AttemptBrief,
     report_digest: str,
 ) -> bool:
-    """Recognize the one supported post-completion policy correction.
-
-    A WorkerReport and its Brief stay pinned to the dispatch version.  The
-    ordinary completion edge consumes exactly one Task version; this narrow
-    recovery recognizes one additional CAS only when the append-only audit
-    stream proves that it added the previously absent ``local_only`` delivery
-    policy.  Any missing, repeated, reordered, or differently shaped history
-    remains stale.
-    """
+    """Recognize the one supported post-completion policy correction."""
 
     expected_policy = {"delivery": "local_only"}
     if (task.kind != "ship" or task.status != "verifying"
@@ -502,10 +452,7 @@ def _bound_facts(conn: storage.TeamCraftConnection, attempt_id: str):
             or int(report_row[2]) != brief.task_version
             or str(report_row[3]) != brief.brief_digest or str(report_row[5]) != "completed"):
         raise ValidationError("Verification requires a finished Attempt with completed WorkerReport")
-    # WorkerReport/Brief remain pinned to dispatch-time evidence. Exactly one
-    # later Task CAS is expected for worker_reported_done.  A second CAS is
-    # accepted only for the audited local-only policy correction above; every
-    # other drift before/after completion fails closed.
+    # WorkerReport/Brief remain pinned to dispatch-time evidence.
     normal_completion = task.version == brief.task_version + 1
     local_only_rebind = _is_exact_local_only_policy_rebind(
         conn, task, attempt, brief, str(report_row[4]))
@@ -626,8 +573,7 @@ def run_verification(
         status = "error" if timed_out or truncated or cleanup_error else ("pass" if exit_code == 0 else "fail")
     except Exception as exc:
         stderr = str(exc).encode("utf-8", errors="replace")
-    # Measured wall time of the external verifier — real even when the run
-    # failed/timed out, because failed executions still consumed the time.
+    # Measured wall time of the external verifier — real even when the run failed/timed out, because failed executions still consumed the time.
     duration_ms = int((time.monotonic() - started_mono) * 1000)
     artifact_obj = {"argv": config["argv"], "cwd": repo_path, "exit_code": exit_code,
         "timed_out": timed_out, "stdout": stdout.decode("utf-8", errors="replace"),
@@ -648,8 +594,7 @@ def run_verification(
     artifact_digest = _digest(artifact)
     try:
         with _tx(conn):
-            # A verifier may finish after losing the Leader. Its result is not
-            # authoritative and must not be persisted as PASS by a stale holder.
+            # A verifier may finish after losing the Leader.
             leader.require_project_lease(conn, lease, task.project_id, clock=clock)
             current_task = domain.get_task(conn, task.id)
             current_attempt = domain.get_attempt(conn, attempt.id)
@@ -682,11 +627,7 @@ def run_verification(
                 task_id=task.id, attempt_id=attempt.id,
                 payload_json=_json({"verification_id": run_id, "command_id": command.id, "status": status,
                     "artifact_digest": artifact_digest, "config_version": config["config_version"], "rules_version": config["rules_version"]}), clock=clock)
-            # M5-04 ledger: verifier elapsed is measured; LLM token/cost
-            # quantities are not measured by this runtime and stay NULL
-            # (precision unavailable).  pass/fail/error/stale all record —
-            # spent time counts regardless of verdict.  Replays return before
-            # this transaction, so an idempotent replay adds no row.
+            # Ledger: verifier elapsed is measured.
             usage.record_usage(conn, task.project_id, usage.UsageRecord(
                 role="verifier", source="verification_run",
                 precision="unavailable", elapsed_ms=duration_ms,
@@ -695,8 +636,7 @@ def run_verification(
                 "status": status, "artifact_digest": artifact_digest}), clock=clock)
             return get_verification(conn, run_id)
     except Exception as exc:
-        # The external verifier has already returned, but no authoritative
-        # durable result committed. UNKNOWN blocks replay until inspection.
+        # The external verifier has already returned, but no authoritative durable result committed.
         detail = str(exc).encode("utf-8")[:500].decode("utf-8", errors="ignore")
         try:
             commands.mark_command_unknown(conn, command.id,
@@ -730,10 +670,7 @@ def _approval_current(conn: storage.TeamCraftConnection, row: Any) -> bool:
         decision = str(row[13])
     except (ValidationError, NotFoundError, IllegalTransitionError):
         return False
-    # A human acceptance advances Task version once to DONE; a rejection does
-    # not. Any later Task mutation invalidates either decision. Brief and
-    # WorkerReport versions remain pinned to dispatch and are checked
-    # separately from this completion-time version.
+    # A human acceptance advances Task version once to DONE; a rejection does not.
     accepted = decision == "accept"
     expected_status = "done" if accepted else "verifying"
     expected_task_version = int(row[6]) + (1 if accepted else 0)
@@ -875,71 +812,21 @@ def list_verification_commands(conn: storage.TeamCraftConnection, task_id: str) 
     return result
 
 
-# ===========================================================================
-# M4-03 — Worktree Verifier enhancement (M0 review §9.4 M4-03)
-#
-# Bounded question this section answers, fail-closed:
-#
-#   "For one finished Attempt of a registered, identity-verified worktree,
-#    did the APPROVED verifier profile actually run — in exactly that
-#    workspace, with pinned cwd/env/timeout/argv, with the complete M4-01
-#    Diff Gate ok before and after — and is the bounded log artifact durably
-#    preserved under the configured artifact root so a PASS here is evidence,
-#    while anything else (nonzero exit, timeout, crash, missing command,
-#    out-of-scope change) can never read as PASS/DONE?"
-#
-# Pinned decisions:
-#
-# * **Worker completion only triggers verification.** A run binds the exact
-#   same facts as M2-06 :func:`_bound_facts`: a ``finished`` Attempt, a
-#   durable final WorkerReport with outcome ``completed``, and Task status
-#   VERIFYING (i.e. exactly after ``worker_reported_done``). An attempt that
-#   merely started, never reported, or reported blocked/failed cannot be
-#   "verified" into anything.
-# * **Exact registered identity.** Execution happens only after
-#   :func:`teamcraft.worktrees.claim_worktree` adopts the EXACT recorded
-#   path/branch/repository/markers (M4-02). Identity is re-verified after the
-#   run; drift makes the result ERROR, never PASS.
-# * **Pinned execution.** cwd = realpath of the allocated worktree; env = a
-#   freshly built minimal environment (ambient secrets never leak); timeout
-#   and argv come verbatim from the current approved profile config and are
-#   persisted as the real argv.
-# * **Diff Gate before AND after.** Violations either side (or HEAD moving
-#   mid-run) are ERROR and the verifier is not even started (before-case).
-# * **Bounded artifact under the configured artifact root.** The report is
-#   written as a file relative to the artifact root; every path component is
-#   validated, containment is verified through ``realpath`` before AND after
-#   the write, and the stored ``log_relpath``/digests can never escape the
-#   root (also pinned by a schema-v17 storage trigger).
-# * **One settled verdict per Attempt+profile.** A recorded verification (any
-#   status) is never re-run and never duplicated; a fix must arrive as a new
-#   bounded Attempt (retry_approved -> dispatch -> new allocation). Failed,
-#   errored and stale verdicts move the Task to NEEDS_HUMAN via the existing
-#   ``verification_failed`` edge, so the only forward path is a human-approved
-#   retry. PASS/SKIPPED leave the Task VERIFYING (delivery evidence and
-#   acceptance are M4-04, not this milestone).
-# ===========================================================================
-
 VERIFIER_PROFILES: tuple[str, ...] = ("lint", "test", "typecheck", "secret_scan")
 WORKTREE_VERIFICATION_STATUSES: tuple[str, ...] = ("pass", "fail", "error", "skipped", "stale")
 WORKTREE_SUITE_KIND = "verification.worktree_suite"
 WORKTREE_RUN_KIND = "verification.worktree_run"
 WORKTREE_VERIFICATION_EVENT_KIND = "verification.worktree_recorded"
-#: Default artifact-root namespace inside the project runtime directory
-#: (``.teamcraft/`` is already excluded by project .gitignore conventions).
+# Default artifact-root namespace inside the project runtime directory (``.teamcraft/`` is already excluded by project.gitignore conventions).
 WORKTREE_ARTIFACT_DIRNAME = "verifications"
 MAX_WORKTREE_REPORT_BYTES = 256 * 1024
 MAX_EMBED_OUTPUT_BYTES = 64 * 1024
 _MAX_GATE_VIOLATIONS_RECORDED = 10
 
-#: Characters safe for artifact path segments (same vocabulary as the M4-02
-#: resource-naming rule); Attempt/verification IDs that cannot be used safely
-#: in a path are refused at this boundary, fail-closed.
+# Characters safe for artifact path segments.
 _SAFE_SEGMENT_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
-#: The pinned child environment. Built fresh on every run: NO ambient variable
-#: is inherited, so tokens/secrets that happen to sit in the caller's env can
-#: never reach an approved verifier command.
+# The pinned child environment.
 _PINNED_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "GIT_CONFIG_NOSYSTEM",
                    "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT", "TEAMCRAFT_ROLE")
 
@@ -1010,11 +897,7 @@ def default_artifact_root(repo_root: str) -> str:
 
 
 def _ensure_artifact_root(artifact_root: str) -> str:
-    """Validate/create the configured artifact root; return its realpath.
-
-    An absolute path is required (the containment contract is anchored at the
-    real root). ``.git`` spellings are refused; creation failures propagate.
-    """
+    """Validate/create the configured artifact root; return its realpath."""
     if not isinstance(artifact_root, str) or not artifact_root.strip():
         raise ValidationError("artifact root must be a non-blank string")
     if not os.path.isabs(artifact_root):
@@ -1029,13 +912,7 @@ def _ensure_artifact_root(artifact_root: str) -> str:
 
 
 def _contained_artifact_path(root_real: str, relpath: str) -> str:
-    """Resolve ``relpath`` under ``root_real`` or refuse (never escapes).
-
-    Every component is naming-safe (no ``..``, dot, absolute, backslash, NUL,
-    space, or unicode whitespace), symlinked ancestors must stay inside the
-    root (M4-01 :func:`teamcraft.workspaces.resolve_actual_path`), and the
-    final realpath is re-checked for containment.
-    """
+    """Resolve ``relpath`` under ``root_real`` or refuse (never escapes)."""
     parts = relpath.split("/")
     if not parts or any(not part for part in parts):
         raise ValidationError(f"artifact relpath {relpath!r} has empty segments")
@@ -1054,17 +931,11 @@ def _contained_artifact_path(root_real: str, relpath: str) -> str:
 
 
 def _write_artifact(root_real: str, relpath: str, payload: bytes) -> str:
-    """Write ``payload`` exclusively under the root; return sha256 of the file.
-
-    ``O_EXCL`` makes overwriting (even of one's own previous file) impossible;
-    the file is read back and digest-checked, and containment is re-verified
-    after the write (a directory swapped in mid-flight is caught).
-    """
+    """Write ``payload`` exclusively under the root; return sha256 of the file."""
     target = _contained_artifact_path(root_real, relpath)
     parent = os.path.dirname(target)
     os.makedirs(parent, exist_ok=True)
-    # The parent chain was rebuilt after the containment check; re-validate
-    # through realpath before opening, and again from the opened file after.
+    # The parent chain was rebuilt after the containment check; re-validate through realpath before opening, and again from the opened file after.
     if os.path.realpath(parent) != parent or not parent.startswith(root_real.rstrip("/") + "/"):
         raise ValidationError(f"artifact parent escapes the artifact root: {parent!r}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -1091,10 +962,7 @@ def _write_artifact(root_real: str, relpath: str, payload: bytes) -> str:
 
 def _pinned_env(worktree_path: str) -> dict[str, str]:
     """Fresh minimal environment for one verifier run (nothing inherited)."""
-    # Keep bare approved commands practical without trusting the caller's
-    # PATH.  The running interpreter directory supports ``python3``-adjacent
-    # tools from the selected runtime; the remaining entries are a fixed,
-    # reviewable set of conventional system package locations.
+    # Keep bare approved commands practical without trusting the caller's PATH.
     interpreter_dir = os.path.dirname(os.path.realpath(sys.executable))
     path_entries = [
         interpreter_dir, "/usr/local/bin", "/opt/homebrew/bin",
@@ -1169,13 +1037,7 @@ def configure_verifier_profile(
     lease: leader.Lease, enabled: bool = True,
     id_factory: IdFactory | None = None, clock: Clock | None = None,
 ) -> dict[str, Any]:
-    """Append an explicitly human-approved argv policy for one profile.
-
-    ``enabled=False`` records an explicit disable (profile runs then produce
-    SKIPPED, never PASS).  Versions are per (project, profile); replay of the
-    identical request is idempotent, any different content under the same key
-    conflicts.
-    """
+    """Append an explicitly human-approved argv policy for one profile."""
     project_id = require_entity_id(project_id)
     if profile not in VERIFIER_PROFILES:
         raise ValidationError(
@@ -1249,11 +1111,7 @@ def configure_verifier_profile(
         commands.confirm_command(conn, command.id,
             result_json=_json({"profile_id": profile_id, "profile_version": version}),
             clock=clock)
-        # M4-04: a profile config change alters the required-verifier snapshot.
-        # Any locally-accepted DONE Task whose ship evidence pinned a different
-        # snapshot is invalidated and reopened in the same transaction — an
-        # approval formed under old verifier/config versions can never keep a
-        # Task DONE after the verifier rules moved underneath it.
+        # A profile config change alters the required-verifier snapshot.
         reopened_ships = conn.execute(
             "SELECT t.id, ("
             "  SELECT e.payload_json FROM events e WHERE e.kind = ?"
@@ -1323,18 +1181,7 @@ def list_verifier_profiles(conn: storage.TeamCraftConnection,
 
 def required_profile_snapshot(conn: storage.TeamCraftConnection,
                              project_id: str) -> dict[str, tuple[int, str]]:
-    """M4-04 currency view: ``profile -> (profile_version, config_digest)``.
-
-    The snapshot covers exactly the profiles that MUST pass for ship
-    evidence — the latest recorded version of every profile that currently
-    has an approved-and-enabled configuration.  Profiles with no approved
-    configuration are absent (a missing verifier can never be silently
-    satisfied); explicitly disabled profiles are excluded (SKIPPED is not a
-    required pass).  :func:`teamcraft.delivery.record_ship_evidence` pins
-    this snapshot; the domain acceptance gate and ``*_is_current`` checks
-    recompute it — any difference (new profile added, version bump, digest
-    change, enable/disable) invalidates the pinned evidence.
-    """
+    """Currency view: ``profile -> (profile_version, config_digest)``."""
     project_id = require_entity_id(project_id)
     rows = conn.execute(
         "SELECT profile, profile_version, config_digest, enabled "
@@ -1451,26 +1298,7 @@ def run_worktree_verifier(
     run_git: Any = None, id_factory: IdFactory | None = None,
     clock: Clock | None = None, _defer_failure_escalation: bool = False,
 ) -> WorktreeVerification:
-    """Run ONE approved verifier profile inside the Attempt's own worktree.
-
-    The command runs OUTSIDE any SQLite transaction with pinned
-    cwd/env/timeout/argv; the fenced commit re-checks every binding fact and
-    Leader lease (a stale leader's result is recorded ``stale``, never PASS).
-    Refusals (nothing persisted, nothing executed):
-
-    * unknown profile / malformed key  -> ValidationError;
-    * Attempt not finished, no durable completed WorkerReport, Task not
-      VERIFYING -> ValidationError/IllegalTransitionError (worker completion
-      only *triggers* verification — it never proves anything);
-    * no worktree allocation -> NotFoundError (verification runs only in the
-      registered, identity-verified Attempt worktree);
-    * no approved profile config -> ValidationError (a missing verifier
-      command cannot verify anything, and is never a default PASS);
-    * another run of this Attempt+profile already settled -> ConflictError
-      ("a fix must arrive as a new bounded Attempt");
-    * an unresolved Command for this Attempt+profile -> ConflictError
-      (reconcile first).
-    """
+    """Run ONE approved verifier profile inside the Attempt's own worktree."""
     if profile not in VERIFIER_PROFILES:
         raise ValidationError(
             f"unknown verifier profile {profile!r}; supported: "
@@ -1482,11 +1310,6 @@ def run_worktree_verifier(
     attempt_segment = _safe_segment("attempt_id", attempt_id)
 
     with _tx(conn):
-        # Replay FIRST: a durable row already owned by this idempotency key is
-        # returned verbatim even when live facts have since moved (e.g. the
-        # failure escalation CAS advanced the Task version).  Accepted/settled
-        # results are never re-submitted, never re-executed, never duplicated;
-        # restart/reconcile therefore neither loses nor duplicates them.
         replayed = conn.execute(
             f"SELECT v.{_WORKTREE_COLUMNS.replace(', ', ', v.')} FROM worktree_verifications v"
             " JOIN commands c ON c.id = v.command_id WHERE c.idempotency_key = ?",
@@ -1541,8 +1364,7 @@ def run_worktree_verifier(
             (command.id,),
         ).fetchone()
         if prior is not None:
-            # Replay via command convergence: the accepted result is returned
-            # exactly once; nothing here re-executes or duplicates it.
+            # Replay via command convergence: the accepted result is returned exactly once; nothing here re-executes or duplicates it.
             return _worktree_verification(prior)
         settled = conn.execute(
             "SELECT id, status FROM worktree_verifications WHERE attempt_id=? AND profile=?"
@@ -1587,7 +1409,7 @@ def run_worktree_verifier(
     resolved_root = _ensure_artifact_root(
         artifact_root if artifact_root is not None else default_artifact_root(repo_root))
 
-    # ---- outside the transaction: identity, Diff Gates, pinned execution ----
+    # Outside the transaction: identity, Diff Gates, pinned execution
     problems: list[str] = []
     identity_verified = False
     gate_before: dict[str, Any] | None = None
@@ -1819,11 +1641,7 @@ def run_worktree_verifier(
                     "diff_gate_before_ok": bool(gate_before and gate_before["ok"]),
                     "diff_gate_after_ok": bool(gate_after and gate_after["ok"])}),
                 clock=clock)
-            # M5-04 ledger: one verifier usage row per actually-executed
-            # run (pass/fail/error/stale alike — the elapsed time was spent);
-            # replay short-circuits before this transaction, so retries
-            # neither duplicate nor lose the row, and token/cost stay NULL
-            # because this runtime measures none.
+            # Ledger: one verifier usage row per actually-executed run (pass/fail/error/stale alike — the elapsed time was spent).
             usage.record_usage(conn, task.project_id, usage.UsageRecord(
                 role="verifier", source="worktree_verification_run",
                 precision="unavailable", elapsed_ms=duration_ms,
@@ -1832,11 +1650,7 @@ def run_worktree_verifier(
             if (status in ("fail", "error", "stale")
                     and current_task.status == "verifying"
                     and not _defer_failure_escalation):
-                # Failures escalate to NEEDS_HUMAN (the Verification service is
-                # the authority that writes verification outcomes; the generic
-                # Task event door refuses this event by design).  The only
-                # forward path is a human-approved retry that dispatches a NEW
-                # bounded Attempt — never another verification of this one.
+                # Failures escalate to NEEDS_HUMAN (the Verification service is the authority that writes verification outcomes.
                 updated = domain._cas_task(conn, current_task, status="needs_human",
                     expected_version=current_task.version, now=_now(clock))
                 task_status_after = updated.status
@@ -1916,13 +1730,7 @@ def worktree_verification_is_current(conn: storage.TeamCraftConnection,
 
 def read_worktree_artifact(conn: storage.TeamCraftConnection, verification_id: str,
                           *, artifact_root: str | None = None) -> dict[str, Any]:
-    """Load and verify the persisted artifact of one worktree verification.
-
-    The stored relpath/digest are re-validated against the configured root:
-    containment (never escapes the root) and content integrity. A verification
-    without a persisted artifact, a missing file, an escaping or tampered file
-    all fail closed.
-    """
+    """Load and verify the persisted artifact of one worktree verification."""
     verification = get_worktree_verification(conn, verification_id)
     if verification.log_relpath is None or verification.log_digest is None:
         raise NotFoundError(
@@ -1967,14 +1775,7 @@ def list_worktree_verification_commands(conn: storage.TeamCraftConnection,
 def reconcile_worktree_run(conn: storage.TeamCraftConnection, command_id: str, *,
                            lease: leader.Lease, actor: str, reason: str,
                            clock: Clock | None = None) -> commands.Command:
-    """Close an interrupted (running/unknown) worktree verification Command.
-
-    The ONLY authoritative reconciliation is ``expired``: the interrupted run
-    produced no accepted result, it is settled without PASS, and verification
-    may then be re-attempted under a fresh idempotency key (the Attempt itself
-    was never re-run).  This never fabricates a verification row; accepted
-    results, once recorded, are immutable facts that replay returns.
-    """
+    """Close an interrupted (running/unknown) worktree verification Command."""
     if not isinstance(actor, str) or not actor.strip():
         raise ValidationError("actor is required")
     if not isinstance(reason, str) or not reason.strip():
@@ -2026,14 +1827,7 @@ def run_worktree_suite(
     run_git: Any = None, id_factory: IdFactory | None = None,
     clock: Clock | None = None,
 ) -> dict[str, Any]:
-    """Run the approved P0 profile suite for one finished Attempt.
-
-    Each profile runs through :func:`run_worktree_verifier` under the
-    deterministic sub-key ``<key>:<profile>``; the aggregate verdict
-    (error > fail > pass, else skipped) is persisted as one idempotent
-    ``verification.worktree_suite`` event.  A replay of the same key never
-    re-executes nor duplicates any profile's settled result.
-    """
+    """Run the approved P0 profile suite for one finished Attempt."""
     selected = list(profiles) if profiles else list(VERIFIER_PROFILES)
     if not selected:
         raise ValidationError("a verifier suite needs at least one profile")

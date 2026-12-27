@@ -1,26 +1,4 @@
-"""HTTP API package for TeamCraft (M3-01 security shell + M3-02 Query API + M3-03 SSE).
-
-This subpackage owns the HTTP boundary: transport-level security
-(loopback-only default binding, local session tokens, Origin/CSRF checks,
-request correlation, a uniform error model, static-file path confinement,
-process-vs-dependency health) plus the M3-02 read-only Query routes, the
-M3-03 read-only SSE stream over the durable SQLite ``events.seq``, and the
-M3-04 controlled Command routes.  Query/SSE mount when a
-:class:`teamcraft.query.QueryService` is supplied to ``create_app`` and
-Command routes when a :class:`teamcraft.api.command.CommandService` is
-supplied; both mount on the same app instance so they inherit the guards.
-M3-04 writes enforce ``Idempotency-Key`` + Task/evidence versions through the
-M1-05 Command Service and Core domain/recovery/verification calls, never
-prompting, dispatching, delivering a Wake, or touching the Leader lease.
-
-Importing this package has no filesystem or network side effects; token files
-are created only when a :class:`SessionTokenStore` with a path is explicitly
-asked to ``ensure()`` a token, or when the server is started via
-``teamcraft.api.serve``.  Constructing a ``QueryService`` or
-``CommandService`` touches nothing on disk either — reads open strict
-``mode=ro`` connections lazily, writes open gated connections per request,
-and the stream never mutates state, enqueues a Wake or dispatches.
-"""
+"""HTTP API package for TeamCraft."""
 
 from ..query import QueryService, QueryUnavailableError
 from .app import create_app

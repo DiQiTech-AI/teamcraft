@@ -1,27 +1,4 @@
-"""M1-05 append-only event stream (M0 review 8.2-1, 9.1 M1-05; PLAN §4/§8.3).
-
-Contract pinned by this module and ``tests/test_events_m105.py``:
-
-* ``events.seq`` is an INTEGER PRIMARY KEY AUTOINCREMENT.  The contract is
-  exactly this (empirically verified against SQLite): the seq of COMMITTED
-  events is persistent across restarts and strictly increasing — readers
-  never observe reordering or regression; an event rolled back with its
-  transaction never becomes visible.  AUTOINCREMENT is NOT a gap-free
-  guarantee and no such promise is made here: if a consumer observes a gap
-  it may safely refetch or take a snapshot (M3-03), but it must not assume
-  any particular cause for that gap;
-* the stream is append-only where SQLite can enforce it: v3 triggers abort
-  any UPDATE or DELETE on ``events``; this API offers no mutation function;
-* payload/kind hygiene guards the review's risk column ("payload 可能泄密或
-  无限增长"): kinds are short lowercase identifiers, payloads must be valid
-  JSON bounded by :data:`MAX_EVENT_PAYLOAD_BYTES` — payload CONTENT review
-  (secret scrubbing) is a caller responsibility, noted not claimed here;
-* every function joins an already-open outer
-  :func:`teamcraft.storage.transaction`, so a state change and its event
-  commit or roll back as one atomic unit (the acceptance half of M1-05);
-* lagging (v1/v2) schemas are refused with :class:`SchemaOutOfDateError`
-  before an opaque "no such table" SQL error (same pattern as M1-04).
-"""
+"""Append-only event stream."""
 
 from __future__ import annotations
 
@@ -39,12 +16,11 @@ from .errors import NotFoundError, SchemaOutOfDateError, StorageError, Validatio
 from .ids import DEFAULT_ID_FACTORY, IdFactory, require_entity_id
 from .storage import TeamCraftConnection
 
-#: Kind identifiers: short, lowercase, dotted namespacing allowed.
+# Kind identifiers: short, lowercase, dotted namespacing allowed.
 MAX_EVENT_KIND_LENGTH = 128
-#: Upper bound for payload_json text (64 KiB) — events are signals, logs and
-#: large evidence stay in controlled files with references (PLAN §4 note).
+# Upper bound for payload_json text (64 KiB) — events are signals, logs and large evidence stay in controlled files with references.
 MAX_EVENT_PAYLOAD_BYTES = 64 * 1024
-#: Maximum rows returned by one read of the stream.
+# Maximum rows returned by one read of the stream.
 MAX_EVENT_PAGE_SIZE = 1000
 
 _EVENT_KIND_RE = re.compile(r"^[a-z0-9][a-z0-9_.\-]*$")
@@ -76,10 +52,7 @@ def _utc_iso(clock: Clock | None) -> str:
 
 @contextlib.contextmanager
 def _tx(conn: TeamCraftConnection) -> Iterator[TeamCraftConnection]:
-    """Join an open outer transaction, else open one (same semantics as
-    ``domain._tx``; duplicated deliberately so this module never imports the
-    domain layer — the dependency direction stays events ← commands ← domain).
-    """
+    """Join an open outer transaction, else open one (same semantics as ``domain._tx``."""
 
     if conn.in_transaction:
         yield conn
@@ -89,11 +62,7 @@ def _tx(conn: TeamCraftConnection) -> Iterator[TeamCraftConnection]:
 
 
 def _require_head(conn: TeamCraftConnection) -> None:
-    """Refuse the event store on anything but this build's head schema.
-
-    Mirrors :func:`teamcraft.domain.require_head` (duplicate kept small and
-    local to avoid an import cycle; consolidation is a noted follow-up).
-    """
+    """Refuse the event store on anything but this build's head schema."""
 
     try:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -153,13 +122,7 @@ def append_event(
     id_factory: IdFactory | None = None,
     clock: Clock | None = None,
 ) -> Event:
-    """Append one event; returns the persisted row including its ``seq``.
-
-    When an outer :func:`teamcraft.storage.transaction` is already open this
-    joins it — that is the mechanism by which a state change and its event
-    share one COMMIT/ROLLBACK.  Without an outer transaction the event is
-    committed on its own (still atomic: one statement).
-    """
+    """Append one event; returns the persisted row including its ``seq``."""
 
     _require_head(conn)
     kind = _validate_kind(kind)
@@ -213,16 +176,7 @@ def append_event_idempotent(
     event_id: str,
     clock: Clock | None = None,
 ) -> tuple[Event, bool]:
-    """Append a caller-chosen event exactly once.
-
-    This does not turn the stream into an upsertable store.  A duplicate ID is
-    accepted only when ``kind``, ``project_id``, ``task_id``, ``attempt_id``,
-    and ``payload_json`` match; a different event using the same key fails
-    closed.  ``occurred_at`` is fixed by the first commit and replay returns
-    that original value (the retry clock is intentionally not compared).  It
-    returns ``(event, inserted)`` and joins an enclosing transaction just like
-    :func:`append_event`.
-    """
+    """Append a caller-chosen event exactly once."""
 
     _require_head(conn)
     kind = _validate_kind(kind)
@@ -294,12 +248,7 @@ def events_after(
     conn: TeamCraftConnection, after_seq: int = 0, *, limit: int = 200,
     project_id: str | None = None,
 ) -> tuple[Event, ...]:
-    """Read the stream after ``after_seq`` (SSE backfill shape, M3-03).
-
-    Ordering authority is the durable seq; a consumer that observes a gap
-    should refetch a snapshot — the API deliberately does not define what a
-    gap means or implies.
-    """
+    """Read the stream after ``after_seq``."""
 
     _require_head(conn)
     if not isinstance(after_seq, int) or isinstance(after_seq, bool) or after_seq < 0:

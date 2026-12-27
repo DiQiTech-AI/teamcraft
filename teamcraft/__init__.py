@@ -1,14 +1,4 @@
-"""Stable, side-effect-free boundaries for the TeamCraft core.
-
-This package is TeamCraft's runtime core: the migrated SQLite storage
-boundary (``storage``), domain state machines and services, the scheduler,
-the guarded FastAPI HTTP surface (``teamcraft.api``), and the supervisor,
-watcher, and delivery adapters.  Application version identity has a single
-source of truth: :mod:`teamcraft._version` resolves it from ``pyproject.toml``
-in a source checkout (installed distribution metadata otherwise), and
-``storage.APP_VERSION`` — re-exported here — plus the API application version
-both derive from that one resolved value.
-"""
+"""TeamCraft local-first multi-agent orchestration core."""
 
 from .clock import Clock, SystemClock, require_utc
 from .config import TeamCraftConfig, load_config

@@ -1,46 +1,4 @@
-"""M1-05 persistent Command service (M0 review 8.2-7/-9/-11, 9.1 M1-05).
-
-Contract pinned by this module and ``tests/test_events_m105.py``:
-
-* every command row carries a UNIQUE ``idempotency_key``; same key +
-  identical request identity — ``(kind, payload_json, evidence_json,
-  ttl_seconds)`` — REUSES the stored outcome (including the ``result_json``
-  of a confirmed command) and writes nothing; same key with any difference
-  (including a TTL difference) raises
-  :class:`teamcraft.errors.IdempotencyConflictError` without side effects;
-* TTL is part of that normalized identity and is compared as *relative*
-  seconds, never as an absolute deadline.  A retry computes its own
-  ``expires_at`` from its own wall clock, so absolute deadlines of two
-  identical requests always differ; comparing them would turn every retry
-  into a spurious conflict.  v3 already persists the immutable
-  ``requested_at``/``expires_at`` pair written by the single INSERT, so the
-  originally requested TTL is recovered durably as
-  ``expires_at - requested_at`` and no schema bump is needed — see
-  :func:`_stored_ttl_seconds` for the invariant and its fail-closed rules;
-* state machine ``pending -> running -> confirmed | unknown | expired``
-  plus ``running|unknown -> reconcile -> confirmed | expired`` and
-  ``pending -> expired`` (TTL / evidence invalidation); every transition is
-  a compare-and-swap on the persisted state (losers get
-  :class:`CommandStateConflictError`) and appends its event inside the SAME
-  transaction — there is no API path that changes command state without its
-  event, and fault injection proves neither half survives a rollback;
-* commands bind an optional ``evidence_json`` (task_id + task_version,
-  optionally attempt_id + attempt_no + digest).  Evidence drift invalidates
-  PENDING commands (they move to ``expired`` with reason ``EVIDENCE_STALE``
-  — automatically on the owning Task's CAS bump via ``domain``, and via the
-  explicit sweep); CLAIM additionally re-verifies evidence and TTL under the
-  write lock, so a command can never execute against stale evidence;
-* UNKNOWN is never auto-retried: it closes only through ``reconcile`` with
-  an explicit fact and audit note (review 8.2-11);
-* every human-written note/reason persisted onto a command row is bounded
-  by :data:`MAX_COMMAND_NOTE_BYTES` (UTF-8 bytes); oversized or blank text
-  is refused BEFORE any transaction opens, leaving state and events
-  untouched; sweep/expiry reasons are internal constants, inherently
-  bounded, and notes additionally ride inside the 64 KiB event payload cap;
-* Herdr/GitHub external interfaces are NOT exactly-once (review 8.2-7
-  boundary): this module records and arbitrates commands, it does not invoke
-  external effects, run a Leader, or deliver prompts (M1-07/M2 scope).
-"""
+"""Persistent Command service."""
 
 from __future__ import annotations
 
@@ -70,26 +28,21 @@ from .events import (
 from .ids import DEFAULT_ID_FACTORY, IdFactory, require_entity_id
 from .storage import TeamCraftConnection
 
-#: The five canonical command states (review 8.2-11, 9.1 M1-05).
+# The five canonical command states.
 COMMAND_STATES = ("pending", "running", "confirmed", "unknown", "expired")
-#: States from which no further transition is ever legal.
+# States from which no further transition is ever legal.
 TERMINAL_COMMAND_STATES = frozenset({"confirmed", "expired"})
-#: States a reconcile may settle an uncertain execution into.
+# States a reconcile may settle an uncertain execution into.
 RECONCILE_OUTCOMES = ("confirmed", "expired")
 
 MAX_IDEMPOTENCY_KEY_LENGTH = 256
-#: Byte cap for every human-written note/reason persisted onto a command row
-#: (and carried into event payloads): audit text must stay bounded.
+# Byte cap for every human-written note/reason persisted onto a command row (and carried into event payloads): audit text must stay bounded.
 MAX_COMMAND_NOTE_BYTES = 1024
-#: One-month ceiling: an absurd TTL would park a "will execute someday"
-#: promise forever, contradicting review 8.2-9 ("尚未执行" must stay honest).
+# One-month ceiling: an absurd TTL would park a "will execute someday" promise forever, contradicting review 8.2-9 ("尚未执行" must stay honest).
 MAX_TTL_SECONDS = 30 * 24 * 60 * 60
 
 _EVIDENCE_ALLOWED_KEYS = frozenset(
     {"task_id", "task_version", "attempt_id", "attempt_no", "digest",
-     # M3-04: project-scoped commands (creates, scheduler gates, manual CEO
-     # requests) carry an explicit project stamp so their Command/Event audit
-     # is project-traceable even before/unless a Task binding exists.
      "project_id"}
 )
 
@@ -155,9 +108,7 @@ def _fetch(conn: TeamCraftConnection, command_id: str) -> Command:
     return _row_to_command(row)
 
 
-# ---------------------------------------------------------------------------
-# input validation
-# ---------------------------------------------------------------------------
+# Input validation
 
 
 def _validate_key(key: str) -> str:
@@ -172,7 +123,7 @@ def _validate_key(key: str) -> str:
 
 
 def _validate_evidence(evidence_json: str) -> str:
-    """Validate the optional evidence binding (review 8.2-6 shape)."""
+    """Validate the optional evidence binding."""
 
     if not isinstance(evidence_json, str):
         raise ValidationError("evidence_json must be a string of valid JSON")
@@ -226,9 +177,7 @@ def _validate_result(result_json: str) -> str:
 def _validate_note(
     note: str | None, *, field: str = "note", required: bool = True
 ) -> str | None:
-    """Bounded audit text (byte cap): emptiness is refused when required,
-    oversized text is refused always; both before any transaction opens, so
-    a rejection never touches state or events."""
+    """Bounded audit text (byte cap): emptiness is refused when required, oversized text is refused always."""
 
     if note is None:
         if required:
@@ -244,12 +193,7 @@ def _validate_note(
 
 
 def _normalize_ttl(ttl_seconds: int | None) -> int | None:
-    """Validate a caller-supplied TTL into its canonical identity form.
-
-    ``None`` means "no expiry deadline" and is a distinct identity member from
-    every integer TTL — it is not a default that an explicit TTL may later
-    match against.
-    """
+    """Validate a caller-supplied TTL into its canonical identity form."""
 
     if ttl_seconds is None:
         return None
@@ -263,11 +207,7 @@ def _normalize_ttl(ttl_seconds: int | None) -> int | None:
 
 
 def _ttl_expires_at(ttl_seconds: int | None, now: str) -> str | None:
-    """Absolute deadline for an ALREADY normalized TTL, at submit time only.
-
-    This value is written once and is never used to judge a retry: see
-    :func:`_stored_ttl_seconds`.
-    """
+    """Absolute deadline for an ALREADY normalized TTL, at submit time only."""
 
     if ttl_seconds is None:
         return None
@@ -275,28 +215,7 @@ def _ttl_expires_at(ttl_seconds: int | None, now: str) -> str | None:
 
 
 def _stored_ttl_seconds(command: Command) -> int | None:
-    """Recover the originally requested TTL from a persisted row.
-
-    Invariant (why no v4 schema is needed): v3 writes ``requested_at`` and
-    ``expires_at`` exactly once, in the single ``INSERT`` of
-    :func:`submit_command`, and no code path or trigger rewrites either column
-    — the only ``UPDATE commands`` in this module is :func:`_cas_state`, whose
-    assignments are limited to ``state``/``updated_at``/``result_json``/
-    ``note``, and the v3 trigger forbids ``DELETE`` outright.  Therefore the
-    pair is immutable for the row's whole life and
-    ``expires_at - requested_at`` reproduces the caller's original validated
-    ``ttl_seconds`` bit-for-bit (``None`` when the row was submitted with no
-    deadline).  That relative duration is the durable representation of the
-    request's TTL, and it is what idempotency compares — never a retry's
-    freshly computed absolute deadline.
-
-    Fail-closed: a row whose pair cannot yield a sane duration (unparseable,
-    naive, non-integral, or outside the accepted TTL window) contradicts the
-    invariant above, so it can only come from tampering or a half-repair.  A
-    :class:`~teamcraft.errors.StorageError` is raised instead of guessing equal
-    or different, because inventing a TTL here would either silently reuse or
-    silently conflict a request on corrupted identity data.
-    """
+    """Recover the originally requested TTL from a persisted row."""
 
     if command.expires_at is None:
         return None
@@ -341,12 +260,7 @@ def _is_expired(expires_at: str | None, now: str) -> bool:
 def _evidence_staleness(
     conn: TeamCraftConnection, evidence_json: str
 ) -> str | None:
-    """Return a reason when bound evidence no longer holds, else ``None``.
-
-    Only the Task-version binding is fact-checked live (it is the one every
-    CAS bump advances); attempt/digest bindings are checked by whoever
-    consumes them (M2-05/06), here they merely round-trip.
-    """
+    """Return a reason when bound evidence no longer holds, else ``None``."""
 
     evidence = json.loads(evidence_json)
     if not isinstance(evidence, dict) or "task_id" not in evidence:
@@ -362,17 +276,7 @@ def _evidence_staleness(
 
 
 def _associate(conn: TeamCraftConnection, evidence_json: str) -> tuple[str | None, str | None]:
-    """Resolve (project_id, task_id) for events from the evidence binding.
-
-    An explicit ``project_id`` in the evidence wins (M3-04: project-scoped
-    commands such as creates, scheduler gates, and manual CEO requests have
-    no Task binding yet — their Command/Event audit must still be traceable
-    through the project).  Otherwise the Task row's project is used.
-    A binding whose Task row does not (or no longer) exists and carries no
-    project resolves to (None, None) — the events table enforces the foreign
-    key, and the command row itself still records the (possibly vanished)
-    binding for audit.
-    """
+    """Resolve (project_id, task_id) for events from the evidence binding."""
 
     evidence = json.loads(evidence_json)
     explicit = evidence.get("project_id") if isinstance(evidence, dict) else None
@@ -383,8 +287,7 @@ def _associate(conn: TeamCraftConnection, evidence_json: str) -> tuple[str | Non
         ).fetchone()
         if row is not None:
             return str(row[0]), str(task_id)
-        # task vanished (or not yet created): fall back to the explicit
-        # project stamp so the audit trail is never orphaned.
+        # Task vanished (or not yet created): fall back to the explicit project stamp so the audit trail is never orphaned.
         if isinstance(explicit, str) and explicit.strip():
             return explicit, None
         return None, None
@@ -393,9 +296,7 @@ def _associate(conn: TeamCraftConnection, evidence_json: str) -> tuple[str | Non
     return None, None
 
 
-# ---------------------------------------------------------------------------
-# public API — submit (idempotency core)
-# ---------------------------------------------------------------------------
+# Public API — submit (idempotency core)
 
 
 def _matches_identity(
@@ -406,14 +307,7 @@ def _matches_identity(
     evidence_json: str,
     ttl_seconds: int | None,
 ) -> bool:
-    """Full normalized request identity: kind, payload, evidence, TTL.
-
-    All four components must match for a key to be a REPLAY; a difference in
-    any one of them is a different request under the same key, i.e. a
-    conflict.  TTL participates as relative seconds recovered from the stored
-    row (see :func:`_stored_ttl_seconds`), compared against the caller's
-    normalized ``ttl_seconds`` — not against an absolute deadline.
-    """
+    """Full normalized request identity: kind, payload, evidence, TTL."""
 
     return (
         command.kind == kind
@@ -434,18 +328,7 @@ def submit_command(
     id_factory: IdFactory | None = None,
     clock: Clock | None = None,
 ) -> Submission:
-    """Persist a command under its idempotency key.
-
-    Same key + identical request identity (kind, payload, evidence, TTL)
-    returns the stored command (``created`` False) — for a confirmed command
-    this IS the reused result.  Same key with any different kind/payload/
-    evidence/TTL raises :class:`IdempotencyConflictError`; nothing is written
-    by refusals.  A brand-new submission writes the row and its
-    ``command.submitted`` event inside one transaction.  Concurrent identical
-    submissions converge onto the winner's row via the UNIQUE index;
-    concurrent submissions that differ (in any identity component, TTL
-    included) produce exactly one winner and one conflict.
-    """
+    """Persist a command under its idempotency key."""
 
     _require_head(conn)
     key = _validate_key(idempotency_key)
@@ -485,9 +368,7 @@ def submit_command(
                  expires_at),
             )
         except sqlite3.IntegrityError as exc:
-            # Lost a race with an identical submit that committed first:
-            # converge onto its row (at-least-once submit, exactly-once row);
-            # different content under the key stays a conflict.
+            # Lost a race with an identical submit that committed first: converge onto its row (at-least-once submit, exactly-once row).
             raced = conn.execute(
                 f"SELECT {_COMMAND_COLUMNS} FROM commands"
                 " WHERE idempotency_key = ?",
@@ -530,9 +411,7 @@ def submit_command(
     return Submission(command=command, created=True)
 
 
-# ---------------------------------------------------------------------------
-# public API — state machine (every edge is a CAS + event, one transaction)
-# ---------------------------------------------------------------------------
+# Public API — state machine (every edge is a CAS + event, one transaction)
 
 
 def _refuse(command: Command, event: str, reason: str, message: str) -> IllegalTransitionError:
@@ -577,14 +456,7 @@ def claim_command(
     *,
     clock: Clock | None = None,
 ) -> Command:
-    """Admission for execution: CAS ``pending -> running``.
-
-    Under the write lock the claim re-verifies TTL and evidence (review
-    8.2-7/-9): an expired row refuses with ``TTL_EXPIRED`` and stale
-    evidence with ``EVIDENCE_STALE``/``EVIDENCE_TARGET_GONE`` — the refusal
-    itself writes nothing (the sweep/expire APIs transition the row); only
-    a successful claim mutates and appends its event atomically.
-    """
+    """Admission for execution: CAS ``pending -> running``."""
 
     _require_head(conn)
     now = _utc_iso(clock)
@@ -704,11 +576,7 @@ def mark_command_unknown(
     note: str,
     clock: Clock | None = None,
 ) -> Command:
-    """CAS ``running -> unknown`` for ambiguous outcomes (no blind retry).
-
-    The note recording what was observed is REQUIRED — unknown without an
-    audit trail is exactly the failure mode review 8.2-11 closes.
-    """
+    """CAS ``running -> unknown`` for ambiguous outcomes (no blind retry)."""
 
     _require_head(conn)
     note = _validate_note(note, field="audit note")
@@ -757,13 +625,7 @@ def reconcile_command(
     result_json: str | None = None,
     clock: Clock | None = None,
 ) -> Command:
-    """Settle ``running``/``unknown`` against observed fact (8.2-11).
-
-    ``outcome`` is ``confirmed`` (fact shows the effect happened — carry its
-    ``result_json``) or ``expired`` (fact shows it did not happen / was
-    abandoned).  A mandatory audit note records the evidence.  UNKNOWN never
-    auto-retries: no path in this module creates a successor command.
-    """
+    """Settle ``running``/``unknown`` against observed fact."""
 
     _require_head(conn)
     if outcome not in RECONCILE_OUTCOMES:
@@ -813,9 +675,7 @@ def reconcile_command(
         return _fetch(conn, command_id)
 
 
-# ---------------------------------------------------------------------------
-# expiry: TTL sweep + evidence invalidation (the M1-05 acceptance gates)
-# ---------------------------------------------------------------------------
+# Expiry: TTL sweep + evidence invalidation
 
 
 def _expire_locked(
@@ -825,7 +685,7 @@ def _expire_locked(
     if _cas_state(conn, command.id, from_states=("pending",),
                   to_state="expired", now=now, note=reason,
                   set_note=True) == 0:
-        return _fetch(conn, command.id)  # raced; current truth wins
+        return _fetch(conn, command.id)  # Raced; current truth wins
     project_id, task_id = _associate(conn, command.evidence_json)
     append_event(
         conn,
@@ -873,14 +733,7 @@ def invalidate_stale_commands_for_task(
     now: str | None = None,
     clock: Clock | None = None,
 ) -> list[tuple[str, str]]:
-    """Expire PENDING commands whose evidence binds this task at an older
-    version (review 8.2-6: "任一绑定字段…变化都使旧…失效"; the same principle
-    applied to queued commands — a stale queued side-effect must never fire).
-
-    Runs inside the caller's transaction (wired into every Task CAS bump by
-    :mod:`teamcraft.domain`), so the version bump and the invalidations are
-    one atomic unit.  Returns ``[(command_id, reason), ...]``.
-    """
+    """Expire PENDING commands whose evidence binds this task at an older version."""
 
     require_entity_id(task_id)
     if now is None:
@@ -916,14 +769,7 @@ def sweep_stale_commands(
     *,
     clock: Clock | None = None,
 ) -> list[tuple[str, str]]:
-    """Transition every due/invalidated PENDING command to EXPIRED.
-
-    TTL violations are labelled ``TTL_EXPIRED``, evidence drift
-    ``EVIDENCE_STALE``/``EVIDENCE_TARGET_GONE``; each transition carries its
-    own event, all inside one transaction.  RUNNING commands are never
-    swept — an in-flight side effect may already exist and must reconcile
-    (8.2-11), never be silently expired.
-    """
+    """Transition every due/invalidated PENDING command to EXPIRED."""
 
     _require_head(conn)
     now = _utc_iso(clock)
@@ -949,9 +795,7 @@ def sweep_stale_commands(
     return swept
 
 
-# ---------------------------------------------------------------------------
-# public API — reads
-# ---------------------------------------------------------------------------
+# Public API — reads
 
 
 def get_command(conn: TeamCraftConnection, command_id: str) -> Command:

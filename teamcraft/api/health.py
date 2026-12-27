@@ -1,24 +1,4 @@
-"""Process-vs-dependency health (M3-01).
-
-Acceptance requires the health surface to distinguish *"the server process is
-running"* from *"the things it depends on are healthy"*:
-
-* ``GET /api/v1/health``       — aggregate snapshot: separate ``process`` and
-  ``dependencies`` blocks; top-level ``status`` is ``ok`` (all dependencies
-  confirmed up), ``degraded`` (something is confirmed down) or ``unknown``
-  (nothing confirmed down, but something is unproven);
-* ``GET /api/v1/health/live``  — process liveness only (never dependency
-  state, so a flaky or unproven dependency cannot flap the liveness signal);
-* ``GET /api/v1/health/ready`` — readiness gated on registered dependencies:
-  HTTP 503 with the uniform error shape when any dependency is ``down``
-  **or** ``unknown``.
-
-An ``unknown`` dependency (no probe conclusion) is never treated as healthy:
-it blocks readiness and prevents an ``ok`` aggregate rather than fabricating
-confidence.  The 503 body carries dependency *names* and the coarse status
-only — probe detail (which may embed paths or credentials) is logged in
-scrubbed form and never returned to clients.
-"""
+"""Process-vs-dependency health."""
 
 from __future__ import annotations
 
@@ -44,10 +24,7 @@ class DependencyStatus(str, Enum):
 
 @dataclass(frozen=True)
 class DependencyHealth:
-    """Outcome of one dependency probe.
-
-    ``detail`` is server-side only; it must never be echoed to clients.
-    """
+    """Outcome of one dependency probe."""
 
     status: DependencyStatus
     detail: str | None = None
@@ -105,7 +82,7 @@ class HealthRegistry:
             return DependencyHealth.unknown()
         try:
             outcome = _coerce(probe())
-        except Exception as exc:  # probes are external code: contain failures
+        except Exception as exc:  # Probes are external code: contain failures
             safe_detail = redact_secrets(type(exc).__name__, secrets)
             logger.warning("health probe %r raised %s", name, safe_detail)
             return DependencyHealth.down()
@@ -127,14 +104,7 @@ class HealthRegistry:
         )
 
     def not_ready(self, *, secrets: tuple[str, ...] = ()) -> tuple[tuple[str, str], ...]:
-        """Dependencies that block readiness.
-
-        ``UNKNOWN`` blocks readiness alongside ``down``: an unproven dependency
-        must never let the service advertise itself as ready (no fabricated
-        health).  Each entry is ``(name, status)`` with status in
-        ``{"down", "unknown"}`` — names and coarse status only, never probe
-        detail.
-        """
+        """Dependencies that block readiness."""
 
         blocked = []
         for name in self.names:
@@ -144,21 +114,16 @@ class HealthRegistry:
         return tuple(blocked)
 
 
-#: Aggregate status when every registered dependency is up (or none are).
+# Aggregate status when every registered dependency is up (or none are).
 STATUS_OK = "ok"
-#: Aggregate status when at least one dependency is confirmed down.
+# Aggregate status when at least one dependency is confirmed down.
 STATUS_DEGRADED = "degraded"
-#: Aggregate status when nothing is confirmed down but something is unproven.
+# Aggregate status when nothing is confirmed down but something is unproven.
 STATUS_UNKNOWN = "unknown"
 
 
 def aggregate_status(dependency_statuses: Iterable[object]) -> str:
-    """Collapse per-dependency statuses into one honest aggregate value.
-
-    Accepts ``DependencyStatus`` members or their string values.  Confirmed
-    failure outranks uncertainty (``degraded``); otherwise any ``unknown``
-    yields ``unknown`` rather than a misleading ``ok``.
-    """
+    """Collapse per-dependency statuses into one honest aggregate value."""
 
     values = [str(getattr(item, "value", item)) for item in dependency_statuses]
     if DependencyStatus.DOWN.value in values:

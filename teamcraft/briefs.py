@@ -1,9 +1,4 @@
-"""Immutable, version-bound execution briefs (M2-03).
-
-A brief is evidence captured at dispatch time, not a mutable task description.
-Consumers must use :func:`get_attempt_brief`; there is intentionally no update
-API.  A new execution requires a new Attempt and a new snapshot.
-"""
+"""Immutable, version-bound execution briefs."""
 from __future__ import annotations
 
 import hashlib
@@ -88,18 +83,13 @@ def create_attempt_brief(conn: storage.TeamCraftConnection, attempt_id: str, *,
                          no_progress_timeout_seconds: int | None = None,
                          poll_interval_seconds: int | None = None,
                          clock: Clock | None = None) -> AttemptBrief:
-    """Persist the sole immutable snapshot for an Attempt.
-
-    Replaying byte-identical inputs returns the existing snapshot.  Any other
-    attempt to write the same Attempt is a conflict, never an overwrite.
-    """
+    """Persist the sole immutable snapshot for an Attempt."""
     attempt_id = require_entity_id(attempt_id)
     content = _content(content)
     no_progress_timeout_seconds = (_positive(no_progress_timeout_seconds, "no_progress_timeout_seconds")
                                    if no_progress_timeout_seconds is not None
                                    else DEFAULT_NO_PROGRESS_TIMEOUT_SECONDS)
-    # Polling is never implicitly disabled: M2-04 needs one bounded,
-    # low-frequency observation cadence even when the author omitted policy.
+    # Polling is never implicitly disabled: M2-04 needs one bounded, low-frequency observation cadence even when the author omitted policy.
     poll_interval_seconds = (_positive(poll_interval_seconds, "poll_interval_seconds")
                              if poll_interval_seconds is not None
                              else DEFAULT_POLL_INTERVAL_SECONDS)

@@ -1,9 +1,4 @@
-"""M5-01 Harness/Provider capability discovery and Attempt snapshots.
-
-The registry is an append-only projection over the existing event store.  Probe
-code accepts no credentials, reads no environment variables, and the oMLX
-transport is restricted to an unauthenticated loopback HTTP endpoint.
-"""
+"""Harness/Provider capability discovery and Attempt snapshots."""
 
 from __future__ import annotations
 
@@ -33,30 +28,14 @@ HEALTH_STATES = frozenset({"healthy", "unhealthy", "unknown", "unsupported"})
 CAPABILITY_STATES = frozenset({"supported", "unsupported", "unknown"})
 DEFAULT_TTL_SECONDS = 300
 MAX_HARNESS_VERSION_OUTPUT_BYTES = 4096
-#: Exact Claude Code releases pinned to their verified adapter scope:
-#: ``"2.1.348 (Claude Code)"`` completed E1-E8 contract verification with
-#: real/mock separation (sections 12.74/12.75); ``"2.1.353 (Claude Code)"``
-#: completed direct-CLI E1/E2 discovery (section 12.76), isolated/main-project
-#: real worker smoke and Phase-2 exact usage collection (sections 12.81/12.82),
-#: and full formal-member E1-E8 equivalence verification in an isolated project
-#: with real/mock separation and zero protocol drift (section 12.87).  Unlisted
-#: versions (including bare numeric strings such as ``"2.1.348"`` /
-#: ``"2.1.353"``, future releases, prefixes, wildcards, or additional suffixes)
-#: fail closed as ``unsupported`` even when observed; Skill/protocol validation
-#: remains required (:data:`CLAUDE_CONTRACT_REQUIRES_SKILL`) and
-#: ``event_stream`` / ``prompt_ack`` stay ``"unknown"``.
+# Exact Claude Code releases pinned to their verified adapter scope.
 CLAUDE_COMPATIBLE_VERSIONS: frozenset[str] = frozenset({
     "2.1.348 (Claude Code)",
     "2.1.353 (Claude Code)",
 })
-#: A contract version alone is insufficient: skill discovery must also pass.
-#: (Kept as an explicit named requirement for the P3 contract review.)
+# A contract version alone is insufficient: skill discovery must also pass.
 CLAUDE_CONTRACT_REQUIRES_SKILL = True
-#: Exact Antigravity releases independently verified against the adapter
-#: contract (E1-E8).  Unlisted versions stay ``unsupported`` even when
-#: observed; skill discovery remains required and ``usage_projection`` tracks
-#: :data:`teamcraft.agy_usage._PRODUCTION_VERIFIED` (``supported`` when open,
-#: ``unsupported`` while false).
+# Exact Antigravity releases independently verified against the adapter contract (E1-E8).
 AGY_COMPATIBLE_VERSIONS: frozenset[str] = frozenset({"1.6.0"})
 AGY_CONTRACT_REQUIRES_SKILL = True
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+:-]{0,199}\Z")
@@ -67,11 +46,7 @@ _RESERVED_LOCAL_PROVIDER_NAMES = frozenset({
 })
 _SAFE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+:/()-]{0,199}\Z")
 _VERSION_DIAGNOSTIC = re.compile(r"(?:warning|warn|error|platformerror)\b", re.I)
-#: Scan untrusted metadata for credential-shaped *fields* and *text*.  The
-#: bare ``key`` alternative is boundary-anchored so ordinary words such as
-#: "monkey" are not mistaken for credential material; ``password:hunter2``,
-#: ``api_key=...``, ``Authorization: Basic ...``, URL userinfo, Bearer tokens
-#: and ``sk-`` keys are all rejected before anything can be persisted.
+# Scan untrusted metadata for credential-shaped *fields* and *text*.
 _CREDENTIAL_NAMES = (
     r"api[_-]?key|apikey|authorization|bearer|password|passwd|secret|token|"
     r"ssh|iam|credential"
@@ -236,9 +211,7 @@ class CapabilitySnapshot:
 
 
 def _default_process_runner(argv: Sequence[str], cwd: str, timeout: float) -> tuple[int, str]:
-    # Harness version probes must not consult the user's config, logs, cache,
-    # credentials, or proxy settings.  A fresh HOME/XDG scope also gives tools
-    # such as OpenCode a writable log location without touching user state.
+    # Harness version probes must not consult the user's config, logs, cache, credentials, or proxy settings.
     with tempfile.TemporaryDirectory(prefix="teamcraft-harness-probe-") as home:
         root = Path(home)
         config, data, cache = root / "config", root / "data", root / "cache"
@@ -279,13 +252,7 @@ def _is_regular_non_symlink(path: Path) -> bool:
 
 
 def _claude_skill_valid(root: Path) -> bool:
-    """Verify the managed ``.claude/skills/teamcraft-ceo`` Skill and protocol.
-
-    Never falls back to ``.agents/``.  Every path component through
-    ``SKILL.md``, ``references/CEO_PROTOCOL.md``, and
-    ``references/protocol.manifest.json`` must be a real directory/regular
-    file (never a symlink) and pass :func:`ceo_protocol.discover_protocol`.
-    """
+    """Verify the managed ``.claude/skills/teamcraft-ceo`` Skill and protocol."""
     claude_dir = root / ".claude"
     skills_dir = claude_dir / "skills"
     skill_dir = skills_dir / "teamcraft-ceo"
@@ -326,19 +293,7 @@ def _bounded_version(output: str) -> str | None:
 
 def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner | None = None,
                   clock: Clock | None = None, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> CapabilitySnapshot:
-    """Probe one local harness into a capability snapshot.
-
-    Both ``claude`` and ``agy`` run only the bounded ``<executable> --version``
-    observation (via ``runner`` or :func:`_default_process_runner` with a 5 s
-    timeout, isolated temporary HOME/XDG, minimal environment, and bounded
-    output) plus project Skill/protocol checks.  Observing a version never
-    claims support on its own: health stays ``unsupported`` unless the exact
-    observed version is listed in the harness's compatible contract registry
-    (pinned exact releases for Claude and Antigravity) and Skill/protocol
-    validation passes.
-    Unmeasured ``event_stream`` and ``prompt_ack`` capabilities stay
-    ``unknown``.
-    """
+    """Probe one local harness into a capability snapshot."""
 
     name = str(_safe_name(name, "harness"))
     if ttl_seconds <= 0:
@@ -347,10 +302,7 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
     if name in {"claude", "agy"}:
         root = Path(project_root).resolve()
         run = runner or _default_process_runner
-        # Default probes run with a minimal sanitized PATH.  Resolve the
-        # executable against the caller's PATH first so user-local installs
-        # (for example ~/.local/bin/agy) stay discoverable without leaking
-        # any environment into the child process.
+        # Default probes run with a minimal sanitized PATH.
         executable = (shutil.which(name) or name) if runner is None else name
         code, output = run((executable, "--version"), str(root), 5.0)
         version = _bounded_version(output) if code == 0 else None
@@ -378,8 +330,7 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
             reason = "ok"
         else:
             reason = "adapter_pending_version_seen"
-        # Contract is required for health; observation alone never upgrades it,
-        # and ack/event capabilities are deliberately left unmeasured.
+        # Contract is required for health; observation alone never upgrades it, and ack/event capabilities are deliberately left unmeasured.
         health = "healthy" if contract_ok else "unsupported"
         discovery = {
             "skill_rules": "supported" if skill else "unsupported",
@@ -431,9 +382,7 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
     if code == 0 and version is not None:
         health, reason = "healthy", "ok"
     elif code == 0:
-        # Exit 0 proves the executable ran, NOT that its version is
-        # identifiable.  Match the Claude path: unparsable version is
-        # unhealthy rather than "healthy with unknown version".
+        # Exit 0 proves the executable ran, NOT that its version is identifiable.
         health, reason = "unhealthy", "version_unparsable"
     elif code == 127:
         health, reason = "unhealthy", "executable_missing"
@@ -448,13 +397,7 @@ def probe_harness(name: str, project_root: str | Path, *, runner: ProcessRunner 
 
 
 def _validated_loopback_base(base_url: str):
-    """Validate the shared oMLX transport constraints and return the URL parts.
-
-    Literal addresses only: accepting ``localhost`` would make the trust
-    decision depend on mutable hosts/DNS resolution.  Only plain http without
-    userinfo/query/fragment is allowed, so a probe can never be steered at a
-    credential-bearing or non-loopback endpoint.
-    """
+    """Validate the shared oMLX transport constraints and return the URL parts."""
 
     try:
         parsed = urlsplit(base_url)
@@ -495,14 +438,7 @@ def _loopback_chat_url(base_url: str) -> str:
 
 
 class _RefuseRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Reject every redirect so a loopback probe cannot be steered off-host.
-
-    urllib follows 3xx responses by default, which would let a loopback
-    endpoint hand the probe to an arbitrary external URL.  Refusing at the
-    redirect hook keeps every request on the already-validated loopback
-    origin; the resulting ``HTTPError`` is reported as a plain probe failure
-    by :func:`_default_http_get`.
-    """
+    """Reject every redirect so a loopback probe cannot be steered off-host."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise urllib.error.HTTPError(
@@ -512,12 +448,7 @@ class _RefuseRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def _default_http_get(url: str, timeout: float) -> tuple[int, bytes]:
     request = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
-    # A provider health probe must not inherit HTTP(S)_PROXY/NO_PROXY or any
-    # authentication behavior from the host environment.  The endpoint is
-    # already constrained to loopback; this explicit empty ProxyHandler keeps
-    # urllib from consulting ambient proxy configuration on the request path.
-    # The redirect handler is deliberately restrictive: a loopback service
-    # must never be able to redirect the probe to a non-loopback origin.
+    # A provider health probe must not inherit HTTP(S)_PROXY/NO_PROXY or any authentication behavior from the host environment.
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _RefuseRedirectHandler())
     try:
@@ -530,13 +461,7 @@ def _default_http_get(url: str, timeout: float) -> tuple[int, bytes]:
 
 
 def _default_http_post(url: str, body: bytes, timeout: float) -> tuple[int, bytes]:
-    """POST a bounded JSON body to an already-validated loopback URL.
-
-    Deliberately separate from :func:`_default_http_get`: the inference probe
-    sends a JSON request body and classifies timeouts distinctly from a
-    disconnected service.  No Authorization header, no ambient proxy, and the
-    same redirect-refusal guarantee apply.
-    """
+    """POST a bounded JSON body to an already-validated loopback URL."""
 
     request = urllib.request.Request(
         url, data=body, method="POST",
@@ -611,28 +536,18 @@ def probe_omlx(base_url: str = "http://127.0.0.1:8000/v1", *, provider_name: str
                 TypeError, ValueError, ValidationError):
             models, version = (), None
             health, reason = "unhealthy", "invalid_response"
-    # A read-only /v1/models fetch establishes catalog readability only.  It
-    # cannot prove that the service accepts an inference request, so that
-    # capability stays "unknown" rather than being inferred from a GET.
+    # A read-only /v1/models fetch establishes catalog readability only.
     return CapabilitySnapshot("provider", provider_name, version, "openai_compatible", models,
         {"model_catalog": "supported" if health == "healthy" else "unknown"},
         {"inference_request": "unknown", "event_stream": "unsupported", "prompt_ack": "unsupported"},
         health, reason, url, _iso(observed), _iso(observed + timedelta(seconds=ttl_seconds)))
 
 
-#: The only request this probe is allowed to send.  A fixed single-turn prompt
-#: keeps the inference evidence narrow: it proves a chat completion round-trip
-#: returned usable content, not model quality or task capability.
+# The only request this probe is allowed to send.
 _INFERENCE_PROMPT = "Reply with the single word OK."
-#: Completion budget for the probe.  Reasoning models spend tokens on private
-#: ``reasoning_content`` before emitting ``message.content``, so a tiny budget
-#: can make a healthy service look empty (``finish_reason="length"`` with
-#: ``content=null``).  512 tokens is still a bounded probe but leaves room for
-#: a short reasoning preamble plus the one-word answer.
+# Completion budget for the probe.
 INFERENCE_PROBE_MAX_TOKENS = 512
-#: Wall-clock budget for the single probe request.  Loopback cold starts were
-#: measured at 24-32s when the model is not resident, so the previous 30s
-#: default raced the service's own warm-up and produced spurious timeouts.
+# Wall-clock budget for the single probe request.
 INFERENCE_PROBE_TIMEOUT_SECONDS = 90.0
 
 
@@ -650,28 +565,12 @@ def probe_omlx_inference(base_url: str = "http://127.0.0.1:8000/v1", *, model: s
                          poster: HttpPoster | None = None, clock: Clock | None = None,
                          ttl_seconds: int = DEFAULT_TTL_SECONDS,
                          timeout: float = INFERENCE_PROBE_TIMEOUT_SECONDS) -> CapabilitySnapshot:
-    """Probe one real chat completion on an unauthenticated loopback oMLX.
-
-    ``inference_request`` is declared ``supported`` ONLY when a real POST to
-    ``/chat/completions`` returns HTTP 200 with a JSON object whose first
-    choice carries a non-blank ``message.content``.  Catalog readability
-    (:func:`probe_omlx`) deliberately remains a separate, weaker observation.
-    Credential-shaped model identifiers are refused before any request; a
-    credential-shaped response is failed closed as ``invalid_response``.
-
-    The request uses :data:`INFERENCE_PROBE_MAX_TOKENS` and defaults to
-    :data:`INFERENCE_PROBE_TIMEOUT_SECONDS` so reasoning models and cold starts
-    are measured rather than truncated.  A reasoning-only completion still
-    stays ``empty_content``/``unhealthy``: a larger budget relaxes the probe's
-    resource limits, never its support criteria.
-    """
+    """Probe one real chat completion on an unauthenticated loopback oMLX."""
 
     if ttl_seconds <= 0:
         raise ValidationError("ttl_seconds must be positive")
     provider_name = _validate_local_provider_name(provider_name)
-    # Validate the model before touching the network.  ``_safe_name`` applies
-    # both the bounded-identifier rule and the existing secret detector, so a
-    # credential-shaped model can never be echoed into a snapshot.
+    # Validate the model before touching the network.
     model = str(_safe_name(model, "model"))
     url = _loopback_chat_url(base_url)
     observed = _now(clock)
@@ -710,18 +609,14 @@ def probe_omlx_inference(base_url: str = "http://127.0.0.1:8000/v1", *, model: s
                 content = message.get("content")
                 reasoning = message.get("reasoning_content")
                 if isinstance(content, str) and content.strip():
-                    # Only the declared content is untrusted text we would
-                    # acknowledge; usage keys such as ``prompt_tokens`` are
-                    # counters, not credentials, so the whole document is not
-                    # scanned here.
+                    # Only the declared content is untrusted text we would acknowledge.
                     _reject_secrets(content, "omlx.inference.content")
                     health, reason = "healthy", "ok"
                     capabilities = {"inference_request": "supported"}
                 elif (content is None
                       or (isinstance(content, str) and not content.strip())) \
                         and isinstance(reasoning, str) and reasoning.strip():
-                    # A reasoning-only completion: the service answered, but
-                    # no usable content exists.  This is NOT inference support.
+                    # A reasoning-only completion: the service answered, but no usable content exists.
                     reason = "empty_content"
                 else:
                     reason = "invalid_response"
@@ -890,9 +785,7 @@ def record_capability_probe(conn: storage.TeamCraftConnection, project_id: str,
     payload = {"schema_version": 1, "snapshot": snapshot.payload(),
                "snapshot_digest": snapshot.snapshot_digest}
     _reject_secrets(payload)
-    # Snapshot digests are project-independent, so scope the deterministic
-    # event ID by project: the SAME snapshot recorded in two projects must
-    # produce two distinct events instead of conflicting on one global ID.
+    # Snapshot digests are project-independent, so scope the deterministic event ID by project.
     scoped = hashlib.sha256(
         f"{project_id}\0{snapshot.snapshot_digest}".encode("utf-8")
     ).hexdigest()

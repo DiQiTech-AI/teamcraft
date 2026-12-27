@@ -1,31 +1,4 @@
-"""M1-07 Core Runtime Command Service boundary for teamctl.
-
-This is the single authoritative path for runtime state in TeamCraft 2.0
-(CEO gate A/B): the CLI's team/member state lives ONLY in
-``.teamcraft/teamcraft.db`` (schema v8).  There is deliberately NO JSON
-authority, no dual write, no import, no cutover marker, and no rollback:
-``fresh_start`` keeps failing closed (bytes preserved) on any non-empty
-legacy ``state.json`` it finds.
-
-Responsibilities:
-
-* ``open_runtime`` — the only entry point: runs ``fresh_start`` readiness
-  (migrate + verify + reopen) and returns a live connection;
-* ``team_view``/``sync_state`` — the frozen compatibility dict view
-  (``version/team_id/project_root/herdr_session/created_at/members``) and a
-  transactional synchroniser that persists member facts AND maintains the
-  domain Task/Attempt/Session lineage AND appends events in ONE
-  ``BEGIN IMMEDIATE`` transaction per operation;
-* stage commands — every persistent Herdr side effect (pane split / agent
-  start / agent prompt) is modelled as a durable ``commands`` row claimed
-  BEFORE the effect runs (CEO gate C).  Confirmation requires a still-valid
-  leader lease (CEO gate D): a stale leader can never commit success; its
-  command is recorded UNKNOWN and must be reconciled from external facts.
-
-This module never invokes Herdr: effect I/O stays in the CLI layer, which
-calls back into these primitives.  Tests drive it with temp directories and
-synthetic data only.
-"""
+"""Core Runtime Command Service boundary for teamctl."""
 
 from __future__ import annotations
 
@@ -71,9 +44,7 @@ class _RuntimeStorage:
     @contextlib.contextmanager
     def transaction(self, conn: TeamCraftConnection, *, immediate: bool = True,
                     clock: Any = None) -> Iterator[TeamCraftConnection]:
-        # teamctl bundles sync_state with lease checks and command confirmation.
-        # Capture only projects enqueued by this write, then release the lock
-        # before opening any ledger. Rollback skips the drain entirely.
+        # Teamctl bundles sync_state with lease checks and command confirmation.
         with _storage.transaction(conn, immediate=immediate) as gated:
             start = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
             yield gated
@@ -94,30 +65,27 @@ RUNTIME_DIRNAME = fresh_start.RUNTIME_DIRNAME
 DATABASE_FILENAME = storage.DEFAULT_DATABASE_FILENAME
 STATE_VERSION = 1
 TERMINAL_PHASES = frozenset({"completed", "released"})
-#: The frozen member-phase vocabulary of the CLI contract.  The authoritative
-#: store refuses vocabulary drift instead of silently persisting a phase no
-#: reader understands.
+# The frozen member-phase vocabulary of the CLI contract.
 MEMBER_PHASES = frozenset({
     "reserved", "split_requested", "split_ambiguous", "pane_created",
     "start_requested", "start_ambiguous", "agent_started",
     "prompt_submitting", "prompt_ambiguous", "prompt_submitted",
     "prompt_skipped", "completed", "released",
 })
-#: Phases that mean "an external effect may already have happened and was
-#: not confirmed" — the CLI maps these to their *_ambiguous spellings.
+# Phases that mean "an external effect may already have happened and was not confirmed" — the CLI maps these to their *_ambiguous spellings.
 AMBIGUOUS_SUFFIX = "_ambiguous"
 
-#: Member lifecycle phases whose arrival means a dispatch attempt exists.
+# Member lifecycle phases whose arrival means a dispatch attempt exists.
 _ATTEMPT_PHASES = frozenset({
     "split_requested", "split_ambiguous", "pane_created", "start_requested",
     "start_ambiguous", "agent_started", "prompt_submitting",
     "prompt_ambiguous", "prompt_submitted", "prompt_skipped",
 })
 
-#: Member live_state vocabulary -> sessions.state vocabulary (M1-04 8.2-4).
+# Member live_state vocabulary -> sessions.state vocabulary.
 _LIVE_TO_SESSION = {
     "working": "working",
-    "blocked": "working",   # alive and engaged, not idle
+    "blocked": "working",  # Alive and engaged, not idle
     "idle": "idle",
     "done": "idle",
     "unknown": "unknown",
@@ -190,12 +158,7 @@ def connect_runtime(
 
 @contextlib.contextmanager
 def _tx(conn: TeamCraftConnection) -> Iterator[TeamCraftConnection]:
-    """Durability gate composed with any outer open transaction (CEO fix).
-
-    Mirrors :func:`teamcraft.domain._tx`: callers (including teamctl's own
-    bundling and tests) may hold an outer ``storage.transaction``; the body
-    then joins it instead of nesting a BEGIN SQLite forbids.
-    """
+    """Durability gate composed with any outer open transaction (CEO fix)."""
 
     if conn.in_transaction:
         yield conn
@@ -210,20 +173,11 @@ def _utc_iso(clock: Any = None) -> str:
     return __import__("datetime").datetime.now(timezone.utc).isoformat()
 
 
-# ---------------------------------------------------------------------------
-# compatibility dict view (frozen shape of the former JSON state)
-# ---------------------------------------------------------------------------
+# Compatibility dict view (frozen shape of the former JSON state)
 
 
 def _compat_epoch(value: Any, field: str) -> int:
-    """Read legacy epoch or Core ISO timestamps into the frozen CLI shape.
-
-    ``members`` originated as a compatibility table whose timestamps were
-    integer epochs.  Newer Core operations share the row and use the normal
-    UTC ISO representation used by the domain schema.  SQLite accepts both
-    despite the column's INTEGER affinity, so the compatibility reader must
-    normalize either representation rather than failing after a Core update.
-    """
+    """Read legacy epoch or Core ISO timestamps into the frozen CLI shape."""
 
     try:
         return int(value)
@@ -387,11 +341,7 @@ def _project_id_for_command(conn: TeamCraftConnection, command_id: str) -> str:
             conn, member, str(task_id) if task_id is not None else None,
         )
 
-    # Recovery Commands are Task scoped and deliberately carry no member in
-    # their payload.  Bind them through the evidence Task, while still
-    # requiring that Task to belong to this runtime's project.  This is a
-    # scope derivation only; the caller's lease is independently rechecked by
-    # the guarded command operation.
+    # Recovery Commands are Task scoped and deliberately carry no member in their payload.
     if (
         not str(row[0]).startswith("recovery.")
         or not isinstance(task_id, str)
@@ -414,21 +364,12 @@ def _project_id_for_command(conn: TeamCraftConnection, command_id: str) -> str:
     return runtime_project
 
 
-# ---------------------------------------------------------------------------
-# transactional sync: members + lineage + events in ONE write transaction
-# ---------------------------------------------------------------------------
+# Transactional sync: members + lineage + events in ONE write transaction
 
 
 def sync_state(conn: TeamCraftConnection, state: dict[str, Any],
                *, clock: Any = None) -> None:
-    """Persist the compatibility dict authoritatively in one transaction.
-
-    The dict is the CLI's working copy; this function is the ONLY writer.
-    It upserts team meta (team identity is immutable once set), upserts
-    every member row, and maintains Task/Attempt/Session lineage plus
-    ``member.*`` events atomically — a crash anywhere leaves either the old
-    or the new full picture, never a partial one.
-    """
+    """Persist the compatibility dict authoritatively in one transaction."""
 
     session = state.get("herdr_session")
     if not isinstance(session, dict):
@@ -492,8 +433,7 @@ def sync_state(conn: TeamCraftConnection, state: dict[str, Any],
             before = _member_view(existing[name]) if name in existing else None
             _sync_member(conn, state, member, before, clock=clock)
         for vanished in sorted(set(existing) - set(state.get("members", {}))):
-            # Deletion is not part of the frozen lifecycle; refuse silently
-            # dropping durable history from the authoritative store.
+            # Deletion is not part of the frozen lifecycle; refuse silently dropping durable history from the authoritative store.
             raise RuntimeAdapterError(
                 f"member {vanished!r} cannot disappear from authoritative state"
             )
@@ -612,13 +552,7 @@ def _member_native_session_id(agent_session: Any) -> str | None:
 def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
                      member: dict[str, Any], before: dict[str, Any] | None,
                      *, clock: Any) -> None:
-    """Task/Attempt/Session relations, best-effort-conservative.
-
-    Every step is conditional on the CURRENT domain status: nothing here
-    forces an illegal transition; an unavailable lineage step is skipped
-    rather than fabricating history (the member rows and events remain the
-    compatibility source, the lineage is the M1-04 audit overlay).
-    """
+    """Task/Attempt/Session relations, best-effort-conservative."""
 
     name = str(member["name"])
     project_id = project_id_for_root(conn, str(state["project_root"]))
@@ -694,8 +628,6 @@ def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
             and set(recorded_ownership) != set(desired_ownership)
         ):
             # Existing Task ownership is immutable through the domain API.
-            # A reserved member may reorder the exact same claims, but it may
-            # never silently widen or narrow the Task's authority.
             raise RuntimeAdapterError(
                 f"member {member.get('name')!r} ownership differs from "
                 f"existing Task {task.id}; refusing unauthorized mutation"
@@ -774,15 +706,13 @@ def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
                         domain.observe_session(conn, str(member["session_id"]),
                                              live, clock=clock)
                     except IllegalTransitionError:
-                        pass  # liveness never resumes by assumption
+                        pass  # Liveness never resumes by assumption
         attempt = domain.get_attempt(conn, attempt_id)
         if attempt.status == "created" and phase == "start_requested":
             domain.transition_attempt(conn, attempt_id, "start", clock=clock)
             attempt = domain.get_attempt(conn, attempt_id)
         if attempt.status == "starting" and phase == "agent_started":
-            # Spawned is enough for the historical slot transition, but not
-            # evidence of work. M2-04 alone emits attempt.executing after a
-            # verified working observation.
+            # Spawned is enough for the historical slot transition, but not evidence of work.
             domain.transition_attempt(conn, attempt_id, "activated", clock=clock)
         if attempt.status == "active" and phase.endswith(AMBIGUOUS_SUFFIX):
             domain.transition_attempt(conn, attempt_id, "runtime_lost",
@@ -796,16 +726,9 @@ def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
                 domain.transition_attempt(conn, attempt_id, "abandon",
                                         clock=clock)
             elif attempt.status == "unknown":
-                # A member phase is not external proof. UNKNOWN may only be
-                # settled by the fenced recovery API after reconciliation.
+                # A member phase is not external proof.
                 pass
-            # ``sync_state`` writes the complete member snapshot on every
-            # operation.  A historical completed member therefore appears
-            # again when a later Attempt for the same Task is reserved.  Only
-            # the transition into ``completed`` may advance the Task, and it
-            # must still refer to the Task's latest Attempt.  Otherwise an old
-            # member could report the newly-created retry done before it has
-            # even started.
+            # ``sync_state`` writes the complete member snapshot on every operation.
             entered_completed = (
                 phase == "completed"
                 and (before is None or before.get("phase") != "completed")
@@ -829,13 +752,7 @@ def _maintain_lineage(conn: TeamCraftConnection, state: dict[str, Any],
 
 
 def _discover_member_protocol(state: dict[str, Any], member: dict[str, Any]):
-    """Return the current immutable CEO protocol snapshot for new Attempts.
-
-    The member ``kind`` selects the installed Skill tree
-    (``codex``/``opencode`` -> ``.agents``, ``claude`` -> ``.claude``); the
-    protocol version/hash contract is identical for every harness, and an
-    unknown kind remains a fail-closed ``NEEDS_HUMAN`` condition.
-    """
+    """Return the current immutable CEO protocol snapshot for new Attempts."""
     if member.get("role") != "ceo":
         return None
     try:
@@ -847,12 +764,7 @@ def _discover_member_protocol(state: dict[str, Any], member: dict[str, Any]):
 
 
 def _verify_member_protocol(state: dict[str, Any], member: dict[str, Any], attempt: Any) -> None:
-    """Fail closed before further lifecycle progress if a CEO pin is absent or changed.
-
-    Verification re-discovers through the member's harness root, so a Claude
-    CEO Attempt is checked against the managed ``.claude`` copy with the same
-    no-relaxation pin semantics as Codex/OpenCode.
-    """
+    """Fail closed before further lifecycle progress if a CEO pin is absent or changed."""
     if member.get("role") != "ceo":
         return
     if not attempt.protocol_version or not attempt.protocol_hash:
@@ -871,14 +783,7 @@ def _verify_member_protocol(state: dict[str, Any], member: dict[str, Any], attem
 
 def prepare_ceo_bootstrap(conn: TeamCraftConnection, state: dict[str, Any],
                           member: dict[str, Any], *, clock: Any = None) -> dict[str, Any] | None:
-    """Create the one-time project challenge for the canonical CEO prompt.
-
-    A repeated/unknown bootstrap is refused. ``None`` is returned only after a
-    initialized record accepted by the current receipt policy exists. With
-    the temporary ``assumed_default`` mode, the bootstrap challenge is still
-    required and acceptance is recorded only after successful prompt
-    submission plus a live-session identity recheck.
-    """
+    """Create the one-time project challenge for the canonical CEO prompt."""
     if member.get("role") != "ceo":
         return None
     project_id = _project_id_for_member(conn, str(member["name"]), member.get("task_id"))
@@ -1000,9 +905,7 @@ def require_ceo_initialized(
         raise RuntimeAdapterError(str(exc)) from exc
 
 
-# ---------------------------------------------------------------------------
-# M4-02 workspace routing: writable developers into their own worktrees
-# ---------------------------------------------------------------------------
+# Workspace routing: writable developers into their own worktrees
 
 
 def _workspace_member_row(conn: TeamCraftConnection, member: str) -> tuple[str, bool, str | None, str | None]:
@@ -1046,21 +949,7 @@ def route_member_workspace(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Deliver/adopt the execution workspace for one member (M4-02 routing).
-
-    * **read-only members stay on the project root** and receive NO writable
-      worktree — no allocation is recorded for them at all;
-    * a writable member is routed into ITS OWN isolated worktree and branch
-      (``<root>/.teamcraft/worktrees/<attempt-id>`` and
-      ``tc/<task-id>/<attempt-id>``) delivered through
-      :func:`teamcraft.worktrees.allocate_attempt_worktree`; two writable
-      members therefore never share an uncommitted workspace.
-
-    The routed ``cwd`` is RETURNED, not silently written into the member row:
-    :func:`sync_state` remains the single authoritative writer of members, so
-    the CLI carries ``cwd`` through the compatibility state dict on the next
-    sync.  Restart/retry re-routes adopt only the exact recorded identity.
-    """
+    """Deliver/adopt the execution workspace for one member."""
 
     role, read_only, task_id, attempt_id = _workspace_member_row(conn, member)
     root = _runtime_root(conn)
@@ -1089,13 +978,7 @@ def mark_member_workspace_cleanable(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Safely transition the member's allocated worktree toward CLEANABLE.
-
-    All safety lives in :func:`teamcraft.worktrees.mark_worktree_cleanable`
-    (terminal Attempt, exact identity, completely clean workspace); read-only
-    members have no writable worktree and are refused here.  NOTHING is
-    deleted — CLEANABLE is a durable marker consumed by later milestones.
-    """
+    """Safely transition the member's allocated worktree toward CLEANABLE."""
 
     role, read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only:
@@ -1142,9 +1025,7 @@ def member_workspace_status(
             "worktree": view}
 
 
-# ---------------------------------------------------------------------------
-# M4-06 integration conflict detection + evidence-gated safe cleanup
-# ---------------------------------------------------------------------------
+# Integration conflict detection + evidence-gated safe cleanup
 
 
 _INTEGRATION_DTO_KEYS = frozenset({
@@ -1172,12 +1053,7 @@ def _integration_status_dto(status: delivery.IntegrationStatus) -> dict[str, Any
 
 
 def _integration_status_dto_from_record(payload: Any) -> dict[str, Any]:
-    """Map a persisted ``integration_check`` payload onto the SAME DTO shape.
-
-    The first read (no recorded row yet) and later reads (latest recorded row)
-    must hand callers one identical schema; storage-only markers such as
-    ``schema_version`` and ``source_task_id`` stay internal.
-    """
+    """Map a persisted ``integration_check`` payload onto the SAME DTO shape."""
 
     required = {
         "attempt_id", "branch", "conflict_files", "integration_required",
@@ -1247,12 +1123,7 @@ def member_integration_check(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Detect base drift / merge conflicts for the member's workspace.
-
-    Read-only Git plumbing plus one digest-keyed ``integration_check`` audit
-    fact.  Conflicts are only ever REPORTED — this never merges, rebases, or
-    overwrites anything.
-    """
+    """Detect base drift / merge conflicts for the member's workspace."""
 
     role, read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only:
@@ -1274,11 +1145,7 @@ def member_integration_ensure(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Detection + the explicit idempotent integration Task when required.
-
-    Same facts, never the effect: repeated calls return the SAME integration
-    Task (``created=False``); when nothing is required no Task appears.
-    """
+    """Detection + the explicit idempotent integration Task when required."""
 
     role, read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only:
@@ -1304,13 +1171,7 @@ def member_integration_status(
     *,
     run_git: Any = None,
 ) -> dict[str, Any]:
-    """Read-only integration facts for one member (never appends an Event).
-
-    Returns the latest recorded ``integration_check`` row when one exists;
-    otherwise it computes a live DETECTION snapshot with ``audit=False``.
-    Both paths return the identical DTO schema, and neither mutates storage:
-    durable observations belong to explicit ``integration-check``/``ensure``.
-    """
+    """Read-only integration facts for one member (never appends an Event)."""
 
     role, read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only or attempt_id is None:
@@ -1369,14 +1230,7 @@ def member_workspace_cleanup(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Evidence-gated release of the member's CLEANABLE worktree (M4-06).
-
-    Only a CLEANABLE workspace whose delivery Task is DONE on a current,
-    complete evidence chain and exact Git identity is ever removed; dirty,
-    unmerged, unknown, or mismatched scenes are refused (with durable audit)
-    and PRESERVED.  Branches and commits outlive the workspace; replays
-    converge onto the single CLEANED fact.
-    """
+    """Evidence-gated release of the member's CLEANABLE worktree."""
 
     role, read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only:
@@ -1413,9 +1267,7 @@ def member_workspace_cleanup_reconcile(
     return {"member": member, "role": role, **result}
 
 
-# ---------------------------------------------------------------------------
-# M4-03 worktree verifier: pinned profile execution inside the Attempt worktree
-# ---------------------------------------------------------------------------
+# Worktree verifier: pinned profile execution inside the Attempt worktree
 
 
 def member_attempt(conn: TeamCraftConnection, member: str) -> tuple[str, str]:
@@ -1462,15 +1314,7 @@ def verify_member_workspace(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Run ONE approved verifier profile in the member's OWN worktree (M4-03).
-
-    Read-only members have no writable worktree and are refused; every safety
-    rule (finished Attempt + completed WorkerReport + VERIFYING task, exact
-    registered identity, Diff Gate before/after, pinned cwd/env/timeout/argv,
-    bounded artifact under the configured artifact root, one settled verdict
-    per Attempt+profile) lives in
-    :func:`teamcraft.verification.run_worktree_verifier`.
-    """
+    """Run ONE approved verifier profile in the member's OWN worktree."""
 
     role, read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only:
@@ -1498,7 +1342,7 @@ def run_member_workspace_verifier_suite(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Run the approved P0 profile suite in the member's worktree (M4-03)."""
+    """Run the approved P0 profile suite in the member's worktree."""
 
     role, read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only:
@@ -1553,7 +1397,7 @@ def configure_project_verifier_profile(
     enabled: bool = True,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Approve one verifier profile argv for the member's project (M4-03)."""
+    """Approve one verifier profile argv for the member's project."""
 
     _role, _read_only, task_id, _attempt_id = _workspace_member_row(conn, member)
     project_id = _project_id_for_member(conn, member, task_id)
@@ -1562,20 +1406,6 @@ def configure_project_verifier_profile(
         timeout_seconds=timeout_seconds, actor=actor,
         idempotency_key=idempotency_key, lease=lease, enabled=enabled,
         clock=clock)
-
-
-# ---------------------------------------------------------------------------
-# M4-04 local delivery: Commit/Diff evidence, ship evidence, local-only approval
-# ---------------------------------------------------------------------------
-#
-# Thin, member-scoped surface over the :mod:`teamcraft.delivery` Core API.  All
-# safety (idempotency keys, fenced project leader leases, exact member/attempt
-# identity, base/verifier/policy drift, protected-branch refusal, report-only
-# refusal, fail-closed staleness) lives in Core; this layer only resolves the
-# member's own Task/Attempt, refuses read-only members where a WRITABLE
-# worktree is required, forwards the fence + key verbatim, and shapes durable
-# evidence into JSON-safe DTOs the CLI prints.  It NEVER pushes, merges, commits
-# on a protected branch, or builds arbitrary git argv.
 
 
 def _commit_evidence_dto(e: "delivery.CommitEvidence") -> dict[str, Any]:
@@ -1698,14 +1528,7 @@ def create_member_local_commit(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Create/adopt the local Commit on the member's OWN Attempt worktree (M4-04).
-
-    Read-only members have no writable worktree and are refused before Core is
-    touched.  Everything else — finished Attempt + WorkerReport, allocation and
-    base identity, protected ``tc/<task>/<attempt>`` branch, unowned/empty/drift
-    change sets, report-only policy, idempotency and the fenced project lease —
-    is enforced by :func:`teamcraft.delivery.create_local_commit`.
-    """
+    """Create/adopt the local Commit on the member's OWN Attempt worktree."""
 
     role, read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only:
@@ -1734,13 +1557,7 @@ def reconcile_member_commit_receipt(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Reconcile a lost/interrupted Commit receipt for one member (M4-04).
-
-    This layer binds the durable Command's kind and exact
-    project/Task/Attempt identity to the requesting member *before* entering
-    Core, so a stray ``command_id`` can never be reconciled under the wrong
-    member fence.  See :func:`teamcraft.delivery.reconcile_commit_receipt`.
-    """
+    """Reconcile a lost/interrupted Commit receipt for one member."""
 
     role, read_only, task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only:
@@ -1751,10 +1568,7 @@ def reconcile_member_commit_receipt(
         raise RuntimeAdapterError(
             f"member {member!r} has no Attempt; nothing to reconcile")
 
-    # Scope the durable Command to the member BEFORE Core is allowed to
-    # inspect Git or settle the Command.  Reconciliation can adopt a commit
-    # and confirm an UNKNOWN Command, so a post-effect identity check would
-    # report an error only after mutating another member's delivery record.
+    # Scope the durable Command to the member BEFORE Core is allowed to inspect Git or settle the Command.
     command = command_core.get_command(conn, command_id)
     if command.kind != delivery.COMMIT_COMMAND_KIND:
         raise RuntimeAdapterError(
@@ -1779,9 +1593,7 @@ def reconcile_member_commit_receipt(
         conn, command_id, lease=lease, actor=actor, reason=reason,
         run_git=run_git, clock=clock)
     evidence = result.get("commit_evidence")
-    # Core also binds its returned evidence.  Keep this defensive assertion,
-    # but it is no longer the first scope check and therefore cannot be the
-    # source of a post-effect refusal.
+    # Core also binds its returned evidence.
     if (evidence is not None
             and (evidence.attempt_id != attempt_id
                  or evidence.task_id != task_id
@@ -1805,12 +1617,7 @@ def record_member_ship_evidence(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Bind immutable ship evidence + PROPOSE local-only acceptance (M4-04).
-
-    Refusals — report-only mode, missing/failed/stale verifier, drifted commit
-    or policy, no durable commit evidence — all fail closed inside
-    :func:`teamcraft.delivery.record_ship_evidence`; nothing is written.
-    """
+    """Bind immutable ship evidence + PROPOSE local-only acceptance."""
 
     role, read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only:
@@ -1834,13 +1641,7 @@ def member_delivery_status(
     live_git: bool = True,
     run_git: Any = None,
 ) -> dict[str, Any]:
-    """Currentness view of a member's commit/ship/approval chain (M4-04 audit).
-
-    Read-only/unbound members yield an empty view.  Every durable record is
-    re-checked against LIVE facts (``live_git`` honoured); ``current=false``
-    plus ``problems`` makes staleness explicit so callers fail closed rather
-    than trusting a settled-but-stale PASS.
-    """
+    """Currentness view of a member's commit/ship/approval chain."""
 
     role, read_only, task_id, attempt_id = _workspace_member_row(conn, member)
     empty = {"member": member, "role": role, "bound": False, "task_id": None,
@@ -1880,12 +1681,7 @@ def member_ship_diff(
     ship_evidence_id: str | None = None,
     artifact_root: str | None = None,
 ) -> dict[str, Any]:
-    """Read + integrity-verify the COMPLETE diff artifact for a member (M4-04).
-
-    Without ``ship_evidence_id`` the member's own bound ship evidence is used;
-    with one, it MUST belong to the member's Attempt.  Integrity (size + digest
-    recheck) is enforced by :func:`teamcraft.delivery.read_ship_diff`.
-    """
+    """Read + integrity-verify the COMPLETE diff artifact for a member."""
 
     _role, read_only, task_id, attempt_id = _workspace_member_row(conn, member)
     if read_only or attempt_id is None or task_id is None:
@@ -1921,15 +1717,7 @@ def decide_member_local_delivery(
     run_git: Any = None,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Explicitly accept or reject local-only delivery for one member (M4-04).
-
-    The decision is bound to exactly one ship evidence that must belong to the
-    member's Attempt and project; an ``accept`` must echo the exact commit and
-    branch (enforced by Core) and is the ONLY path to DONE for a local-only
-    Task.  A ``reject`` records the decision and leaves the Task VERIFYING so a
-    fix arrives as a fresh bounded Attempt.  Stale/drifted evidence fails closed
-    inside :func:`teamcraft.delivery.approve_local_delivery`.
-    """
+    """Explicitly accept or reject local-only delivery for one member."""
 
     _role, _read_only, _task_id, attempt_id = _workspace_member_row(conn, member)
     if attempt_id is None:
@@ -1950,9 +1738,7 @@ def decide_member_local_delivery(
             "approval": _delivery_approval_dto(approval)}
 
 
-# ---------------------------------------------------------------------------
-# M4-05 direct-PR member surface
-# ---------------------------------------------------------------------------
+# Direct-PR member surface
 
 
 def prepare_member_direct_pr(
@@ -2100,9 +1886,7 @@ def member_direct_pr_status(
             "merge": _pr_merge_dto(merged) if merged is not None else None}
 
 
-# ---------------------------------------------------------------------------
-# persistent stage commands (CEO gate C: claim BEFORE the external effect)
-# ---------------------------------------------------------------------------
+# Persistent stage commands (CEO gate C: claim BEFORE the external effect)
 
 STAGE_SPLIT = "pane.split"
 STAGE_START = "agent.start"
@@ -2125,26 +1909,13 @@ def latest_stage_command(conn: TeamCraftConnection, member: str,
 def _active_brief_template(
     template_id: str, store_dir: str | Path | None = None
 ) -> templates.TaskBriefTemplate:
-    """Resolve one template id from the project-local ACTIVE config store.
-
-    ``store_dir`` makes the caller's project explicit (``launch --cwd`` MUST
-    not silently read another directory's store); when omitted the historical
-    ``resolve_store_dir()`` lookup is unchanged.
-
-    This is deliberately a read-only lookup: the store is never imported,
-    selected, or rolled back here.  Missing/invalid configuration fails closed
-    with :class:`RuntimeAdapterError`; brief *value* problems stay
-    :class:`ValidationError` so callers can tell "bad config" from "bad input"
-    while both are refused before any brief row is written.
-    """
+    """Resolve one template id from the project-local ACTIVE config store."""
 
     if store_dir is not None:
         directory = Path(store_dir).expanduser()
     else:
         directory = templates.resolve_store_dir()
-    # Read-only guarantee: probe BEFORE constructing ConfigStore, whose
-    # __init__ would otherwise create ``<store>/versions/`` under a missing
-    # store.  A failed lookup must not leave a directory behind.
+    # Read-only guarantee.
     if not directory.exists():
         raise RuntimeAdapterError(
             "no active template config: no template config store at"
@@ -2184,22 +1955,14 @@ def render_brief_template_text(
     *,
     store_dir: str | Path | None = None,
 ) -> str:
-    """Render one active template to inert text (no commands, no writes).
-
-    Exposed for the CLI's pre-flight validation: launch can prove the template
-    id and values are usable BEFORE reserving a member or touching Herdr.
-    ``store_dir`` binds that check to the resolved project (``--cwd``) instead
-    of whatever directory happens to be current.
-    """
+    """Render one active template to inert text (no commands, no writes)."""
 
     template = _active_brief_template(template_id, store_dir)
     if values is not None:
         if not isinstance(values, Mapping):
             raise ValidationError(
                 "brief values must be a mapping of placeholder to text")
-        # Defense in depth beyond the data layer's ``{{``/``}}`` check: rendered
-        # text is inert, so no value may carry ANY brace character and look
-        # like placeholder or later-directive syntax to a reader.
+        # Defense in depth beyond the data layer's ``{{``/``}}`` check.
         for key, value in values.items():
             if isinstance(value, str) and ("{" in value or "}" in value):
                 raise ValidationError(
@@ -2217,18 +1980,7 @@ def prepare_attempt_brief(
     brief_store_dir: str | Path | None = None,
     clock: Any = None,
 ) -> briefs.AttemptBrief:
-    """Create/read the full dispatch brief before a prompt Command is claimed.
-
-    ``brief_template is None`` keeps the historical content byte-for-byte: the
-    same object, the same ``json.dumps`` call, no extra keys.  An explicit
-    template id appends one inert ``brief_text`` string to that same object and
-    changes nothing else (ownership, read-only, allowed commands, task version
-    and milestone bindings remain exactly as before).  ``brief_store_dir``
-    binds rendering to the resolved project (``launch --cwd``) instead of the
-    process's current directory.  Every template error is raised here, before
-    :func:`briefs.create_attempt_brief`, so a refused template can never leave
-    a half-written brief.
-    """
+    """Create/read the full dispatch brief before a prompt Command is claimed."""
 
     row = conn.execute("SELECT task_id, attempt_id, session_id, role, responsibility, ownership_json, read_only, task FROM members WHERE name=?", (member,)).fetchone()
     if row is None or row[0] is None or row[1] is None:
@@ -2253,8 +2005,7 @@ def prepare_attempt_brief(
         from .errors import NotFoundError
         if not isinstance(exc, NotFoundError): raise
     if brief_template is not None:
-        # Explicit opt-in only; the historical no-template path above never
-        # reaches this branch and therefore gains no keys and no I/O.
+        # Explicit opt-in only; the historical no-template path above never reaches this branch and therefore gains no keys and no I/O.
         content_object["brief_text"] = render_brief_template_text(
             brief_template, brief_values, store_dir=brief_store_dir,
         )
@@ -2275,16 +2026,7 @@ def stage_claim(
     payload: dict[str, Any] | None = None,
     clock: Any = None,
 ) -> command_core.Command:
-    """Submit + claim a stage command durably, BEFORE the Herdr effect.
-
-    The idempotency key is deterministic per member/stage/sequence, so a
-    crashed caller that replays the identical request converges onto the
-    existing row (reused), while any differing replay is a loud conflict.
-    A command already in ``running`` (claim survived the crash) is adopted
-    as-is; the caller must then reconcile rather than re-execute blindly.
-    Evidence binds the review 8.2-6 pairs (task_id+task_version,
-    attempt_id+attempt_no) as required by :mod:`teamcraft.commands`.
-    """
+    """Submit + claim a stage command durably, BEFORE the Herdr effect."""
 
     payload = dict(payload or {})
     payload.setdefault("member", member)
@@ -2308,12 +2050,9 @@ def stage_claim(
     prompt_brief = None
     bound_worker = False
     if stage == STAGE_PROMPT:
-        # Legacy callers may use a generic prompt command before they have
-        # domain lineage.  Preserve that compatibility, but never pretend it
-        # is a version-bound M2-03 delivery.
+        # Legacy callers may use a generic prompt command before they have domain lineage.
         if task_id is not None and attempt_id is not None:
-        # The caller may pass the fully rendered legacy text; it is captured
-        # once and thereafter cannot be silently replaced by a later task edit.
+        # The caller may pass the fully rendered legacy text; it is captured once and thereafter cannot be silently replaced by a later task edit.
             try:
                 prompt_brief = briefs.get_attempt_brief(conn, attempt_id)
                 if (member_row and member_row[0] != "ceo"
@@ -2468,7 +2207,6 @@ def record_worker_native(
             (attempt_id,)).fetchone()
     if requested:
         # A raced terminal report may already have skipped this pending request.
-        # Collection has its own transaction and scheduler retry path.
         try:
             harness_usage.collect_terminal_usage(
                 conn, project_id, attempt_id, sessions_root=harness_usage.default_sessions_root(),
@@ -2480,12 +2218,7 @@ def record_worker_native(
 
 def record_prompt_delivery(conn: TeamCraftConnection, command_id: str, state: str, *,
                            note: str | None = None, clock: Any = None) -> bool:
-    """Record delivery facts separately from generic Command execution state.
-
-    Herdr currently exposes no authenticated target-session receipt.  Callers
-    may therefore record ``submitted`` or ``unknown`` but cannot manufacture
-    ``acknowledged`` from an idle/done observation or a prompt return.
-    """
+    """Record delivery facts separately from generic Command execution state."""
     if state not in {"pending", "sending", "submitted", "acknowledged", "unknown"}:
         raise ValidationError("unknown prompt delivery state")
     if state == "acknowledged":
@@ -2493,7 +2226,7 @@ def record_prompt_delivery(conn: TeamCraftConnection, command_id: str, state: st
     with _tx(conn):
         row = conn.execute("SELECT state FROM prompt_deliveries WHERE command_id=?", (command_id,)).fetchone()
         if row is None:
-            return False  # legacy/generic prompt has no versioned delivery row
+            return False  # Legacy/generic prompt has no versioned delivery row
         old = str(row[0])
         if old in {"submitted", "unknown", "acknowledged"} and old != state:
             raise RuntimeAdapterError("terminal/ambiguous prompt delivery requires reconciliation")
@@ -2505,7 +2238,7 @@ def recheck_prompt_binding(conn: TeamCraftConnection, command_id: str) -> None:
     """Fail closed immediately before Herdr prompt I/O on stale evidence."""
     row = conn.execute("SELECT c.payload_json, c.evidence_json, p.attempt_id, p.task_version, p.brief_digest, p.state FROM commands c JOIN prompt_deliveries p ON p.command_id=c.id WHERE c.id=?", (command_id,)).fetchone()
     if row is None:
-        return  # legacy prompt command has no M2-03 binding
+        return  # Legacy prompt command has no M2-03 binding
     try:
         payload, evidence = json.loads(str(row[0])), json.loads(str(row[1]))
     except (TypeError, json.JSONDecodeError) as exc:
@@ -2535,14 +2268,7 @@ def stage_confirm(
     result: dict[str, Any] | None = None,
     clock: Any = None,
 ) -> command_core.Command:
-    """Commit success for a claimed stage command — requires a live lease.
-
-    A stale leader raises :class:`leader.StaleLeaderError` and NOTHING is
-    committed as success; the caller must record UNKNOWN instead (the
-    external effect's real outcome is then decided by reconciliation).
-    ``evidence`` (what was observed to prove success) rides inside the
-    durable ``result_json`` because command evidence is bound at submit time.
-    """
+    """Commit success for a claimed stage command — requires a live lease."""
 
     payload = {"result": result or {}, "evidence": evidence or {}}
     with _tx(conn):
@@ -2574,16 +2300,7 @@ def stage_reconcile(
     evidence: dict[str, Any], resolved_ok: bool, note: str,
     clock: Any = None,
 ) -> command_core.Command:
-    """Close a ``running``/``unknown`` command from inspected external facts.
-
-    Reconciliation commits an AUTHORITATIVE outcome (``confirmed`` = the facts
-    prove the effect happened; ``expired`` = they prove it did not), so it
-    requires the live leader lease exactly like ``stage_confirm`` (CEO gate D,
-    M1-07 review follow-up): a stale or expired leader can never commit
-    reconciliation either.  Recording ambiguity via :func:`stage_unknown`
-    remains always permitted.  UNKNOWN never auto-retries: reconciliation
-    records, it does not re-dispatch.
-    """
+    """Close a ``running``/``unknown`` command from inspected external facts."""
 
     audit = f"{note} | evidence={json.dumps(evidence, sort_keys=True, default=str)}"
     with _tx(conn):
@@ -2613,15 +2330,7 @@ def reconcile_submitted_prompt(
     reason: str,
     clock: Any = None,
 ) -> command_core.Command:
-    """Confirm an unresolved Prompt Command from its durable delivery fact.
-
-    This reconciliation is deliberately narrower than generic stage
-    reconciliation: the exact Command must be the member's latest
-    ``agent.prompt`` Command and its version-bound delivery row must already
-    be terminal ``submitted``.  It settles transport only.  CEO initialization
-    and native Session binding are not modified, so the Scheduler gate remains
-    closed while M2-08 identity is UNKNOWN.
-    """
+    """Confirm an unresolved Prompt Command from its durable delivery fact."""
     if not isinstance(member, str) or not member:
         raise ValidationError("prompt reconciliation requires a member")
     if not isinstance(actor, str) or not actor.strip():
@@ -2693,23 +2402,14 @@ def unknown_recovery_action(conn: TeamCraftConnection, command_id: str, *, note:
     return stage_unknown(conn, command_id, note=note, clock=clock)
 
 
-# ---------------------------------------------------------------------------
-# agy operational recovery hardening: explicit, fail-closed conversation restart
-# ---------------------------------------------------------------------------
+# Agy operational recovery hardening: explicit, fail-closed conversation restart
 
 
 def prepare_agy_restart(
     conn: TeamCraftConnection,
     member: str,
 ) -> dict[str, Any]:
-    """Validate all durable preconditions for an opt-in ``agy`` restart.
-
-    Pure read-only inspection (no writes, no Herdr I/O).  Refuses non-``agy``
-    members, CEOs, terminal members/Attempts, missing/invalid/conflicting or
-    shared native conversation IDs, unresolved stage commands or prompt
-    deliveries, cloud-reserved Attempts, unclear workspace/ownership bindings,
-    and unsafe/ambiguous ``agent_args``.
-    """
+    """Validate all durable preconditions for an opt-in ``agy`` restart."""
     view = team_view(conn)
     if view is None:
         raise RuntimeAdapterError("no team runtime recorded; refusing --restart")
@@ -3034,14 +2734,7 @@ def commit_agy_restart(
     lease: leader.Lease,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Atomically commit a verified ``agy`` replacement pane/agent restart.
-
-    Requires a live project leader lease.  Confirms the restart ``agent.start``
-    command, updates ``sessions.pane_id`` / ``native_session_id`` / ``state``
-    and ``members`` pane/terminal/session facts (preserving original
-    ``agent_args_json``), and appends a durable ``member.agy_restarted`` event
-    in ONE ``BEGIN IMMEDIATE`` transaction.
-    """
+    """Atomically commit a verified ``agy`` replacement pane/agent restart."""
     if not isinstance(new_pane_id, str) or not new_pane_id:
         raise ValidationError("new_pane_id must be a non-empty string")
     if not isinstance(new_terminal_id, str) or not new_terminal_id:
@@ -3207,9 +2900,7 @@ def commit_agy_restart(
         return refreshed["members"][name]
 
 
-# ---------------------------------------------------------------------------
 # Member lifecycle closing loop (Scout report accept & unoccupied task cancel)
-# ---------------------------------------------------------------------------
 
 KIND_TASK_CANCEL_APPLIED = "task.cancel.applied"
 _OCCUPYING_ATTEMPT_STATUSES = ("created", "starting", "active", "unknown")
@@ -3240,13 +2931,7 @@ def accept_member_scout_report(
     lease: leader.Lease,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Explicit two-phase Scout report acceptance for an already-completed member.
-
-    Validates project/member/Task/latest-Attempt/Verification bindings and
-    delegates the transactional approval + ``report_accepted`` CAS directly to
-    :func:`teamcraft.verification.decide_approval` (never issuing a second
-    ``apply_task_event``).
-    """
+    """Explicit two-phase Scout report acceptance for an already-completed member."""
 
     clean_project = _require_non_blank(project_id, "project_id")
     clean_member = _require_non_blank(member_name, "member_name")
@@ -3371,19 +3056,7 @@ def cancel_unoccupied_task(
     lease: leader.Lease,
     clock: Any = None,
 ) -> dict[str, Any]:
-    """Cancel a Task that has zero occupying Attempts, under a project Leader lease.
-
-    Transaction order (CTO frozen spec §2.3):
-    1. Validate project identity, actor, reason, idempotency_key, task_id, expected_version.
-    2. Acquire write transaction and require valid project Leader lease.
-    3. Check idempotency key for exact replay (return original result) or payload conflict.
-    4. Check ALL Attempts of the Task (not only member bindings) and refuse any occupying
-       Attempt (``created``, ``starting``, ``active``, ``unknown``) with recovery guidance.
-    5. Submit and claim durable ``task.cancel.applied`` Command.
-    6. Apply ``domain.apply_task_event(conn, task_id, "user_cancel", expected_version=...)``.
-    7. Append ``task.cancelled`` audit event in the same transaction.
-    8. Confirm Command and commit.
-    """
+    """Cancel a Task that has zero occupying Attempts, under a project Leader lease."""
 
     clean_project = _require_non_blank(project_id, "project_id")
     clean_task_id = _require_non_blank(task_id, "task_id")
@@ -3576,9 +3249,7 @@ def cancel_unoccupied_task(
         }
 
 
-# ---------------------------------------------------------------------------
 # Audited direct-workspace closure & worker-report submission
-# ---------------------------------------------------------------------------
 
 KIND_WORKER_REPORT_SUBMIT = "worker.report_submit"
 

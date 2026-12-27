@@ -1,18 +1,4 @@
-"""Static resource path boundary (M3-01).
-
-PLAN §9.2-4: file access is confined to controlled paths; path traversal and
-symlink escape are rejected.  ``resolve_static_path`` is deliberately stricter
-than "the OS happened to resolve it for us":
-
-* rejects NUL bytes, absolute paths, drive letters, backslashes and any ``..``
-  segment in either raw or percent-decoded form (defense against double
-  encoding);
-* hidden/dotfile segments are refused (``.git``, ``.env`` and — importantly —
-  the ``.teamcraft`` token directory are never servable);
-* the fully ``resolve()``d target (symlinks followed) must remain inside the
-  resolved root, so a symlink pointing outside is rejected;
-* only regular files are served; directories are 404, not browsable.
-"""
+"""Static resource path boundary."""
 
 from __future__ import annotations
 
@@ -42,12 +28,7 @@ def _segments(value: str) -> list[str]:
 
 
 def resolve_static_path(root: str | os.PathLike[str], requested: str) -> Path:
-    """Resolve ``requested`` inside ``root`` or raise :class:`StaticPathError`.
-
-    The returned path is fully resolved (symlinks followed) and guaranteed to
-    be a regular file inside the resolved root.  A path that is well-formed
-    but missing raises ``ApiError`` 404 so clients get the correct semantics.
-    """
+    """Resolve ``requested`` inside ``root`` or raise:class:`StaticPathError`."""
 
     if requested is None:
         raise StaticPathError("static path must not be null")

@@ -1,61 +1,4 @@
-"""M6-04 Task Brief templates and personal preferences (M0 review 9.6 M6-04).
-
-Scope, pinned by this module and ``tests/test_templates_m604.py``:
-
-* **brief text and display only** — a template renders *plain text* for a Task
-  Brief and preferences carry only how Verifier/routing information is
-  *displayed*.  Nothing in this module creates tasks, dispatches attempts,
-  selects routes, runs commands, or touches approvals; consumers feed rendered
-  text into the existing M2-03 brief boundary (``briefs.create_attempt_brief``)
-  and read display preferences on the client side only.
-* **versioned documents** — every document pins ``schema_version`` (exactly
-  :data:`DOCUMENT_SCHEMA_VERSION`); unknown fields are refused, never ignored
-  (forward-config must not silently downgrade to "trusted later").
-* **strict import validation** — parse first, normalize, then apply: every
-  unknown key, bad identifier, out-of-range value, unbalanced placeholder, or
-  duplicate id raises before anything is stored; a refused import provably
-  leaves the store untouched.
-* **privilege fields are refused, loudly** — keys whose normalized segments hit
-  :data:`FORBIDDEN_KEY_TOKENS` (ownership/leader/lease, command/allow/exec/run/
-  shell, approval, permission/privilege, policy/risk/assurance/capability/
-  local_first, ...) raise :class:`ForbiddenFieldError` with reason code
-  ``FORBIDDEN_PRIVILEGE_FIELD`` at ANY depth.  The final merged document is
-  re-checked against the closed allowlist as defense-in-depth, so a template or
-  preference can never carry ownership, execution-allowlist, approval, or
-  routing-enforcement configuration.
-* **project overrides, leaf-wise** — project documents override user/global
-  preferences per leaf field (not per section), replace templates by ``id``,
-  and may add new templates; global entries not overridden survive.  The
-  effective config is pure: resolution writes nothing.
-* **rollback / selection** — :class:`ConfigStore` keeps an append-only history
-  of immutable versioned snapshots plus an atomically swapped ``ACTIVE``
-  pointer.  ``select(v)`` re-points ACTIVE at any previously stored version
-  after re-verifying its digest; ``rollback()`` picks the newest version
-  below the active one.  The module never reads a wall clock (``imported_at``
-  is only what the caller supplies) and every file write is tmp-file + rename.
-* **operator CLI** — ``python -m teamcraft.templates`` exposes the whole
-  workflow project-locally (default store
-  ``<project root>/.teamcraft/templates``, honoring ``TEAMCRAFT_PROJECT_ROOT``
-  via ``teamcraft.config``; ``--store`` overrides)::
-
-      python -m teamcraft.templates preview briefs.json   # validate only, zero writes
-      python -m teamcraft.templates import  briefs.json   # validate, append + activate vN
-      python -m teamcraft.templates list                  # versions with ACTIVE marker
-      python -m teamcraft.templates show [VERSION]        # print stored document
-      python -m teamcraft.templates render ID --set k=v   # EXPLICIT rendering to stdout
-      python -m teamcraft.templates rollback [--to N]     # revert to a stored version
-      python -m teamcraft.templates select N              # activate any stored version
-
-  Rendering is explicit and everything else stays inert: ``import`` never
-  renders or executes anything, ``preview`` proves validity before committing,
-  and display preferences remain plain data.  Exit codes: 0 ok, 1 document
-  refused (validation/privilege), 2 usage/configuration, 3 store integrity,
-  4 not found (``--help`` documents this too).
-
-Integration boundary: this is a pure local-Python boundary like M6-03.  A
-later API/Web surface (M3-05 lineage) may expose it unchanged; it owns no
-database rows, no ownership or routing facts, and adds no transport.
-"""
+"""Task Brief templates and personal preferences."""
 
 from __future__ import annotations
 
@@ -112,20 +55,19 @@ __all__ = [
     "ConfigStore",
 ]
 
-#: Only this document version is accepted (bump deliberately, never coerce).
+# Only this document version is accepted (bump deliberately, never coerce).
 DOCUMENT_SCHEMA_VERSION = 1
 
-#: Store file identity (distinct from the document schema on purpose).
+# Store file identity (distinct from the document schema on purpose).
 STORE_FORMAT = "teamcraft-m604-configstore"
 STORE_FORMAT_VERSION = 1
 ACTIVE_FILENAME = "ACTIVE"
 VERSIONS_DIRNAME = "versions"
 
-#: Default store location below the project runtime directory
-#: (``<project root>/.teamcraft/templates``; see :func:`resolve_store_dir`).
+# Default store location below the project runtime directory (``<project root>/.teamcraft/templates``; see:func:`resolve_store_dir`).
 STORE_DIRNAME = "templates"
 
-#: Hard ceilings (briefs.py caps raw content at 256 KiB; stay far below it).
+# Hard ceilings (briefs.py caps raw content at 256 KiB; stay far below it).
 MAX_TEMPLATES = 50
 MAX_SECTIONS = 16
 MAX_BODY_BYTES = 4 * 1024
@@ -137,15 +79,12 @@ MAX_DESCRIPTION_CHARS = 512
 MAX_HEADING_CHARS = 80
 MAX_IMPORTED_AT_CHARS = 64
 
-#: Closed display vocabularies / bounds.
+# Closed display vocabularies / bounds.
 VERIFIER_SORTS = ("seq", "occurred_at", "profile")
 MAX_ROWS_BOUNDS = (1, 500)
 MAX_PREVIEW_CHARS_BOUNDS = (16, 4096)
 
-#: Key segments that mark a field as privilege/enforcement-bearing.  A key is
-#: split on non-alphanumerics and CamelCase-free simple words; a segment that
-#: STARTS with one of these tokens is refused.  The legitimate display
-#: vocabulary below deliberately avoids every token.
+# Key segments that mark a field as privilege/enforcement-bearing.
 FORBIDDEN_KEY_TOKENS: frozenset[str] = frozenset({
     "owner", "ownership", "leader", "lease", "epoch", "fenc",
     "allow", "allowlist", "command", "exec", "execute", "executable",
@@ -166,13 +105,7 @@ _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 class ForbiddenFieldError(ValidationError):
-    """An imported document tried to carry a privilege/enforcement field.
-
-    Fail-closed and self-evidencing: the offending key path is reported, but
-    the value is never quoted back.  Nothing from the document is applied.
-    Subclasses :class:`ValidationError` so strict-import refusals form one
-    catchable family (mirrors M6-03's ``SanitizationRefusal``).
-    """
+    """An imported document tried to carry a privilege/enforcement field."""
 
     def __init__(self, path: str, key: str) -> None:
         super().__init__(
@@ -186,9 +119,7 @@ class ForbiddenFieldError(ValidationError):
         self.reason_code = PRIVILEGE_REASON_CODE
 
 
-# ---------------------------------------------------------------------------
-# shared validation helpers
-# ---------------------------------------------------------------------------
+# Shared validation helpers
 
 
 def _canonical(value: Any) -> str:
@@ -290,9 +221,7 @@ def _validate_schema_version(raw: Mapping[str, Any], where: str) -> None:
         )
 
 
-# ---------------------------------------------------------------------------
 # Task Brief templates
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -375,8 +304,7 @@ def parse_template(raw: Any, *, where: str = "template") -> TaskBriefTemplate:
             raise ValidationError(
                 f"{section_where}.body exceeds {MAX_BODY_BYTES} bytes"
             )
-        # Every brace pair must be a well-formed placeholder — no stray or
-        # nested braces that could masquerade as a directive later.
+        # Every brace pair must be a well-formed placeholder — no stray or nested braces that could masquerade as a directive later.
         without_placeholders = _PLACEHOLDER_RE.sub("\x00", body)
         if _BRACE_RE.search(without_placeholders) or "{" in without_placeholders \
                 or "}" in without_placeholders:
@@ -397,14 +325,7 @@ def parse_template(raw: Any, *, where: str = "template") -> TaskBriefTemplate:
 
 
 def render_brief(template: TaskBriefTemplate, values: Mapping[str, Any]) -> str:
-    """Fill a template's placeholders and return plain Task Brief text.
-
-    Values must cover exactly the declared placeholders (missing or extra keys
-    are refused), be plain strings within :data:`MAX_VALUE_BYTES`, carry no
-    control characters, and never contain brace characters — rendered text is
-    inert data, so a value can neither invent a new placeholder nor smuggle a
-    directive toward the worker prompt.
-    """
+    """Fill a template's placeholders and return plain Task Brief text."""
 
     if not isinstance(template, TaskBriefTemplate):
         raise ValidationError("render_brief requires a TaskBriefTemplate")
@@ -454,9 +375,7 @@ def render_brief(template: TaskBriefTemplate, values: Mapping[str, Any]) -> str:
     return text
 
 
-# ---------------------------------------------------------------------------
-# display preferences (Verifier / routing / brief)
-# ---------------------------------------------------------------------------
+# Display preferences (Verifier / routing / brief)
 
 
 @dataclass(frozen=True)
@@ -584,8 +503,7 @@ def parse_preferences(raw: Any, *, where: str = "preferences"
 
 def _deep_merge(base: Mapping[str, Any], override: Mapping[str, Any]
                ) -> dict[str, Any]:
-    """Leaf-wise deep merge: nested mappings merge recursively, every other
-    value (scalar, list) is replaced whole by the override side."""
+    """Leaf-wise deep merge: nested mappings merge recursively, every other value (scalar, list) is replaced whole by the override side."""
 
     merged: dict[str, Any] = dict(base)
     for key, value in override.items():
@@ -599,14 +517,7 @@ def _deep_merge(base: Mapping[str, Any], override: Mapping[str, Any]
 
 def merge_preferences(base: Any = None, override: Any = None
                      ) -> DisplayPreferences:
-    """Merge raw preference layers leaf-wise, then strictly parse the result.
-
-    Parsing each layer alone would materialize defaults and turn them into
-    "explicit" overrides; merging the RAW mappings first is what makes
-    "project wins per field, everything else keeps the base value" true.
-    The merged document is still validated through the strict allowlist, so a
-    layer cannot smuggle unknown or enforcement keys through merging.
-    """
+    """Merge raw preference layers leaf-wise, then strictly parse the result."""
 
     merged: dict[str, Any] = {}
     for layer in (base, override):
@@ -618,9 +529,7 @@ def merge_preferences(base: Any = None, override: Any = None
     return parse_preferences(merged)
 
 
-# ---------------------------------------------------------------------------
-# documents and resolution
-# ---------------------------------------------------------------------------
+# Documents and resolution
 
 
 @dataclass(frozen=True)
@@ -674,8 +583,7 @@ def parse_document(raw: Any, *, where: str = "config") -> ConfigDocument:
 
 
 def parse_templates_item(raw: Any, *, where: str) -> TaskBriefTemplate:
-    # Split out so error paths read ``config.templates[0]`` while
-    # ``parse_template`` keeps a friendly default location for callers.
+    # Split out so error paths read ``config.templates[0]`` while ``parse_template`` keeps a friendly default location for callers.
     return parse_template(raw, where=where)
 
 
@@ -707,16 +615,7 @@ class EffectiveConfig:
 
 def resolve(global_raw: Any = None, project_raw: Any = None
             ) -> EffectiveConfig:
-    """Resolve user/global and project layers into the effective config.
-
-    * preferences merge leaf-wise, project wins per field;
-    * a project template with the same ``id`` replaces the global one in
-      place; new project ids append (global order preserved);
-    * ``brief.default_template_id`` must name a template in the EFFECTIVE set
-      — a project override that orphans the default is a configuration error.
-
-    Pure: writes nothing; any layer failure raises before a result exists.
-    """
+    """Resolve user/global and project layers into the effective config."""
 
     if global_raw is not None and not isinstance(global_raw, Mapping):
         raise ValidationError("global config layer must be an object or absent")
@@ -757,15 +656,12 @@ def resolve(global_raw: Any = None, project_raw: Any = None
             "template in the effective config; fix or rollback the layer that "
             "introduced it"
         )
-    # Defense-in-depth: the final merged document must still parse cleanly
-    # through the strict allowlist (it can only contain display/brief fields).
+    # Defense-in-depth.
     parse_document(effective.to_payload(), where="effective")
     return effective
 
 
-# ---------------------------------------------------------------------------
-# versioned store with rollback
-# ---------------------------------------------------------------------------
+# Versioned store with rollback
 
 
 @dataclass(frozen=True)
@@ -776,19 +672,7 @@ class StoredVersion:
 
 
 class ConfigStore:
-    """Append-only versioned config directory with an atomic ACTIVE pointer.
-
-    Layout::
-
-        <root>/versions/<v%06d>.json   immutable envelope per applied version
-        <root>/ACTIVE                 the applied version number, atomic rename
-
-    Every import fully validates BEFORE any file is written, so a refused
-    import provably changes nothing.  Re-importing the active document
-    byte-for-byte is idempotent (same version).  Rollback re-points ACTIVE at
-    a previously stored version after re-verifying its digest; history files
-    are never rewritten or deleted here.
-    """
+    """Append-only versioned config directory with an atomic ACTIVE pointer."""
 
     def __init__(self, root: str | os.PathLike[str]) -> None:
         path = Path(os.fspath(root))
@@ -799,7 +683,7 @@ class ConfigStore:
         self.root = path
         (self.root / VERSIONS_DIRNAME).mkdir(parents=True, exist_ok=True)
 
-    # -- helpers ----------------------------------------------------------
+    # Helpers
 
     def _version_path(self, version: int) -> Path:
         return self.root / VERSIONS_DIRNAME / f"v{version:06d}.json"
@@ -817,7 +701,7 @@ class ConfigStore:
             os.close(fd)
         os.replace(str(tmp), str(target))
 
-    # -- queries ----------------------------------------------------------
+    # Queries
 
     def versions(self) -> tuple[int, ...]:
         found: list[int] = []
@@ -866,8 +750,7 @@ class ConfigStore:
                 f"stored config version {version} failed digest verification; "
                 "history is corrupt — nothing was applied"
             )
-        # A stored snapshot must ALSO survive strict re-validation: a file
-        # edited on disk can never re-enter the active configuration.
+        # A stored snapshot must ALSO survive strict re-validation: a file edited on disk can never re-enter the active configuration.
         parse_document(document, where=f"stored version {version}.document")
         return envelope
 
@@ -888,16 +771,11 @@ class ConfigStore:
     def document_at(self, version: int) -> dict[str, Any]:
         return dict(self._load_envelope(int(version))["document"])
 
-    # -- mutations --------------------------------------------------------
+    # Mutations
 
     def import_document(self, raw: Any, *, imported_at: str | None = None
                        ) -> StoredVersion:
-        """Validate a document, then append it as the new active version.
-
-        All validation (strict parse, forbidden-field scan, default-template
-        resolution against the *effective* merged view) happens before the
-        first filesystem write; a refusal leaves the store byte-identical.
-        """
+        """Validate a document, then append it as the new active version."""
 
         if isinstance(imported_at, str):
             if not imported_at.strip() or len(imported_at) > MAX_IMPORTED_AT_CHARS \
@@ -912,10 +790,7 @@ class ConfigStore:
             raise ValidationError("imported_at must be a string or None")
 
         document = parse_document(raw)
-        # Project-style guard at the store level too: the default template
-        # must exist within this document's own template set once merged over
-        # the current effective config (so an import cannot break the default
-        # the UI is using).
+        # Project-style guard at the store level too.
         current = self.active_document()
         _effective_check = resolve(current, document.to_payload())
 
@@ -943,29 +818,19 @@ class ConfigStore:
         return StoredVersion(version, digest, imported_at)
 
     def select(self, version: int) -> StoredVersion:
-        """Activate a previously stored VERSION (no renumbering, no rewrite).
-
-        The target must exist, keep the strict store format, and verify its
-        digest; enforcement-sensitive tampering therefore cannot be selected
-        INTO.  Selecting the already-active version is an honest no-op that
-        still returns the stored facts.
-        """
+        """Activate a previously stored VERSION (no renumbering, no rewrite)."""
 
         if isinstance(version, bool) or not isinstance(version, int) \
                 or version < 1:
             raise ValidationError("selected version must be a positive integer")
-        envelope = self._load_envelope(version)  # existence + integrity gate
+        envelope = self._load_envelope(version)  # Existence + integrity gate
         if version != self.active_version():
             self._atomic_write(self._active_path(), str(version).encode("utf-8"))
         return StoredVersion(version, str(envelope["doc_digest"]),
                             envelope.get("imported_at"))
 
     def rollback(self, version: int | None = None) -> StoredVersion:
-        """Re-point ACTIVE at a previously stored version.
-
-        Without an explicit target, the newest version strictly below the
-        current one is selected; there must be one to roll back to.
-        """
+        """Re-point ACTIVE at a previously stored version."""
 
         current = self.active_version()
         if current is None:
@@ -981,9 +846,7 @@ class ConfigStore:
         return self.select(version)
 
 
-# ---------------------------------------------------------------------------
-# operator CLI (python -m teamcraft.templates)
-# ---------------------------------------------------------------------------
+# Operator CLI (python -m teamcraft.templates)
 
 _CLI_EXAMPLES = """\
 workflow (project-local, all reads/writes stay inside the store directory):
@@ -1017,9 +880,7 @@ _EXIT_MISSING = 4
 
 
 def resolve_store_dir(explicit: str | os.PathLike[str] | None = None) -> Path:
-    """Store directory for operator commands: explicit ``--store`` wins,
-    otherwise ``<project root>/.teamcraft/templates`` via ``teamcraft.config``
-    (so ``TEAMCRAFT_PROJECT_ROOT`` is honored)."""
+    """Store directory for operator commands."""
 
     if explicit is not None and str(explicit).strip():
         return Path(os.fspath(explicit)).expanduser()
@@ -1095,8 +956,7 @@ def _cmd_preview(args: argparse.Namespace) -> int:
     else:
         print(f"active config digest: {_sha256(_canonical(active))}")
     after = effective.digest
-    # Honest comparison: the effective config AFTER the import versus the
-    # effective config as it stands now (not just the raw candidate digest).
+    # Honest comparison: the effective config AFTER the import versus the effective config as it stands now (not just the raw candidate digest).
     current_effective = resolve(active, None)
     would_change = after != current_effective.digest
     print(f"effective digest after import: {after}")
@@ -1264,7 +1124,7 @@ _CLI_HANDLERS = {
 
 
 def _exit_code_for(exc: Exception) -> int:
-    if isinstance(exc, ValidationError):  # includes ForbiddenFieldError
+    if isinstance(exc, ValidationError):  # Includes ForbiddenFieldError
         return _EXIT_REFUSED
     if isinstance(exc, ConfigurationError):
         return _EXIT_USAGE
@@ -1276,12 +1136,7 @@ def _exit_code_for(exc: Exception) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Entry point for ``python -m teamcraft.templates``.
-
-    All document validation happens before any store write (import is the
-    only writing command); refusals print ``error:`` on stderr with the
-    documented exit-code mapping and leave the store untouched.
-    """
+    """Entry point for ``python -m teamcraft.templates``."""
 
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
@@ -1291,7 +1146,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Keep the machine-readable reason code on the operator's surface.
         print(f"error: [{exc.reason_code}] {exc}", file=sys.stderr)
         return _EXIT_REFUSED
-    except (TeamCraftError, OSError) as exc:  # single operator-facing gate
+    except (TeamCraftError, OSError) as exc:  # Single operator-facing gate
         print(f"error: {exc}", file=sys.stderr)
         return _exit_code_for(exc)
 

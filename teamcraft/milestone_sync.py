@@ -1,9 +1,4 @@
-"""Pure-stdlib milestone plan export/import engine (schema_version: 1).
-
-Matches the CLI contract in ``teamctl.py`` (canonical JSON, SHA-256 digest,
-strict field allowlist, NFC title normalization, sensitive-content rejection,
-read-only preview, and single-transaction lease-fenced idempotent import).
-"""
+"""Pure-stdlib milestone plan export/import engine (schema_version: 1)."""
 
 from __future__ import annotations
 
@@ -64,11 +59,7 @@ _MILESTONE_SENSITIVE_PATTERNS = (
 
 
 class MilestoneSyncError(TeamCraftError):
-    """Sanitized failure for milestone plan import/export.
-
-    Messages come strictly from :data:`MILESTONE_SYNC_MESSAGES`; raw user
-    text or sensitive substrings are never echoed in ``message`` or ``details``.
-    """
+    """Sanitized failure for milestone plan import/export."""
 
     def __init__(
         self,

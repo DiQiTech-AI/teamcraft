@@ -1,7 +1,4 @@
-/* ==========================================================================
- * TeamCraft Operations Console — Design Tokens & Theme System (Phase 1)
- * Zero external assets · Dark default + High-contrast Light theme
- * ========================================================================== */
+/* TeamCraft Operations Console — Design Tokens & Theme System */
 
 :root {
   color-scheme: dark;
@@ -205,9 +202,7 @@
   --shadow-toast: 0 10px 26px rgba(15, 23, 42, 0.14);
 }
 
-/* ==========================================================================
- * Base & Reset
- * ========================================================================== */
+/* Base & Reset */
 
 * {
   box-sizing: border-box;
@@ -332,9 +327,7 @@ code {
   color: var(--ink-secondary);
 }
 
-/* ==========================================================================
- * Layout Skeleton: Collapsible Grouped Sidebar + Sticky Topbar
- * ========================================================================== */
+/* Layout Skeleton: Collapsible Grouped Sidebar + Sticky Topbar */
 
 .sidebar {
   position: fixed;
@@ -793,9 +786,7 @@ main {
   gap: 1rem;
 }
 
-/* ==========================================================================
- * KPI Metric Cards & Standard Cards
- * ========================================================================== */
+/* KPI Metric Cards & Standard Cards */
 
 .metrics {
   display: grid;
@@ -884,9 +875,7 @@ main {
   border-radius: var(--radius-md) var(--radius-md) 0 0;
 }
 
-/* ==========================================================================
- * Filter Toolbar (Client-side Members / Events)
- * ========================================================================== */
+/* Filter Toolbar (Client-side Members / Events) */
 
 .filter-bar {
   display: flex;
@@ -951,9 +940,7 @@ main {
   white-space: nowrap;
 }
 
-/* ==========================================================================
- * Data Tables (Sticky Headers, Hover Highlight, Tabular Numerals)
- * ========================================================================== */
+/* Data Tables (Sticky Headers, Hover Highlight, Tabular Numerals) */
 
 .scroll {
   overflow: auto;
@@ -1039,9 +1026,7 @@ tbody tr:last-child td {
   text-decoration: underline;
 }
 
-/* ==========================================================================
- * Semantic Status Pills, Role Badges & Effort Badges
- * ========================================================================== */
+/* Semantic Status Pills, Role Badges & Effort Badges */
 
 .tag {
   display: inline-flex;
@@ -1291,9 +1276,7 @@ button.link.role-name:hover {
   line-height: 1;
 }
 
-/* ==========================================================================
- * Content Blocks, Stages, Empty States
- * ========================================================================== */
+/* Content Blocks, Stages, Empty States */
 
 .block,
 .empty,
@@ -1438,9 +1421,7 @@ progress {
   max-width: 360px;
 }
 
-/* ==========================================================================
- * Right Slide-Out Detail Drawer (<dialog id="detail">)
- * ========================================================================== */
+/* Right Slide-Out Detail Drawer (<dialog id="detail">) */
 
 dialog#detail {
   position: fixed;
@@ -1544,9 +1525,7 @@ dialog form {
   align-items: end;
 }
 
-/* ==========================================================================
- * Non-blocking Toast Stack
- * ========================================================================== */
+/* Non-blocking Toast Stack */
 
 .toast-stack {
   position: fixed;
@@ -1587,9 +1566,7 @@ dialog form {
   border-left-color: var(--status-bad-fg);
 }
 
-/* ==========================================================================
- * Animations
- * ========================================================================== */
+/* Animations */
 
 @keyframes status-pulse {
   0%, 100% {
@@ -1678,9 +1655,7 @@ dialog form {
   }
 }
 
-/* ==========================================================================
- * Responsive Breakpoints
- * ========================================================================== */
+/* Responsive Breakpoints */
 
 @media (max-width: 1120px) {
   .overview-grid {
@@ -1775,7 +1750,7 @@ dialog form {
   }
 }
 
-/* Phase 3: Configuration Center */
+/* Configuration Center */
 .config-tabs {
   display: flex;
   align-items: center;
@@ -1884,9 +1859,7 @@ tbody td .block > small.muted {
   margin-top: 0.2rem;
 }
 
-/* ==========================================================================
- * Milestones, Overview Strip & Task Dependencies (DAG)
- * ========================================================================== */
+/* Milestones, Overview Strip & Task Dependencies (DAG) */
 
 .milestone-strip {
   padding: 0.95rem 1.15rem;

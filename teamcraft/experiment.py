@@ -1,76 +1,4 @@
-"""M5-06 controlled comparison: cloud-only vs mixed or local-only evidence reducer.
-
-PLAN §7.3 asks for a reproducible measurement on the SAME task set ("pure cloud
-vs mixed mode cost/quality/time", plus Track A "pure cloud vs local-only"), and
-the M5 exit principle adds two hard conditions: the comparison must be
-reproducible, and it must not overstate a benefit.  This module is therefore an
-**evidence reducer**, not a live runner:
-
-* it never invokes a harness, a provider, a model, or the network; it reads
-  facts that were already persisted elsewhere (durable attempts, M5-04 usage
-  records, M5-01 capability probes, approval commands) and reduces them;
-* the task set and the acceptance rules are **pinned** before any observation
-  is accepted, and both arms are reduced against that single pinned plan — the
-  rules object is structurally shared, so an arm cannot quietly carry its own
-  easier acceptance bar;
-* observations that disagree with the pinned plan (unknown arm, task outside
-  the pinned set, an attempt or usage record belonging to someone else) fail
-  closed instead of being quietly dropped.
-
-Three distinctions the roadmap refuses to conflate are carried end to end:
-
-**Real vs synthetic.**  Every observation declares ``data_origin``: ``real``
-(measured from this store's durable evidence) or ``synthetic`` (a local fixture
-used to exercise the method).  A synthetic observation must carry a
-``synthetic_note``; a real one may not.  A report whose arms are synthetic is
-labelled ``synthetic_rehearsal`` and can NEVER make a claim — the arithmetic is
-real, the numbers are not measurements, and nothing here pretends otherwise.
-If one arm is real and the other synthetic the report says ``mixed_origin`` and
-compares nothing at all.
-
-**Unknown vs zero.**  Elapsed time, interventions, recoveries, tokens and cost
-are null-aware.  ``None`` means nobody reported it and stays out of every
-total; the strict figure is ``None`` whenever any pinned contributor is
-missing, so a partial sum is never presented as a complete one (the same
-posture :mod:`teamcraft.usage` and :mod:`teamcraft.escalation` take).  A
-genuinely reported zero — e.g. a ``local_token_share`` of exactly ``0.0`` in
-the cloud-only arm — is kept as zero and is a different value from ``None``.
-A zero *baseline* is also not an error: it is reported as ``baseline_zero``
-with the relative change left unknown, rather than as an infinite saving.
-
-**Nothing is invented.**  No price, token count, outcome, attempt, or task is
-fabricated: a synthetic arm demonstrates the pipeline, it does not become a
-result.  What a live run still needs is computed and reported explicitly by
-:func:`live_requirements` (which live harness/provider adapters must be
-reachable, which cloud authorization must exist per task, which price
-provenance must be registered) instead of being assumed satisfied.
-
-Failed attempts, human interventions, lost-contact recoveries, elapsed time and
-the usage records behind every figure are preserved in the report, including
-for arms that lost — a run is never summarized by its winners.
-
-Public contract pinned by ``tests/test_experiment_m506.py``:
-
-* arms are ``cloud_only``, ``mixed``, and ``local_only``, with fixed locality
-  profiles (``cloud_only`` may not consume local capacity; ``mixed`` must show
-  both; ``local_only`` may not consume cloud capacity), pinned in supported
-  pairs ``(cloud_only, mixed)`` or ``(cloud_only, local_only)``;
-* :class:`AcceptanceRules` is pinned once per plan and shared by both arms;
-  changing version, checks, config digest, task set, or arm profile changes
-  ``plan_digest``, and identical inputs replay to the same digest;
-* plans and observations are append-only events, idempotent on their digest
-  and loud on identity collision;
-* pinned tasks, referenced attempts, and referenced usage records must exist in
-  the project (fail closed, no invented bindings);
-* reducing the same durable evidence twice — or with observations supplied in a
-  different order — yields the same ``report_digest``;
-* every metric reports per-arm strict values, a delta only when comparable, a
-  direction, and the reason codes why not;
-* ``claim_allowed`` is True only for a fully covered, fully comparable,
-  all-real, gap-free comparison;
-* :func:`live_requirements` lists the live adapters and authorizations still
-  required, and states ``live_ready`` False while any of them is missing.
-"""
+"""Controlled comparison: cloud-only vs mixed or local-only evidence reducer."""
 
 from __future__ import annotations
 
@@ -87,18 +15,17 @@ from .clock import Clock, SystemClock
 from .errors import ConflictError, NotFoundError, StorageError, ValidationError
 from .ids import require_entity_id
 
-#: One pinned experiment plan per append.
+# One pinned experiment plan per append.
 PLAN_EVENT = "experiment.plan_pinned"
-#: One arm/task observation per append.
+# One arm/task observation per append.
 OBSERVATION_EVENT = "experiment.observation_recorded"
-#: One reduced comparison report per append (audit copy of a deterministic view).
+# One reduced comparison report per append (audit copy of a deterministic view).
 COMPARISON_EVENT = "experiment.comparison_reduced"
 
-#: Supported experiment arms, in canonical report order.
+# Supported experiment arms, in canonical report order.
 ARMS: tuple[str, ...] = ("cloud_only", "mixed", "local_only")
 ARM_SET = frozenset(ARMS)
-#: Supported controlled-comparison arm pairs: (baseline, comparison).
-#: Track B compares cloud_only vs mixed; Track A compares cloud_only vs local_only.
+# Supported controlled-comparison arm pairs: (baseline, comparison).
 SUPPORTED_ARM_PAIRS: tuple[tuple[str, str], ...] = (
     ("cloud_only", "mixed"),
     ("cloud_only", "local_only"),
@@ -106,32 +33,26 @@ SUPPORTED_ARM_PAIRS: tuple[tuple[str, str], ...] = (
 SUPPORTED_ARM_PAIR_SETS: frozenset[frozenset[str]] = frozenset(
     frozenset(pair) for pair in SUPPORTED_ARM_PAIRS
 )
-#: Local provider adapters that actually exist in :mod:`teamcraft.providers`.
+# Local provider adapters that actually exist in:mod:`teamcraft.providers`.
 LOCAL_PROVIDERS: frozenset[str] = frozenset({"omlx", "omlx-inference"})
-#: The locality profile of an arm is part of its definition, not a knob: a run
-#: that consumed local capacity was not cloud-only, and a run that consumed
-#: cloud capacity was not local-only, however it is labelled.
+# The locality profile of an arm is part of its definition, not a knob.
 ARM_REQUIRED_LOCALITIES: Mapping[str, tuple[str, ...]] = {
     "cloud_only": ("cloud",),
     "mixed": ("cloud", "local"),
     "local_only": ("local",),
 }
-#: ``real`` = measured from durable evidence in this store.
-#: ``synthetic`` = local fixture, method rehearsal only, never a claim.
+# ``real`` = measured from durable evidence in this store.
 DATA_ORIGINS = frozenset({"real", "synthetic"})
-#: Task-level acceptance outcome.  ``unknown`` is a first-class state: it is
-#: never folded into ``failed`` (which would understate) or ``verified``.
+# Task-level acceptance outcome.
 OUTCOME_STATES = frozenset({"verified", "failed", "blocked", "unknown"})
-#: Attempt-level results preserved verbatim (failures are evidence).
+# Attempt-level results preserved verbatim (failures are evidence).
 ATTEMPT_RESULTS = frozenset({"succeeded", "failed", "cancelled", "unknown"})
-#: Difficulty stratum, so completion rates stay separable (PLAN §7.3).
+# Difficulty stratum, so completion rates stay separable.
 DIFFICULTIES = frozenset({"low", "medium", "high", "unknown"})
-#: Locality mirrors M5-04 usage records.
+# Locality mirrors M5-04 usage records.
 LOCALITIES = usage.USAGE_LOCALITIES
 
-#: Metric direction.  ``informational`` metrics report a delta but never name a
-#: better arm (counting more lost-contact recoveries as "worse" would be an
-#: interpretation the roadmap does not license).
+# Metric direction.
 METRIC_DIRECTIONS: Mapping[str, str] = {
     "verified_task_count": "higher_is_better",
     "verified_rate": "higher_is_better",
@@ -149,7 +70,7 @@ METRIC_DIRECTIONS: Mapping[str, str] = {
 }
 METRIC_NAMES: tuple[str, ...] = tuple(METRIC_DIRECTIONS)
 
-# --- blocker / reason codes (stable, machine-readable) ----------------------
+# Blocker / reason codes (stable, machine-readable)
 BLOCKER_TASK_COVERAGE = "TASK_COVERAGE_INCOMPLETE"
 BLOCKER_OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN_PRESENT"
 BLOCKER_USAGE_UNAVAILABLE = "USAGE_UNAVAILABLE"
@@ -163,20 +84,15 @@ BLOCKER_SYNTHETIC = "SYNTHETIC_DATA_PRESENT"
 BLOCKER_MIXED_ORIGINS = "MIXED_DATA_ORIGINS"
 BLOCKER_INTERVENTION_EVIDENCE = "INTERVENTION_EVIDENCE_GAP"
 
-#: Metric-level reason codes (stable, and never presented as a result).
-#: ``baseline_zero`` is a *known* zero baseline: the absolute delta stands but
-#: the relative change is undefined, so no percentage saving is ever implied.
+# Metric-level reason codes (stable, and never presented as a result).
 REASON_BASELINE_ZERO = "baseline_zero"
-#: No task in the arm passed acceptance, so a per-verified-task ratio has no
-#: denominator; that is reported, not turned into a zero.
+# No task in the arm passed acceptance, so a per-verified-task ratio has no denominator; that is reported, not turned into a zero.
 REASON_NO_VERIFIED_TASK = "no_verified_task"
-#: Some evidence in the arm left this dimension unreported (a declared count
-#: nobody recorded), so the arm total is unknown rather than short by design.
 REASON_PARTIAL_EVIDENCE = "partial_evidence"
-#: The arms' evidence grades differ, so no metric may be compared across them.
+# The arms' evidence grades differ, so no metric may be compared across them.
 REASON_GRADE_MISMATCH = "evidence_grade_mismatch"
 
-#: Requirement kinds reported by :func:`live_requirements`.
+# Requirement kinds reported by:func:`live_requirements`.
 REQUIREMENT_KINDS = frozenset({
     "harness_adapter", "provider_adapter", "price_provenance",
     "cloud_authorization",
@@ -196,9 +112,7 @@ _SECRET_KEY = re.compile(
 _MAX_TEXT_BYTES = 400
 
 
-# ---------------------------------------------------------------------------
-# primitives
-# ---------------------------------------------------------------------------
+# Primitives
 
 def _now(clock: Clock | None) -> datetime:
     source = clock if clock is not None else SystemClock()
@@ -292,20 +206,11 @@ def _require_project(conn: storage.TeamCraftConnection, project_id: str) -> None
         raise NotFoundError(f"project not found: {project_id}")
 
 
-# ---------------------------------------------------------------------------
-# pinning: acceptance rules, task set, arms
-# ---------------------------------------------------------------------------
+# Pinning: acceptance rules, task set, arms
 
 @dataclass(frozen=True)
 class AcceptanceRules:
-    """The acceptance bar shared by BOTH arms of one experiment.
-
-    The plan holds exactly one of these, so "same acceptance rules" is a
-    structural property rather than a convention the caller has to honour.  The
-    ``config_digest`` optionally binds the rules to a durable verifier config
-    (M4 ``verifier_profiles.config_digest``), which keeps the bar traceable to
-    the checks that actually ran.
-    """
+    """The acceptance bar shared by BOTH arms of one experiment."""
 
     rules_version: str
     checks: tuple[str, ...]
@@ -345,13 +250,7 @@ class AcceptanceRules:
 
 @dataclass(frozen=True)
 class PinnedTask:
-    """One task of the pinned task set.
-
-    ``acceptance_digest`` is the caller's binding over that task's acceptance
-    criteria (e.g. the digest of its acceptance JSON / brief); it is part of the
-    plan digest so a silently edited acceptance criterion changes the plan and
-    stops the comparison from replaying.
-    """
+    """One task of the pinned task set."""
 
     task_id: str
     acceptance_digest: str
@@ -384,13 +283,7 @@ class PinnedTask:
 
 @dataclass(frozen=True)
 class ArmSpec:
-    """What an arm is *configured* to use — declared, never probed here.
-
-    ``required_localities`` is fixed by the arm definition: passing anything
-    other than the canonical profile for that arm is a refusal, because
-    re-labelling a cloud-only run as "mixed" is exactly the kind of
-    self-serving comparison the M5 exit principle forbids.
-    """
+    """What an arm is *configured* to use — declared, never probed here."""
 
     arm: str
     harness: str
@@ -416,8 +309,7 @@ class ArmSpec:
                 raise ValidationError(
                     f"arm {self.arm} has a fixed locality profile {list(canonical)};"
                     f" {list(sorted(set(requested)))} would relabel the comparison")
-        # Always the canonical tuple: the digest must not depend on whether the
-        # caller happened to spell out the profile it is required to have.
+        # Always the canonical tuple: the digest must not depend on whether the caller happened to spell out the profile it is required to have.
         object.__setattr__(self, "required_localities", canonical)
 
     @property
@@ -477,8 +369,7 @@ class ExperimentPlan:
         ids = [task.task_id for task in tasks]
         if len(set(ids)) != len(ids):
             raise ValidationError("the pinned task set contains duplicate task ids")
-        # Canonical order: reproducibility must not depend on how the caller
-        # happened to iterate its task collection.
+        # Canonical order: reproducibility must not depend on how the caller happened to iterate its task collection.
         object.__setattr__(self, "tasks", tuple(sorted(tasks, key=lambda t: t.task_id)))
         arms = tuple(self.arms)
         if any(not isinstance(arm, ArmSpec) for arm in arms):
@@ -555,18 +446,11 @@ class ExperimentPlan:
             raise ValidationError("malformed experiment plan payload") from exc
 
 
-# ---------------------------------------------------------------------------
-# observations
-# ---------------------------------------------------------------------------
+# Observations
 
 @dataclass(frozen=True)
 class AttemptEvidence:
-    """One attempt as observed, failures included and never dropped.
-
-    ``locality`` is nullable: an attempt whose execution locality nobody
-    recorded stays unknown and is counted under ``unknown`` rather than being
-    assumed local (which would flatter a mixed-mode run) or cloud.
-    """
+    """One attempt as observed, failures included and never dropped."""
 
     attempt_id: str
     result: str
@@ -608,12 +492,7 @@ class AttemptEvidence:
 
 @dataclass(frozen=True)
 class TaskObservation:
-    """One arm's result for one pinned task.
-
-    Provenance is mandatory and non-defaulted: the caller must say whether this
-    is a measurement (``real``) or a fixture (``synthetic``), because the whole
-    credibility of the report depends on that label being deliberate.
-    """
+    """One arm's result for one pinned task."""
 
     arm: str
     task_id: str
@@ -655,8 +534,7 @@ class TaskObservation:
         _nullable_int(self.elapsed_ms, "elapsed_ms")
         _nullable_int(self.intervention_count, "intervention_count")
         _nullable_int(self.recovery_count, "recovery_count")
-        # Outcome claims need the evidence that backs them, and failures are
-        # preserved rather than edited out of a losing arm.
+        # Outcome claims need the evidence that backs them, and failures are preserved rather than edited out of a losing arm.
         if self.outcome == "verified" \
                 and not any(item.result == "succeeded" for item in attempts):
             raise ValidationError(
@@ -733,18 +611,11 @@ class TaskObservation:
             raise ValidationError("malformed observation payload") from exc
 
 
-# ---------------------------------------------------------------------------
-# null-aware value shapes
-# ---------------------------------------------------------------------------
+# Null-aware value shapes
 
 @dataclass(frozen=True)
 class Ratio:
-    """A share whose denominator can be zero or missing — never silently 0.0.
-
-    ``value`` is None when nothing was observed (denominator unknown/zero):
-    an empty arm has an *unknown* success rate, not a 0 % one.  ``strict_value``
-    additionally requires full pinned coverage and no unknown contributor.
-    """
+    """A share whose denominator can be zero or missing — never silently 0.0."""
 
     numerator: int | None
     denominator: int | None
@@ -819,14 +690,7 @@ class MetricValue:
 
 @dataclass(frozen=True)
 class MetricComparison:
-    """One metric across the two compared arms, with the reason it may not be compared.
-
-    ``delta`` is always ``other - baseline`` (comparing ``mixed`` or
-    ``local_only`` against the ``cloud_only`` baseline).  It is None unless both
-    arms produced a strict value from the same evidence grade.  ``relative``
-    stays None on a known zero baseline (``baseline_zero``): dividing by zero is
-    not an infinite improvement, it is an undefined one.
-    """
+    """One metric across the two compared arms, with the reason it may not be compared."""
 
     name: str
     direction: str
@@ -1081,9 +945,7 @@ class ComparisonReport:
         return "cmp-" + self.report_digest[:40]
 
 
-# ---------------------------------------------------------------------------
-# durable pinning (append-only projection over the event store)
-# ---------------------------------------------------------------------------
+# Durable pinning (append-only projection over the event store)
 
 def _require_pinned_tasks(conn: storage.TeamCraftConnection, project_id: str,
                           plan: ExperimentPlan) -> None:
@@ -1181,13 +1043,7 @@ def _bind_attempt(conn: storage.TeamCraftConnection, project_id: str,
 def record_observation(conn: storage.TeamCraftConnection, project_id: str,
                        plan: ExperimentPlan,
                        observation: TaskObservation) -> events.Event:
-    """Append one arm/task observation against a pinned plan.
-
-    Everything the observation points at must already be durable: an unknown
-    usage id, an attempt from another task, or a slot outside the pinned
-    task/arm matrix fails closed rather than being dropped, so the report can
-    only ever be built from evidence that exists.
-    """
+    """Append one arm/task observation against a pinned plan."""
 
     if not isinstance(plan, ExperimentPlan):
         raise ValidationError("record_observation requires an ExperimentPlan")
@@ -1285,20 +1141,11 @@ def record_comparison(conn: storage.TeamCraftConnection, project_id: str,
     return event
 
 
-# ---------------------------------------------------------------------------
-# durable fact lookups used by the reducer (read-only)
-# ---------------------------------------------------------------------------
+# Durable fact lookups used by the reducer (read-only)
 
 def _durable_intervention_count(conn: storage.TeamCraftConnection, project_id: str,
                                 task_id: str) -> int:
-    """Durable human-intervention evidence for one task.
-
-    Counted as recorded accept/reject decisions on verification results plus
-    confirmed cloud-escalation approvals.  This is a *floor* on interventions
-    anyone can point at: declaring more interventions than the store can back is
-    surfaced as a gap, while declaring fewer is the understatement this check
-    exists to catch.
-    """
+    """Durable human-intervention evidence for one task."""
 
     approvals = int(conn.execute(
         "SELECT COUNT(*) FROM approvals WHERE project_id = ? AND task_id = ?",
@@ -1330,14 +1177,7 @@ def _dimension_over(records: Sequence[usage.UsageRecord], name: str) -> usage.Di
 
 
 def _cost_value(records: Sequence[usage.UsageRecord]) -> MetricValue:
-    """Strict cloud spend over ``records``, only if it is fully attributable.
-
-    Requires: at least one costed record, a cost (or an explicit unknown) on
-    every record, one single currency, and a price version on every indirectly costed
-    record.  Anything less returns None plus the reason codes, because a
-    partially priced total is exactly the "50 % saving" mirage the roadmap
-    warns about.
-    """
+    """Strict cloud spend over ``records``, only if it is fully attributable."""
 
     if not records:
         return MetricValue(amount=None, reasons=(BLOCKER_USAGE_UNAVAILABLE,))
@@ -1373,13 +1213,7 @@ def _cost_value(records: Sequence[usage.UsageRecord]) -> MetricValue:
 
 def _locality_counts(observations: Sequence[TaskObservation],
                      records: Sequence[usage.UsageRecord]) -> tuple[dict[str, int], int]:
-    """Where the arm's evidence says work actually ran.
-
-    Attempts (per-attempt locality, the dispatch-time fact) and usage records
-    (per-record locality, the billing-side fact) are counted separately and
-    merged, so a claim that "everything was cloud" is checked from two sides.
-    ``unknown`` counts evidence whose locality nobody recorded.
-    """
+    """Where the arm's evidence says work actually ran."""
 
     counts = {"cloud": 0, "local": 0, "unknown": 0}
     for observation in observations:
@@ -1404,9 +1238,7 @@ def _locality_violations(arm: str, counts: Mapping[str, int]) -> tuple[str, ...]
     return tuple(violations)
 
 
-# ---------------------------------------------------------------------------
-# the reducer
-# ---------------------------------------------------------------------------
+# The reducer
 
 def _summarize_arm(conn: storage.TeamCraftConnection, project_id: str,
                    plan: ExperimentPlan, arm: str,
@@ -1443,7 +1275,6 @@ def _summarize_arm(conn: storage.TeamCraftConnection, project_id: str,
     seen_unbound = set()
     for observation in observations:
         # Other arms can have separate terminal Attempts on this same Task.
-        # Only this observation's Attempts can contribute missing-ledger gaps.
         observed_attempts = {a.attempt_id for a in observation.attempts}
         ids = frozenset(observation.usage_ids)
         for record in usage.strict_task_records(
@@ -1465,10 +1296,7 @@ def _summarize_arm(conn: storage.TeamCraftConnection, project_id: str,
     local_records = [record for record in records if record.locality == "local"]
     cloud_total = usage.strict_token_total(cloud_records)
     local_total = usage.strict_token_total(local_records)
-    # An arm that demonstrably used no local capacity has a local share of 0.0,
-    # not an unknown: "nothing local" is a reported fact once every piece of
-    # evidence in the arm carries a locality.  Without that proof the share
-    # stays unknown rather than defaulting to zero.
+    # An arm that demonstrably used no local capacity has a local share of 0.0, not an unknown.
     cloud_amount = cloud_total.strict_total
     if cloud_amount is None and records and not unattributed_locality \
             and not cloud_records:
@@ -1604,13 +1432,7 @@ def _proven_zero_cloud(summary: ArmSummary) -> bool:
 
 
 def _arm_value(summary: ArmSummary, name: str, *, coverage_complete: bool) -> MetricValue:
-    """One arm's strict contribution to one metric, with reason codes.
-
-    Coverage/outcome/locality/intervention reasons apply to every metric: an arm
-    whose picture is incomplete cannot produce a comparable figure.  Usage
-    reasons attach only to the token/cost metrics — an arm may legitimately have
-    no usage telemetry and still have an auditable failed-attempt count.
-    """
+    """One arm's strict contribution to one metric, with reason codes."""
 
     usage_metric = name in _USAGE_METRICS
     reasons: list[str] = []
@@ -1681,8 +1503,7 @@ def _arm_value(summary: ArmSummary, name: str, *, coverage_complete: bool) -> Me
         if amount is None:
             reasons.append(BLOCKER_USAGE_PARTIAL)
     elif name == "cloud_cost_microunits":
-        # The cost value carries its own attribution reasons (currency, price
-        # version); the arm-level reasons below still apply on top of them.
+        # The cost value carries its own attribution reasons (currency, price version); the arm-level reasons below still apply on top of them.
         cost = summary.cloud_cost
         amount, unknown = cost.amount, cost.unknown_count
         reasons.extend(cost.reasons)
@@ -1711,9 +1532,7 @@ def _compare(name: str, baseline_arm: str, other_arm: str,
              grade_ok: bool, grade_reasons: tuple[str, ...]) -> MetricComparison:
     reasons = tuple(f"{baseline_arm}:{item}" for item in baseline.reasons) \
         + tuple(f"{other_arm}:{item}" for item in other.reasons) + grade_reasons
-    # Both arms must have produced a complete, gap-free figure for the same
-    # metric.  A number that exists but carries a known gap is shown (amount is
-    # not hidden) yet is never turned into a delta anyone could quote.
+    # Both arms must have produced a complete, gap-free figure for the same metric.
     comparable = baseline.complete and other.complete and grade_ok
     delta: float | int | None = None
     relative: float | None = None
@@ -1723,8 +1542,7 @@ def _compare(name: str, baseline_arm: str, other_arm: str,
         if isinstance(delta, float) or isinstance(baseline.amount, float):
             delta = float(delta)
         if baseline.amount == 0:
-            # A known-zero baseline: an absolute delta is meaningful, a
-            # percentage is not (and "infinite saving" is not a result).
+            # A known-zero baseline: an absolute delta is meaningful, a percentage is not (and "infinite saving" is not a result).
             reasons += (REASON_BASELINE_ZERO,)
         else:
             relative = delta / abs(baseline.amount)
@@ -1748,12 +1566,7 @@ def reduce_comparison(conn: storage.TeamCraftConnection, project_id: str,
                       observations: Iterable[TaskObservation], *,
                       observed_at: str | None = None,
                       clock: Clock | None = None) -> ComparisonReport:
-    """Reduce arm/task observations into the pinned, comparable report.
-
-    Deterministic: the same durable evidence, in any arrival order, reduces to
-    the same ``report_digest``.  Pass an explicit ``observed_at`` (or a fixed
-    clock) when you want the digest itself to be reproducible across runs.
-    """
+    """Reduce arm/task observations into the pinned, comparable report."""
 
     if not isinstance(plan, ExperimentPlan):
         raise ValidationError("reduce_comparison requires an ExperimentPlan")
@@ -1859,7 +1672,7 @@ def reduce_comparison(conn: storage.TeamCraftConnection, project_id: str,
             _add(BLOCKER_INTERVENTION_EVIDENCE, arm, gap)
         for reason in summary.cloud_cost.reasons:
             if reason == BLOCKER_USAGE_UNAVAILABLE:
-                continue  # already reported more precisely by the usage check
+                continue  # Already reported more precisely by the usage check
             _add(reason, arm,
                  f"cloud spend for this arm is not totalable ({reason}); it is"
                  " reported as unknown, never as zero")
@@ -1910,19 +1723,11 @@ def run_comparison(conn: storage.TeamCraftConnection, project_id: str,
                             observed_at=observed_at, clock=clock)
 
 
-# ---------------------------------------------------------------------------
-# what a live run still needs
-# ---------------------------------------------------------------------------
+# What a live run still needs
 
 @dataclass(frozen=True)
 class Requirement:
-    """One unresolved prerequisite for turning a plan into a live run.
-
-    ``authorization_required`` marks the items that need a human decision or a
-    credential this codebase will not read or invent (cloud API authorization,
-    escalation approval).  Nothing here claims any of them is satisfied without
-    durable evidence in the store.
-    """
+    """One unresolved prerequisite for turning a plan into a live run."""
 
     kind: str
     arm: str | None
@@ -2011,12 +1816,7 @@ def _probe_status(existing: providers.CapabilitySnapshot | None, now: datetime) 
 def live_requirements(conn: storage.TeamCraftConnection, project_id: str,
                      plan: ExperimentPlan, *, clock: Clock | None = None
                      ) -> RequirementsReport:
-    """What is still required before this plan can be run for real.
-
-    Read-only: it consults recorded M5-01 probes, M5-04 price snapshots, and
-    durable cloud-approval commands.  It never probes, never authorizes, and
-    never assumes a provider is reachable because a plan mentions it.
-    """
+    """What is still required before this plan can be run for real."""
 
     if not isinstance(plan, ExperimentPlan):
         raise ValidationError("live_requirements requires an ExperimentPlan")
@@ -2047,7 +1847,6 @@ def live_requirements(conn: storage.TeamCraftConnection, project_id: str,
             snapshot = probes.get(("provider", provider_name))
             status = _probe_status(snapshot, now)
             # ArmSpec declares sets of providers and models, without a pairing.
-            # Only oMLX in a local-capable arm has an established local adapter.
             if not spec.wants_cloud:
                 if provider_name in local_providers:
                     action = "run the local oMLX provider probe"

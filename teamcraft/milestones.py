@@ -1,9 +1,4 @@
-"""Project milestone plan stored in the durable event ledger.
-
-The v17 runtime remains wire-compatible with the old console. Milestone
-events are an additive projection on the append-only event stream, so plan
-changes are immediately visible to SSE consumers.
-"""
+"""Project milestone plan stored in the durable event ledger."""
 from __future__ import annotations
 
 import json
@@ -140,12 +135,7 @@ def assign_task(conn: TeamCraftConnection, project_id: str, milestone_id: str, t
 
 
 def unassign_task(conn: TeamCraftConnection, project_id: str, milestone_id: str, task_id: str, *, clock: Clock | None = None) -> bool:
-    """Unassign a task from its current milestone.
-
-    Returns True if an unassignment event was appended, False if the task was
-    already unassigned (idempotent no-op). Raises ConflictError if the task is
-    currently assigned to a different milestone.
-    """
+    """Unassign a task from its current milestone."""
     project_id, milestone_id, task_id = require_entity_id(project_id), require_entity_id(milestone_id), require_entity_id(task_id)
     require_milestone(conn, project_id, milestone_id)
     task = conn.execute("SELECT project_id FROM tasks WHERE id = ?", (task_id,)).fetchone()

@@ -1,13 +1,4 @@
-"""Uniform API error model (M3-01).
-
-Every failure the API surface can produce is rendered as the same JSON shape,
-mirroring PLAN §8.5::
-
-    {"code": "...", "message": "...", "details": ..., "request_id": "..."}
-
-Unknown/internal failures never echo exception text: the message is fixed and
-the real cause is only written to scrubbed server logs.
-"""
+"""Uniform API error model."""
 
 from __future__ import annotations
 
@@ -27,7 +18,7 @@ VALIDATION_FAILED = "VALIDATION_FAILED"
 CONFLICT = "CONFLICT"
 SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
 INTERNAL_ERROR = "INTERNAL_ERROR"
-#: Added for M3-03: bounded-concurrency refusals on the SSE surface.
+# Added for M3-03: bounded-concurrency refusals on the SSE surface.
 TOO_MANY_REQUESTS = "TOO_MANY_REQUESTS"
 
 _STATUS_DEFAULT_CODES: dict[int, str] = {
@@ -102,7 +93,6 @@ def error_response(
     )
     response = JSONResponse(status_code=status_code, content=payload)
     response.headers["X-Request-Id"] = payload["request_id"]
-    # This API is not a cross-origin resource: browsers must never be able to
-    # read responses from other origins' pages.
+    # This API is not a cross-origin resource: browsers must never be able to read responses from other origins' pages.
     response.headers["Cache-Control"] = "no-store"
     return response

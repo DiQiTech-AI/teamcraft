@@ -1,52 +1,4 @@
-"""M1-06 SQLite Fresh Start (Owner decision 2026-11-02, SQLite-only).
-
-Owner confirmation (2026-11-02): this product has no production legacy system
-and no legacy state that needs migration.  TeamCraft 2.0 is therefore a
-**SQLite-only Fresh Start**: ``.teamcraft/teamcraft.db`` at the current schema
-head is the state authority from project initialisation onward.  There is no
-production JSON->SQLite migration, no JSON rollback path, no dual authority,
-no old-writer freeze service and no cutover.  The former migration plan
-(1477cc0, rehearsal-only) is superseded and labelled as such in
-``doc/TEAMCRAFT_2_0_PLAN.md`` §11; git history is not rewritten.
-
-This module is a thin wrapper over :mod:`teamcraft.storage` and adds NO
-parallel integrity or concurrency machinery:
-
-* :func:`initialize_project_root` — for a new project root, create
-  ``.teamcraft/teamcraft.db`` via ``storage.migrate_to_head`` (transactional,
-  concurrent-safe, idempotent by M1-03/M1-04 guarantees), gate readiness on
-  ``storage.verify_database`` reporting integrity ok and a complete usable
-  schema at head, and prove the result reopens cleanly through
-  ``storage.connect``.  There is deliberately **no persisted Fresh Start
-  marker**: readiness is exactly "``migrate_to_head`` succeeded and
-  ``verify_database`` passes", so no extra protocol/status document can
-  disagree with the database.  Because the schema DDL commits atomically
-  inside ``migrate_to_head``, an interrupted initialization never leaves a
-  *ready-looking* database: the result is either no database file, or — as
-  the SIGKILL contract test demonstrates — a valid SQLite file rolled back to
-  schema version 0.  Such a schema-zero remnant is explicitly NOT READY
-  (``verify_database`` never reports head) and is refused or safely
-  re-initialized by a later call; nothing is ever auto-deleted.
-
-Refusals (all fail closed and never modify, move or delete the refused
-artefact):
-
-* relative/missing/non-directory or symlinked project root;
-* a non-empty legacy ``state.json`` in ``.teamcraft/`` or the pre-rename
-  ``.herdr-team/`` — explicit human disposition is required first, and this
-  module never reads, rewrites, moves or deletes it (zero-byte residue is
-  preserved untouched);
-* a database path that exists but is a symlink, not a regular file, or
-  non-empty without the SQLite header;
-* a database that fails the post-migration verification gate
-  (:class:`FreshStartIncompleteError`) — too-new schema and corrupt files are
-  already refused inside ``storage`` before anything changes.
-
-M1-07 (SQLite runtime integration: CLI/Command Service wiring) is
-**UNAUTHORIZED**: nothing in the runtime imports this module, and this module
-never contacts Herdr, sends prompts, or touches any state outside the
-explicitly passed project root.
-"""
+"""SQLite Fresh Start (Owner decision 2026-11-02, SQLite-only)."""
 
 from __future__ import annotations
 
@@ -59,10 +11,9 @@ from typing import Any
 from . import storage
 from .errors import StorageError, TeamCraftError, ValidationError
 
-#: Current runtime directory for a project (2026-10-27 decision).
+# Current runtime directory for a project (2026-10-27 decision).
 RUNTIME_DIRNAME = ".teamcraft"
-#: Pre-rename runtime directory; non-empty legacy state in either directory
-#: marks the root as NOT fresh and requires explicit human disposition.
+# Pre-rename runtime directory.
 LEGACY_RUNTIME_DIRNAME = ".herdr-team"
 LEGACY_STATE_FILENAME = "state.json"
 DATABASE_FILENAME = storage.DEFAULT_DATABASE_FILENAME
@@ -76,11 +27,7 @@ class FreshStartError(TeamCraftError):
 
 
 class LegacyStatePresentError(FreshStartError):
-    """A non-empty legacy JSON state exists; the root is not fresh.
-
-    The legacy file itself is never read into, rewritten, moved or deleted —
-    explicit human disposition is the only exit.
-    """
+    """A non-empty legacy JSON state exists; the root is not fresh."""
 
     def __init__(self, message: str, *, path: str, size: int) -> None:
         super().__init__(message)
@@ -100,9 +47,7 @@ class FreshStartIncompleteError(FreshStartError):
     """Post-migration verification did not confirm a complete head schema."""
 
 
-# ---------------------------------------------------------------------------
 # Guards (checked before anything is opened or created)
-# ---------------------------------------------------------------------------
 
 
 def _require_absolute_root(value: str | os.PathLike[str]) -> Path:
@@ -125,14 +70,7 @@ def _require_absolute_root(value: str | os.PathLike[str]) -> Path:
 
 
 def _assert_no_legacy_state(root: Path) -> None:
-    """Fail closed on non-empty legacy JSON; zero-byte residue is preserved.
-
-    Runtime directory components are inspected with ``lstat`` *before* any
-    lookup through them, so symlinked or irregular runtime directories are
-    refused without traversal.  Only ``FileNotFoundError`` counts as "no
-    state"; any other ``OSError`` (e.g. ``PermissionError``) fails closed —
-    an unreadable location must never be mistaken for a fresh one.
-    """
+    """Fail closed on non-empty legacy JSON; zero-byte residue is preserved."""
 
     for dir_name in (RUNTIME_DIRNAME, LEGACY_RUNTIME_DIRNAME):
         candidate_dir = root / dir_name
@@ -192,7 +130,7 @@ def _assert_database_file_usable(path: Path) -> None:
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return  # fresh creation is allowed
+        return  # Fresh creation is allowed
     if stat.S_ISLNK(info.st_mode):
         raise UnsupportedDatabaseFileError(
             f"database path must not be a symlink: {path}; refused without "
@@ -205,7 +143,7 @@ def _assert_database_file_usable(path: Path) -> None:
             path=str(path),
         )
     if info.st_size == 0:
-        return  # empty file: SQLite treats it as a brand-new database
+        return  # Empty file: SQLite treats it as a brand-new database
     with path.open("rb") as handle:
         header = handle.read(len(_SQLITE_MAGIC))
     if header != _SQLITE_MAGIC:
@@ -217,9 +155,7 @@ def _assert_database_file_usable(path: Path) -> None:
         )
 
 
-# ---------------------------------------------------------------------------
 # Public API
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -251,18 +187,7 @@ def initialize_project_root(
     *,
     busy_timeout_ms: int = 10000,
 ) -> FreshStartReport:
-    """Bring ``project_root`` to a verified SQLite Fresh Start state.
-
-    Readiness is exactly: ``storage.migrate_to_head`` completed and
-    ``storage.verify_database`` reports integrity ok, schema usable and at
-    head, and the database reopens through ``storage.connect``.  Idempotent:
-    an already-initialized root is re-verified and reused with no row, schema
-    or file changes.  Concurrent first inits converge inside
-    ``migrate_to_head`` (single ``BEGIN IMMEDIATE`` winner/loser semantics).
-    Failures are fail closed and never modify pre-existing files; retrying
-    converges.  Never contacts Herdr and never performs any JSON migration or
-    cutover.
-    """
+    """Bring ``project_root`` to a verified SQLite Fresh Start state."""
 
     root = _require_absolute_root(project_root)
     _assert_no_legacy_state(root)
@@ -290,7 +215,7 @@ def initialize_project_root(
     db_path = runtime / DATABASE_FILENAME
     _assert_database_file_usable(db_path)
 
-    # Transactional, concurrent-safe create/adopt (M1-03 guarantees reused).
+    # Transactional, concurrent-safe create/adopt.
     migration = storage.migrate_to_head(db_path, busy_timeout_ms=busy_timeout_ms)
     verification = storage.verify_database(db_path)
     if not (
@@ -312,8 +237,7 @@ def initialize_project_root(
             "the database file was left in place untouched"
         )
 
-    # Readiness also requires a runtime-style reopen (WAL, FK, write gate)
-    # against the verified head database; no writes happen during the probe.
+    # Readiness also requires a runtime-style reopen (WAL, FK, write gate) against the verified head database; no writes happen during the probe.
     try:
         conn = storage.connect(db_path)
     except StorageError as exc:

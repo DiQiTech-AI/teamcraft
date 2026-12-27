@@ -16,11 +16,7 @@ class ProtocolError(ValueError):
 VERSION_RE = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)$")
 HEADER_RE = re.compile(rb"\A---\r?\nprotocol_version: ([0-9]+\.[0-9]+\.[0-9]+)\r?\n---\r?\n")
 
-#: The only harnesses whose installed CEO Skill may pin the protocol.
-#: Codex/OpenCode/Antigravity load the canonical ``.agents`` tree; Claude loads the
-#: installer-managed byte-identical copy under ``.claude``.  Mapping a harness
-#: to a root never changes the artifact contract: both trees are verified by
-#: the same frontmatter/manifest/SHA-256 rules below.
+# The only harnesses whose installed CEO Skill may pin the protocol.
 SKILL_ROOTS: dict[str, tuple[str, ...]] = {
     "codex": (".agents", "skills", "teamcraft-ceo"),
     "opencode": (".agents", "skills", "teamcraft-ceo"),
@@ -74,14 +70,7 @@ def verify_protocol(directory: str | Path, *, expected_version: str | None = Non
 def discover_protocol(project_root: str | Path, harness: str, *,
                       expected_version: str | None = None,
                       expected_sha256: str | None = None) -> ProtocolSnapshot:
-    """Discover the installed CEO Skill for one supported harness.
-
-    Codex and OpenCode resolve through the shared ``.agents/skills`` tree;
-    Claude Code resolves through its installer-managed ``.claude/skills``
-    copy.  Unknown harnesses stay rejected, and every supported harness must
-    still satisfy the identical Skill frontmatter and pinned protocol
-    version/SHA-256 contract (no relaxed pin).
-    """
+    """Discover the installed CEO Skill for one supported harness."""
     try:
         parts = SKILL_ROOTS[harness]
     except (KeyError, TypeError):

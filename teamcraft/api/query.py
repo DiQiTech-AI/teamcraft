@@ -1,64 +1,4 @@
-"""M3-02 read-only Query API routes (mounted on the M3-01 guarded app).
-
-Every route here is a ``GET``: authentication is inherited from
-``SecurityMiddleware`` (query paths are not public), and all data comes from
-the single :class:`teamcraft.query.QueryService` — routes never touch the
-database directly.  Failure mapping is uniform:
-
-* unknown entity            -> 404 ``NOT_FOUND`` (generic message, no echo)
-* malformed filter/limit    -> 422 ``VALIDATION_FAILED`` (same code as the
-  framework-level validation errors handled in ``create_app``)
-* integrity conflict        -> 409 ``CONFLICT`` (a stored record that no
-  longer re-proves itself — malformed payload or digest mismatch — is a
-  typed, clean conflict, never an unhandled 500)
-* store unavailable/too-new -> 503 ``SERVICE_UNAVAILABLE``
-* anything else             -> the app-level uniform 500 (no detail echo)
-
-Responses run through response-level redaction so token material cannot ride
-inside historical free text.  No route submits commands, dispatches work, or
-enqueues wakes — the Query surface is physically read-only (the service only
-opens ``mode=ro`` SQLite channels).
-
-M4-04 adds the READ side of the local-only Commit/Diff evidence chain
-(:mod:`teamcraft.delivery`): the current commit/ship/approval evidence for one
-Attempt (and per-Task across Attempts), one ship evidence by id, and the
-COMPLETE base-to-Commit diff artifact.  These reads call the Core delivery
-readers over one strict ``mode=ro`` connection derived from the QueryService's
-database path — the same snapshot discipline every other query route uses — so
-this surface physically cannot write Git or DB state, and no client input ever
-becomes a Git argv, path, or shell argument.  Behavior stays honest:
-
-* missing evidence -> explicit ``null`` fields (or 404 for unknown ids);
-* stale evidence   -> durable ``freshness`` verdicts (Task version bump,
-  policy/verifier-config drift, broken chain, settled-decision rules) using a
-  controlled signal vocabulary — raw Core problem text never rides the wire;
-* the diff artifact is returned COMPLETE (Core already refuses oversized diffs
-  fail-closed; this surface never truncates a "complete" digest), and a
-  tampered/missing artifact surfaces as 503/404 rather than a lie;
-* absolute workspace paths never appear in any response body.
-
-M6-01 adds the read-only project dependency DAG
-(:meth:`teamcraft.query.QueryService.project_dependency_graph`): durable
-edges plus status/role/blocker facts for the console visualization — no
-edge can be written through this surface.
-
-Lane A5 (M5-05 extension) adds two read-only projections on top of the
-usage ledger views in this router: harness/model grouping
-(``breakdown.by_harness`` / ``by_model`` / ``by_harness_model``) and a
-savings block (``savings``).  The avoided-cloud-cost figure is an ESTIMATE
-that exists when the effective price table — the built-in default catalog
-(:mod:`teamcraft.model_prices`), the project's ``.teamcraft/model_prices.json``
-overrides, and registered :class:`teamcraft.usage.PriceSnapshot` events —
-covers the local records (via ``usage.estimate_cost_microunits``); it is
-forever labelled ``estimated`` with its ``price_version`` and coverage, and
-stays ``null`` with explicit reasons otherwise (a corrupt price override
-file fails closed: no invented prices, no 500).  The savings block also
-carries ``estimated_saved_tokens`` — the exact reported local-model tokens
-restated as an explicit token-savings figure (null unless the local side is
-fully known — never 0; never a percentage, never a price).  No percentage
-saving is ever computed or emitted here — an unconditional "saved 80%"
-claim is structurally impossible on this surface.
-"""
+"""Read-only Query API routes."""
 
 from __future__ import annotations
 
@@ -92,37 +32,23 @@ from .errors import (
 )
 from .redaction import redact_value
 
-#: Generic, uniform failure texts (never echo identifiers, paths, or raw
-#: filter values — the shape and code are identical across all routes).
+# Generic, uniform failure texts (never echo identifiers, paths, or raw filter values — the shape and code are identical across all routes).
 _NOT_FOUND_MESSAGE = "The requested resource does not exist."
 _INVALID_QUERY_MESSAGE = "The query parameters are invalid."
 _CONFLICT_MESSAGE = "The request conflicts with a stored record."
 _UNAVAILABLE_MESSAGE = "The core snapshot store is unavailable."
 
-#: Pagination bounds for the per-Task delivery listing (evidence rows are
-#: unique per Attempt; the cap keeps a response bounded regardless of data).
+# Pagination bounds for the per-Task delivery listing (evidence rows are unique per Attempt.
 DELIVERY_LIST_DEFAULT_LIMIT = 50
 DELIVERY_LIST_MAX_LIMIT = 200
 
-#: Controlled vocabulary for ``freshness.signals``.  Core currency problems
-#: are prefixed with one of these tags; the API exposes ONLY the tags so a
-#: stale-evidence verdict is machine-checkable without leaking free text
-#: (branch titles aside, problem messages can embed workspace paths).
+# Controlled vocabulary for ``freshness.signals``.
 _FRESHNESS_SIGNALS = frozenset({
     "bindings", "status", "version", "attempt", "brief", "worker report",
     "allocation", "branch", "base", "head", "dirty", "identity", "git",
     "policy", "chain", "commit", "diff", "verifier", "evidence", "binding",
     "other",
 })
-
-
-# ---------------------------------------------------------------------------
-# Evidence DTOs (shared with the M4-04 Command write echoes)
-#
-# Absolute workspace paths (``worktree_path``) are deliberately EXCLUDED:
-# responses identify evidence by durable ids/digests only, keeping the same
-# no-path-leak discipline the M3-01..M3-04 surfaces pin in tests.
-# ---------------------------------------------------------------------------
 
 
 def commit_evidence_dto(evidence: delivery_core.CommitEvidence) -> dict[str, Any]:
@@ -293,19 +219,12 @@ def freshness_dto(verdict: delivery_core.DeliveryFreshness) -> dict[str, Any]:
     return {"ok": bool(verdict.ok), "signals": signals}
 
 
-# ---------------------------------------------------------------------------
 # Read channel + view builders
-# ---------------------------------------------------------------------------
 
 
 @contextlib.contextmanager
 def _ro_channel(service: QueryService) -> Iterator[sqlite3.Connection]:
-    """One fresh strict ``mode=ro`` connection over the QueryService store.
-
-    Mirrors :meth:`teamcraft.query.QueryService._read` (never creates files,
-    schema-version-gated) so the M4-04 delivery readers run under exactly the
-    same snapshot discipline as every other query route.
-    """
+    """One fresh strict ``mode=ro`` connection over the QueryService store."""
 
     db_path = service.database_path
     if not db_path.is_file():
@@ -368,14 +287,7 @@ def _attempt_delivery_view(
     *,
     live_git: bool,
 ) -> dict[str, Any]:
-    """Honest per-Attempt delivery view with durable currency verdicts.
-
-    ``freshness`` keys exist only for records that exist.  Once an ``accept``
-    approval has settled the chain, commit/ship currency is no longer reported
-    (the Task legitimately sits DONE at ``task_version + 1``); the approval's
-    own verdict — which re-derives the whole chain under ``after_accept``
-    semantics — is the durable currency statement in that state.
-    """
+    """Honest per-Attempt delivery view with durable currency verdicts."""
 
     accepted = approval is not None and approval.decision == "accept"
     freshness: dict[str, Any] = {}
@@ -515,45 +427,14 @@ def _delivery_page_params(
     return limit, offset
 
 
-# ---------------------------------------------------------------------------
-# Usage harness/model grouping + savings panel (Lane A5, M5-05 extension)
-#
-# The QueryService usage views stay the single source of truth for the
-# ledger facts (they validate filters, page ``items``, and own totals).  This
-# layer ADDS two read-only projections over the SAME filtered record set —
-# re-derived over one fresh strict ``mode=ro`` channel, the snapshot
-# discipline the M4-04 delivery readers above already use — because the
-# paged DTO deliberately does not carry every record:
-#
-# * ``breakdown.by_harness`` / ``by_model`` / ``by_harness_model`` — the
-#   whole filtered set grouped by the record's own harness/model identity.
-#   NULL harness/model stays a visible ``unavailable`` group (never dropped,
-#   never assumed), and every group total carries the shared totals DTO
-#   (known sums, unknown counts, completeness labels — NULL never 0);
-# * ``savings`` — local tokens (exact, as reported) vs cloud tokens, and the
-#   AVOIDED cloud cost.  The avoided figure is an ESTIMATE produced only by
-#   ``usage.estimate_cost_microunits`` over the effective price table — the
-#   built-in default catalog (:mod:`teamcraft.model_prices`), the project's
-#   ``.teamcraft/model_prices.json`` overrides, and REGISTERED
-#   PriceSnapshots — is labelled ``estimated`` with its ``price_version`` and
-#   a coverage verdict (complete/partial + the count of records missing
-#   tokens), and stays ``null`` with explicit reasons when a price is
-#   unavailable (bad/invalid price authorities fail closed), tokens are
-#   missing, or currencies mix.  The estimated ratio requires complete,
-#   same-currency estimates on both sides and a positive combined cost.
-# ---------------------------------------------------------------------------
-
-#: Token quantities one record must report for its cloud-cost estimate to be
-#: producible at all (a NULL among them makes the record unestimable —
-#: missing is missing, never zero; ``usage.estimate_cost_microunits``
-#: refuses partial usage outright).
+# Token quantities one record must report for its cloud-cost estimate to be producible at all (a NULL among them makes the record unestimable.
 _ESTIMATE_TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_tokens")
 
-#: Controlled safe reason code syntax (never echo raw free text over the wire).
+# Controlled safe reason code syntax (never echo raw free text over the wire).
 _SAFE_REASON_CODE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
-#: Sources representing local command / verification runs that do not invoke a model.
+# Sources representing local command / verification runs that do not invoke a model.
 _NON_MODEL_SOURCES = frozenset({"worktree_verification_run"})
-#: Token fields reported in ``data_quality.exact_only_tokens``.
+# Token fields reported in ``data_quality.exact_only_tokens``.
 _EXACT_TOKEN_FIELDS = (
     "input_tokens", "output_tokens", "cache_tokens", "total_tokens",
 )
@@ -566,13 +447,7 @@ def _usage_group_label(value: str | None) -> str:
 
 
 def _record_token_total(record: usage_core.UsageRecord) -> int | None:
-    """Best defensible per-record token total — never a guess.
-
-    Mirrors :func:`teamcraft.experiment._record_token_total`: a reported
-    ``total_tokens`` wins; otherwise input+output when BOTH are known; cache
-    is excluded because it may already sit inside the input count; anything
-    else stays unknown (NULL, never zero).
-    """
+    """Best defensible per-record token total — never a guess."""
 
     if record.total_tokens is not None:
         return record.total_tokens
@@ -584,12 +459,7 @@ def _record_token_total(record: usage_core.UsageRecord) -> int | None:
 def _usage_token_side_dto(
     records: list[usage_core.UsageRecord], *, empty_label: str
 ) -> dict[str, Any]:
-    """One locality side of the savings panel (DimensionTotal discipline).
-
-    Reported quantities only — never estimated here.  ``known_sum`` is NULL
-    when nothing was reported (unavailable, not zero); a partial side keeps
-    the strict total NULL and labels how many contributors were unknown.
-    """
+    """One locality side of the savings panel (DimensionTotal discipline)."""
 
     values = [_record_token_total(record) for record in records]
     known = [value for value in values if value is not None]
@@ -628,8 +498,7 @@ def _snapshot_sort_key(
 
 
 def _project_repo_path(conn: sqlite3.Connection, project_id: str) -> str | None:
-    """The project's durable ``repo_path`` (where ``.teamcraft`` lives), or
-    ``None`` when the project is unknown / carries no repo path.  Read-only."""
+    """The project's durable ``repo_path`` (where ``.teamcraft`` lives), or ``None`` when the project is unknown / carries no repo path."""
 
     row = conn.execute(
         "SELECT repo_path FROM projects WHERE id = ?", (project_id,)).fetchone()
@@ -639,21 +508,7 @@ def _project_repo_path(conn: sqlite3.Connection, project_id: str) -> str | None:
 def _price_snapshots_by_model(
     conn: sqlite3.Connection, project_id: str,
 ) -> tuple[dict[str, usage_core.PriceSnapshot], str | None]:
-    """Effective price table per model, or ``({}, reason)`` on failure.
-
-    Merge order per model (later wins): the built-in DEFAULT catalog
-    (:mod:`teamcraft.model_prices`, in code — never written to the DB), the
-    project's ``.teamcraft/model_prices.json`` overrides, then the newest
-    REGISTERED snapshot per model (mirroring
-    ``usage.latest_price_snapshot``'s newest-per-model choice).  Defaults
-    nothing overrides are preserved.
-
-    Both price authorities fail CLOSED: a registered snapshot that no longer
-    re-proves itself is an integrity conflict, and a corrupt/invalid override
-    file is a config conflict — in either case pricing stays UNAVAILABLE
-    (never invented, no 500) while the usage view keeps serving its ledger
-    facts and the token-savings figures.
-    """
+    """Effective price table per model, or ``({}, reason)`` on failure."""
 
     try:
         snapshots = usage_core.latest_price_snapshots(conn, project_id)
@@ -748,17 +603,7 @@ def _usage_savings_dto(
     snapshots: dict[str, usage_core.PriceSnapshot],
     snapshot_error: str | None,
 ) -> dict[str, Any]:
-    """The savings panel numbers — reported tokens and conditional cost estimates.
-
-    ``avoided_cloud_cost_microunits`` is non-null ONLY when every local
-    record is estimable (complete tokens + a price in the effective table —
-    built-in default catalog, project ``.teamcraft/model_prices.json``
-    override, or registered PriceSnapshot — plus compatible rates/currency):
-    a partially priced total is exactly the "saved X %" mirage the roadmap
-    refuses, so any gap keeps the figure NULL and states the reason.  The
-    figure, when present, is forever an ``estimated`` derivation labelled
-    with the ``price_version``(s) it used.
-    """
+    """The savings panel numbers — reported tokens and conditional cost estimates."""
 
     local = [record for record in records if record.locality == "local"]
     cloud = [record for record in records if record.locality == "cloud"]
@@ -768,11 +613,7 @@ def _usage_savings_dto(
         local, empty_label="unavailable — no local usage records (not zero)")
     cloud_tokens = _usage_token_side_dto(
         cloud, empty_label="unavailable — no cloud usage records (not zero)")
-    # An explicit, honest TOKEN-savings figure: the exact reported local
-    # token count re-expressed as the tokens saved by running on explicitly
-    # local models.  It follows the local side's strict_total discipline —
-    # NULL (never 0) unless every local record reported its tokens — and it
-    # is never a percentage and never money.
+    # An explicit, honest TOKEN-savings figure.
     estimated_saved_tokens = local_tokens["strict_total"]
 
     effective_prices = snapshots if snapshot_error is None else {}
@@ -844,13 +685,7 @@ def _usage_savings_dto(
 def _usage_grouping_dto(
     records: list[usage_core.UsageRecord],
 ) -> dict[str, dict[str, Any]]:
-    """Harness/model groupings over the WHOLE filtered record set.
-
-    Each group total reuses the QueryService totals DTO verbatim
-    (``_usage_totals_dto``) so the console renders groupings, trend buckets
-    and grand totals with ONE contract — a second compact shape here once
-    rendered costs as ``undefined`` (M5-05 QA blocker).
-    """
+    """Harness/model groupings over the WHOLE filtered record set."""
 
     buckets: dict[str, dict[str, list[usage_core.UsageRecord]]] = {
         "by_harness": {}, "by_model": {}, "by_harness_model": {}}
@@ -870,12 +705,7 @@ def _usage_grouping_dto(
 
 
 def _is_non_model_record(record: usage_core.UsageRecord) -> bool:
-    """True for local verifier/command records that do not invoke a model.
-
-    Separates local verification command executions (``worktree_verification_run``
-    or a ``verifier`` row with null ``model``/``harness`` and ``unavailable``
-    precision) from missing model-invocation usage records.
-    """
+    """True for local verifier/command records that do not invoke a model."""
 
     if record.source in _NON_MODEL_SOURCES:
         return True
@@ -892,13 +722,7 @@ def _collection_reasons_by_attempt(
     project_id: str,
     attempt_ids: Iterable[str],
 ) -> dict[str, str]:
-    """Read-only derivation of per-Attempt unavailable reason codes.
-
-    Inspects durable ``usage.collection_requested``,
-    ``usage.collection_finalized``, and ``usage.collection_reconciled`` events
-    for the target Attempts.  Only controlled reason codes matching
-    :data:`_SAFE_REASON_CODE` ever ride the wire.
-    """
+    """Read-only derivation of per-Attempt unavailable reason codes."""
 
     wanted = {aid for aid in attempt_ids if aid}
     if not wanted:
@@ -948,8 +772,7 @@ def _collection_reasons_by_attempt(
                 else:
                     reasons[attempt_id] = "unspecified"
             elif status == "exact" or reconciled_exact:
-                # Marker declared exact yet projected record degraded to
-                # unavailable -> stored ledger event failed decoding/digest.
+                # Marker declared exact yet projected record degraded to unavailable -> stored ledger event failed decoding/digest.
                 reasons[attempt_id] = "ledger_invalid"
             elif status == "not_applicable":
                 raw_code = marker.get("reason_code")
@@ -979,13 +802,7 @@ def _usage_data_quality_dto(
     records: list[usage_core.UsageRecord],
     reasons_by_attempt: dict[str, str],
 ) -> dict[str, Any]:
-    """Top-level data-governance summary over the whole filtered record set.
-
-    Separates verified ``exact`` records, ``estimated`` records, missing model
-    usage (with durable collection reasons), and non-model local verifier /
-    command rows.  Exact-only sums cover ``precision == "exact"`` records ONLY
-    and stay NULL (never zero) when no exact record reported that dimension.
-    """
+    """Top-level data-governance summary over the whole filtered record set."""
 
     exact_records = [r for r in records if r.precision == "exact"]
     estimated_count = sum(1 for r in records if r.precision == "estimated")
@@ -1056,14 +873,7 @@ def _exact_cloud_cost_estimate_dto(
     snapshots: dict[str, usage_core.PriceSnapshot],
     snapshot_error: str | None,
 ) -> dict[str, Any]:
-    """Explicitly separate ESTIMATE of cloud cost over EXACT cloud records only.
-
-    Computed strictly through :func:`teamcraft.usage.estimate_cost_microunits`
-    and the effective price table.  Always labelled ``estimated``, states how
-    many unavailable/estimated cloud records were excluded, fails closed on
-    any unpriced or incomplete exact cloud record or price-authority error,
-    and is NEVER mixed into strict totals or strict ``savings``.
-    """
+    """Explicitly separate ESTIMATE of cloud cost over EXACT cloud records only."""
 
     cloud = [r for r in records if r.locality == "cloud"]
     exact_cloud = [r for r in cloud if r.precision == "exact"]
@@ -1142,14 +952,7 @@ def _exact_savings_estimate_dto(
     snapshots: dict[str, usage_core.PriceSnapshot],
     snapshot_error: str | None,
 ) -> dict[str, Any]:
-    """Explicitly separate exact-only savings ESTIMATE over ``precision == 'exact'`` records.
-
-    Computed strictly over exact local and exact cloud records with complete
-    tokens and effective price snapshots (reusing :func:`_estimate_usage_side`
-    so the cloud side aligns with ``estimates.exact_cloud_cost``).  Legacy
-    unavailable or estimated records are explicitly counted as excluded and
-    never mixed in; strict ``savings`` remains completely unchanged.
-    """
+    """Explicitly separate exact-only savings ESTIMATE over ``precision == 'exact'`` records."""
 
     local = [r for r in records if r.locality == "local"]
     cloud = [r for r in records if r.locality == "cloud"]
@@ -1299,18 +1102,7 @@ def _usage_record_estimate(
     snapshots: dict[str, usage_core.PriceSnapshot],
     snapshot_error: str | None,
 ) -> dict[str, Any]:
-    """Classify one usage record for separate table/row cost estimation.
-
-    Mutually exclusive classification order:
-    1. already has reported ``cost_microunits`` (including legal 0) -> excluded
-    2. non-model verifier/command row -> excluded
-    3. ``precision == "unavailable"`` -> excluded
-    4. ``precision == "estimated"`` -> excluded (never re-estimated)
-    5. price-table integrity/config error -> unavailable (``pricing_disabled``)
-    6. missing required token dimensions -> unavailable (``missing_tokens``)
-    7. unpriced model / missing rate / currency mismatch -> unavailable (``unpriced``)
-    8. ``usage.estimate_cost_microunits`` succeeds -> estimated
-    """
+    """Classify one usage record for separate table/row cost estimation."""
 
     if record.cost_microunits is not None:
         return {
@@ -1673,20 +1465,13 @@ def _task_usage_view(
     return payload
 
 
-# ---------------------------------------------------------------------------
-# Sanitized diagnostics preview (M6-03)
-# ---------------------------------------------------------------------------
+# Sanitized diagnostics preview
 
 
 def _parse_diagnostics_sections(
     sections: list[str] | None,
 ) -> tuple[str, ...] | None:
-    """Parse optional comma/repeatable ``sections`` query parameter.
-
-    Fail closed on empty values, trailing commas, or over-allowlist counts;
-    allowlist membership and duplicate checks stay delegated to
-    :func:`teamcraft.diagnostics._validate_selection` / ``build_preview``.
-    """
+    """Parse optional comma/repeatable ``sections`` query parameter."""
 
     if sections is None:
         return None
@@ -1735,9 +1520,7 @@ def _project_diagnostics(
     }
 
 
-# ---------------------------------------------------------------------------
 # Router
-# ---------------------------------------------------------------------------
 
 
 def build_query_router(
@@ -1745,13 +1528,7 @@ def build_query_router(
     *,
     secret_provider: Callable[[], Iterable[str]] = tuple,
 ) -> APIRouter:
-    """Create the authenticated read-only query router.
-
-    Args:
-        service: the single Query Service the whole surface reads through.
-        secret_provider: current secret values (session token and any
-            rotated predecessors) used to redact response text.
-    """
+    """Create the authenticated read-only query router."""
 
     router = APIRouter(prefix="/api/v1")
 
@@ -1791,25 +1568,19 @@ def build_query_router(
         except ValidationError:
             raise ApiError(422, VALIDATION_FAILED, _INVALID_QUERY_MESSAGE) from None
         except ConflictError:
-            # A stored record that no longer re-proves itself (malformed
-            # payload or digest mismatch: capability snapshot, usage record,
-            # probe event, ...) is a typed integrity conflict.  Map it to a
-            # clean 409 here so NO query route can leak it as a 500 — the
-            # message stays uniform and never echoes Core text.
+            # A stored record that no longer re-proves itself (malformed payload or digest mismatch.
             raise ApiError(409, CONFLICT, _CONFLICT_MESSAGE) from None
         except QueryUnavailableError:
             raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE) from None
         except StorageError:
-            # Durable evidence that no longer re-proves itself (tampered
-            # artifact, broken chain) is a store-integrity failure: the
-            # uniform 503 keeps the shape honest without echoing Core text.
+            # Durable evidence that no longer re-proves itself (tampered artifact, broken chain) is a store-integrity failure.
             raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE) from None
         except sqlite3.Error:
             # Driver text can embed paths; surface only the uniform shape.
             raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE) from None
         return redact_value(payload, _secrets())
 
-    # -- Projects -------------------------------------------------------------
+    # Projects
 
     @router.get("/projects")
     def list_projects(limit: int | None = None, offset: int | None = None) -> Any:
@@ -1853,12 +1624,7 @@ def build_query_router(
     def get_project_capabilities(project_id: str) -> Any:
         return _run(lambda: service.get_project_capabilities(project_id))
 
-    # -- Sanitized diagnostics preview (M6-03) ----------------------------------
-    #
-    # Read-only sanitized diagnostics preview scoped to one existing project.
-    # Never writes to the filesystem, never exposes raw secrets/paths/env/logs,
-    # and delegates all allowlist/redaction/size bounds to
-    # :mod:`teamcraft.diagnostics`.
+    # Sanitized diagnostics preview ---------------------------------- Read-only sanitized diagnostics preview scoped to one existing project.
 
     @router.get("/projects/{project_id}/diagnostics")
     def get_project_diagnostics(
@@ -1874,14 +1640,6 @@ def build_query_router(
             )
         )
 
-    # -- Dependency DAG (M6-01) -------------------------------------------------
-    #
-    # Read-only graph over ``tasks`` + ``task_dependencies`` for the console's
-    # DAG view.  Route params/filters are ids and closed-set enum values only;
-    # the payload is the same durable edges the per-task dependency route
-    # serves, plus derived depth/blocker facts.  There is no write twin: no
-    # method here (or anywhere on this router) can add, move or delete an
-    # edge, so the UI physically cannot manufacture a cycle.
 
     @router.get("/projects/{project_id}/dependency-graph")
     def get_project_dependency_graph(
@@ -1897,22 +1655,13 @@ def build_query_router(
             )
         )
 
-    # -- Tasks ------------------------------------------------------------------
+    # Tasks
 
     @router.get("/tasks/{task_id}")
     def get_task(task_id: str) -> Any:
         return _run(lambda: service.get_task(task_id))
 
-    # -- Usage & cost (M5-05; Lane A5 adds harness/model grouping + savings) --
-    #
-    # Read-only projections over the durable M5-04 usage ledger.  Filters are
-    # closed sets (role/locality/precision) plus timezone-aware ISO time
-    # windows; anything unrecognized fails 422 through the uniform handler,
-    # and every response passes the same redaction as the rest of the API.
-    # The project/task usage payloads additionally carry
-    # ``breakdown.by_harness`` / ``by_model`` / ``by_harness_model`` and a
-    # ``savings`` block (estimated-only avoided cloud cost, see the helper
-    # section above) — never a fixed percentage.
+    # Usage & cost -- Read-only projections over the durable M5-04 usage ledger.
 
     @router.get("/tasks/{task_id}/usage")
     def get_task_usage(
@@ -2018,7 +1767,7 @@ def build_query_router(
             )
         )
 
-    # -- Attempts and Sessions ----------------------------------------------------
+    # Attempts and Sessions
 
     @router.get("/attempts/{attempt_id}")
     def get_attempt(attempt_id: str) -> Any:
@@ -2028,7 +1777,7 @@ def build_query_router(
     def get_session(session_id: str) -> Any:
         return _run(lambda: service.get_session(session_id))
 
-    # -- Agents / runtime members --------------------------------------------------
+    # Agents / runtime members
 
     @router.get("/projects/{project_id}/roster")
     def project_roster(project_id: str, limit: int | None = None,
@@ -2051,7 +1800,7 @@ def build_query_router(
     def get_member(member_name: str) -> Any:
         return _run(lambda: service.get_member(member_name))
 
-    # -- Events ---------------------------------------------------------------------
+    # Events
 
     @router.get("/events")
     def list_events(
@@ -2081,7 +1830,7 @@ def build_query_router(
     def get_event(event_id: str) -> Any:
         return _run(lambda: service.get_event(event_id))
 
-    # -- Wakes ------------------------------------------------------------------------
+    # Wakes
 
     @router.get("/wakes")
     def list_wakes(
@@ -2109,7 +1858,7 @@ def build_query_router(
     def get_wake_cursor(project_id: str, target: str | None = None) -> Any:
         return _run(lambda: service.get_wake_cursor(project_id, target=target))
 
-    # -- Approvals ----------------------------------------------------------------------
+    # Approvals
 
     @router.get("/approvals")
     def list_approvals(
@@ -2133,7 +1882,7 @@ def build_query_router(
     def get_approval(approval_id: str) -> Any:
         return _run(lambda: service.get_approval(approval_id))
 
-    # -- Recovery records ---------------------------------------------------------------
+    # Recovery records
 
     @router.get("/recovery-actions")
     def list_recovery_actions(
@@ -2159,7 +1908,7 @@ def build_query_router(
     def get_recovery_action(command_id: str) -> Any:
         return _run(lambda: service.get_recovery_action(command_id))
 
-    # -- Verifications ---------------------------------------------------------------------
+    # Verifications
 
     @router.get("/verifications")
     def list_verifications(
@@ -2197,13 +1946,7 @@ def build_query_router(
             )
         )
 
-    # -- M4-04 local-only delivery evidence ------------------------------------------
-    #
-    # Read-only views over :mod:`teamcraft.delivery` durable records.  Route
-    # params are opaque ids only: no path, argv, or shell fragment can be
-    # expressed through them, and the underlying readers/verifiers run with the
-    # Core audited Git runner (local plumbing verbs only) when ``live_git``
-    # is requested; default currency checks are pure durable-row reads.
+    # Local-only delivery evidence ------------------------------------------ Read-only views over:mod:`teamcraft.delivery` durable records.
 
     @router.get("/tasks/{task_id}/delivery")
     def get_task_delivery(

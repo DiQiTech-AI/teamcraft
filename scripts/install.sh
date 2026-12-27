@@ -22,10 +22,7 @@ import tempfile
 IGNORE_RULES = ("/.teamcraft/", "/opencode.json",
                 "/.agents/skills/teamcraft/scripts/core/")
 
-# P0.1/P0.3 core bundling: the pure-stdlib package is copied recursively
-# (every *.py below teamcraft/) except the FastAPI-dependent api/ subpackage;
-# the generated scripts/core/.manifest.json pins the exact bundled bytes with
-# SHA-256 so teamctl can detect a stale or tampered bundle in a dev checkout.
+# Bundle stdlib teamcraft/ (excluding api/) with a SHA-256 manifest.
 CORE_BUNDLE_EXCLUDED_DIRECTORY = "api"
 CORE_MANIFEST_NAME = ".manifest.json"
 CORE_MANIFEST_SCHEMA = "teamcraft-core-manifest/v1"
@@ -74,13 +71,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-# Source entries are (source_path, install_relative_path, generated_payload)
-# triples: file-based entries carry the source Path and a None payload;
-# generated entries (the core manifest) carry a None source and the exact
-# bytes to write, so preflight and the writer treat both shapes uniformly.
-# The shape is documented here rather than aliased at runtime because the
-# installer may run under an older python3 (PEP 604 unions are runtime
-# errors there); the annotations below stay lazy via the future import.
+# Entry triple: (source_path, install_relative_path, generated_payload).
 
 
 def collect_core_python_files(core_package: Path) -> list[Path]:
@@ -141,21 +132,14 @@ def source_manifest(source_root: Path) -> "list[tuple[Path | None, Path, bytes |
             if "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"} or path.name == ".DS_Store":
                 continue
             if path.relative_to(root).parts[:2] == ("scripts", "core"):
-                # Runtime-vendored core staging under scripts/core is generated
-                # from ./teamcraft below; the package copy is the single
-                # canonical core source and must never be dual-sourced here.
+                # scripts/core is generated from ./teamcraft below.
                 continue
             if path.is_symlink():
                 raise InstallError(f"source resources must not contain symlinks: {path}")
             if path.is_file():
                 sources.append((path, path.relative_to(source_root), None))
 
-    # M1-07: bundle the importable Python Core next to the skill's teamctl so
-    # the installed CLI resolves `teamcraft` WITHOUT a source-checkout
-    # PYTHONPATH and WITHOUT any network access at runtime.  P0.1: the bundle
-    # is a recursive copy of the pure-stdlib package (every *.py below
-    # teamcraft/, api/ excluded) under scripts/core/teamcraft, exactly where
-    # teamctl._bootstrap_core looks for it.
+    # Bundle pure-stdlib teamcraft/ (excluding api/) under scripts/core/teamcraft.
     core_package = source_root / "teamcraft"
     if not core_package.is_dir() or core_package.is_symlink():
         raise InstallError(f"missing or unsafe core package directory: {core_package}")
@@ -169,10 +153,7 @@ def source_manifest(source_root: Path) -> "list[tuple[Path | None, Path, bytes |
             (path, core_prefix / path.relative_to(core_package), None)
         )
 
-    # P0.3: pin the bundled bytes with a deterministic manifest installed
-    # beside core/teamcraft (and copied byte-identically into the .claude
-    # skill tree below), so a development checkout can detect a stale or
-    # tampered bundle instead of silently importing the old core.
+    # Write deterministic SHA-256 manifest beside scripts/core/teamcraft.
     sources.append(
         (None,
          Path(".agents") / "skills" / "teamcraft" / "scripts" / "core"
@@ -180,11 +161,7 @@ def source_manifest(source_root: Path) -> "list[tuple[Path | None, Path, bytes |
          core_manifest_bytes(core_package, core_members))
     )
 
-    # M6-07: Claude Code reads skills from .claude/skills. Install managed
-    # byte-identical copies of the canonical .agents skill trees so both
-    # harnesses load the same protocol (1.1.0). Copies are used instead of
-    # symlinks so the installed project stays portable and cannot escape the
-    # target through a link. No Claude binary is installed or probed.
+    # Mirror .agents/skills into .claude/skills as portable copies (no symlinks).
     agents_skill_sources = list(sources)
     for source, relative, payload in agents_skill_sources:
         claude_relative = Path(".claude") / "skills" / Path(*relative.parts[2:])
@@ -399,9 +376,7 @@ def install(args: argparse.Namespace) -> int:
                 ("create", destination,
                  payload if payload is not None else source, None))
 
-    # M6-07: a minimal managed CLAUDE.md. Existing byte-identical content is
-    # accepted; an unmarked user file is never replaced (even with --force);
-    # a marked managed file may only be upgraded explicitly with --force.
+    # Managed CLAUDE.md: never overwrite unmarked user files (even with --force).
     claude_file = validate_destination_path(target, Path("CLAUDE.md"))
     if claude_file.exists():
         if not claude_file.is_file():

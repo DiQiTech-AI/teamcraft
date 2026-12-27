@@ -1,9 +1,4 @@
-"""Human-directed timeout, reconciliation, and retry controls (M2-05).
-
-This module never stops a worker or creates an Attempt. External effects are
-durable Commands, fenced by the project Leader lease, and ambiguous execution
-continues to occupy its Attempt slot until verified reconciliation.
-"""
+"""Human-directed timeout, reconciliation, and retry controls."""
 from __future__ import annotations
 
 import json
@@ -191,13 +186,7 @@ def reconcile_needs_human(
     lease: leader.Lease,
     clock: Clock | None = None,
 ) -> domain.Task:
-    """Apply an explicit human reconciliation to a NEEDS_HUMAN Task.
-
-    ``resolution="ready"`` is restricted to pre-attempt (0-Attempt) Tasks whose
-    upstream dependencies are all DONE so Tasks with prior Attempts cannot
-    bypass :func:`approve_retry` gates.  ``blocked`` and ``failed`` allow 0
-    Attempts or terminal prior Attempts, but never an occupying Attempt.
-    """
+    """Apply an explicit human reconciliation to a NEEDS_HUMAN Task."""
     if not isinstance(resolution, str):
         raise ValidationError("resolution must be one of ready, blocked, or failed")
     res = resolution.strip().lower()
@@ -380,12 +369,7 @@ def disposition_legacy_missing_report(
     lease: leader.Lease,
     clock: Clock | None = None,
 ) -> domain.Task:
-    """Audit an incomplete legacy Attempt and move VERIFYING to NEEDS_HUMAN.
-
-    This never manufactures execution or delivery evidence and never mutates
-    the historical Attempt.  A separate :func:`approve_retry` call is needed
-    before Core can reserve a fresh Attempt.
-    """
+    """Audit an incomplete legacy Attempt and move VERIFYING to NEEDS_HUMAN."""
 
     if not isinstance(actor, str) or not actor.strip() or not isinstance(reason, str) or not reason.strip():
         raise ValidationError("actor and reason are required")
@@ -490,14 +474,7 @@ def _failed_worktree_verification_retryable(
     *, report_id: int, report_digest: str, report_task_version: int,
     report_brief_digest: str,
 ) -> bool:
-    """Whether a finished ship Attempt is retryable after verifier failure.
-
-    A completed WorkerReport alone is normally a successful execution outcome,
-    so it must never make the Attempt retryable.  M4 verification is the narrow
-    exception: a durable FAIL/ERROR verdict moves the Task to NEEDS_HUMAN and
-    explicitly requires a new bounded Attempt.  Re-derive every binding here so
-    an unrelated, stale, or post-edited verifier row cannot authorize retry.
-    """
+    """Whether a finished ship Attempt is retryable after verifier failure."""
     if (task.kind != "ship" or task.status != "needs_human"
             or attempt.status != "finished"):
         return False
@@ -537,9 +514,7 @@ def _failed_worktree_verification_retryable(
     ).fetchone()
     if failure is None:
         return False
-    # Verification precedes commit/ship/PR delivery.  Any delivery artifact or
-    # approval for this Attempt makes its outcome a delivery-recovery problem,
-    # never a verifier retry.
+    # Verification precedes commit/ship/PR delivery.
     if conn.execute(
         "SELECT 1 FROM events WHERE task_id=? AND attempt_id=? AND kind IN ("
         "'delivery_commit_evidence','delivery_ship_evidence','delivery_approval',"
@@ -634,16 +609,7 @@ def _stale_verifier_profile_retryable(
     *, report_id: int, report_digest: str, report_task_version: int,
     report_brief_digest: str,
 ) -> bool:
-    """Recognize the two audited stale-profile recovery shapes.
-
-    A VERIFYING Task may retry when its immutable PASS rows and Commit still
-    bind the latest completed Attempt but the required verifier snapshot has
-    moved; already-recorded ship evidence is explicitly retired by an
-    invalidation event before the fresh Attempt.  A NEEDS_HUMAN Task may retry
-    only when a previously accepted local-only delivery was reopened by the
-    exact profile-change invalidation event.  Both paths require a new Attempt;
-    no historical evidence is edited or reused as current delivery evidence.
-    """
+    """Recognize the two audited stale-profile recovery shapes."""
     if (task.status not in {"verifying", "needs_human"}
             or not _exact_local_only_policy(task)
             or not _completed_attempt_bindings(
@@ -655,8 +621,7 @@ def _stale_verifier_profile_retryable(
             or _attempt_has_unresolved_delivery_command(conn, attempt.id)):
         return False
 
-    # Imports stay local so scheduler -> recovery does not eagerly load the
-    # delivery/verification service graph.
+    # Imports stay local so scheduler -> recovery does not eagerly load the delivery/verification service graph.
     from . import delivery, verification
 
     try:
@@ -684,9 +649,7 @@ def _stale_verifier_profile_retryable(
             brief = briefs.get_attempt_brief(conn, attempt.id)
         except NotFoundError:
             return False
-        # The one supported post-completion local-only correction legitimately
-        # produces PASS rows at version N and Commit/Ship evidence at N+1.
-        # Accept exactly that audited rebind, never an arbitrary version gap.
+        # The one supported post-completion local-only correction legitimately produces PASS rows at version N and Commit/Ship evidence at N+1.
         exact_rebind = verification._is_exact_local_only_policy_rebind(
             conn, task, attempt, brief, report_digest)
         rows = verification.list_worktree_verifications(conn, attempt.id)
@@ -724,8 +687,7 @@ def _stale_verifier_profile_retryable(
         except (NotFoundError, StorageError, ValidationError):
             return False
         if ship is None:
-            # A ship/approval event without loadable evidence is corrupt; fail
-            # closed rather than silently falling back to the PASS-only path.
+            # A ship/approval event without loadable evidence is corrupt; fail closed rather than silently falling back to the PASS-only path.
             if conn.execute(
                 "SELECT 1 FROM events WHERE task_id=? AND attempt_id=? AND kind IN"
                 " ('delivery_ship_evidence','delivery_approval') LIMIT 1",
@@ -733,11 +695,7 @@ def _stale_verifier_profile_retryable(
             ).fetchone() is not None:
                 return False
             return pinned != current_profiles
-        # Ship evidence exists: recovery is sanctioned only while it still
-        # binds this exact completed Attempt/Commit/WorkerReport and no accepted
-        # human Approval has settled the (now stale) evidence version.  A prior
-        # rejection is not delivery evidence and is retired by the invalidation
-        # the caller writes before the fresh Attempt.
+        # Ship evidence exists.
         if (ship.project_id != task.project_id or ship.task_id != task.id
                 or ship.attempt_id != attempt.id
                 or ship.attempt_no != attempt.attempt_no
@@ -811,8 +769,7 @@ def _stale_verifier_profile_retryable(
             or invalidation.get("reason") != "verifier_profile_changed"
             or int(invalidations[0][0]) <= approval.seq):
         return False
-    # More than one invalidation means the historical acceptance has crossed
-    # another recovery boundary and needs a dedicated human disposition.
+    # More than one invalidation means the historical acceptance has crossed another recovery boundary and needs a dedicated human disposition.
     return len(invalidations) == 1
 
 
@@ -820,14 +777,7 @@ def _invalidate_stale_ship_evidence(
     conn: TeamCraftConnection, task: domain.Task, attempt: domain.Attempt,
     *, clock: Clock | None = None,
 ) -> bool:
-    """Mark a stale-profile Ship evidence chain explicitly non-current.
-
-    The immutable ship/PASS rows are never edited or reused.  When a VERIFYING
-    retry is sanctioned because the pinned verifier snapshot drifted, this
-    appends the same audit event the DONE-reopen path uses, binding it to the
-    exact historical ship evidence so the old chain can never be mistaken for
-    current delivery evidence.
-    """
+    """Mark a stale-profile Ship evidence chain explicitly non-current."""
     from . import delivery, verification
 
     try:
@@ -930,17 +880,7 @@ def _request_action_locked(conn: TeamCraftConnection, *, task_id: str, action: s
 
 
 def _persisted_identity_matches(rows: list[Any], evidence: dict[str, Any]) -> bool:
-    """Match a present Session identity or its narrow legacy member fallback.
-
-    Early runtimes persisted the exact native Harness Session only in
-    ``members.agent_session_json``.  That compatibility value is consulted
-    ONLY when it is an explicit ``{"kind": "id", "value": ...}`` record and
-    the linked Session row has no native identity.  A present native Session
-    identity is authoritative: if ANY row of the Attempt carries a present
-    ``native_session_id`` that differs from the evidence, the legacy fallback
-    is vetoed for the whole Attempt rather than authorizing one row in
-    isolation.
-    """
+    """Match a present Session identity or its narrow legacy member fallback."""
     native_evidence = evidence.get("native_session_id")
     terminal_evidence = evidence.get("terminal_id")
     for row in rows:
@@ -948,8 +888,7 @@ def _persisted_identity_matches(rows: list[Any], evidence: dict[str, Any]) -> bo
         if (native is not None and native == native_evidence
                 and terminal == terminal_evidence):
             return True
-    # A present native identity that disagrees with the evidence wins over
-    # every legacy compatibility field on this Attempt.
+    # A present native identity that disagrees with the evidence wins over every legacy compatibility field on this Attempt.
     if any(row[0] is not None and row[0] != native_evidence for row in rows):
         return False
     for row in rows:
@@ -1215,9 +1154,7 @@ def approve_retry(conn: TeamCraftConnection, task_id: str, *, actor: str, reason
                 and not profile_retryable):
             raise IllegalTransitionError("previous attempt is not explicitly retryable", entity="attempt", current=prior_status, event="retry_approved")
         if profile_retryable and task.status == "verifying":
-            # A VERIFYING retry after verifier-pin drift must audibly retire
-            # any historical ship chain; it is never reused as current
-            # delivery evidence for the fresh Attempt.
+            # A VERIFYING retry after verifier-pin drift must audibly retire any historical ship chain.
             _invalidate_stale_ship_evidence(
                 conn, task, domain.get_attempt(conn, str(attempts[0])),
                 clock=clock,

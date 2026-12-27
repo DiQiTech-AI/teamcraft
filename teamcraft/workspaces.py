@@ -1,56 +1,4 @@
-"""M4-01 Workspace paths and Diff Gate (M0 review §9.4 M4-01).
-
-This module answers one bounded question with fail-closed semantics:
-
-    "Given a verified repository root and a set of Ownership claims, what is
-    the COMPLETE set of uncommitted paths (staged, unstaged, untracked,
-    deleted, and both endpoints of every rename), and does every one of them
-    fall inside the claimed territory? What is the base commit everything is
-    measured against?"
-
-Design decisions pinned here:
-
-* **Path canonicalization.** Claims and actual paths are normalized to
-  project-relative POSIX form against a verified repo root. Absolute paths,
-  ``..`` traversal, backslashes, glob characters (only a trailing ``/**`` is
-  allowed), control characters, empty/dot segments and ``.git`` paths are
-  rejected before they can ever be compared. The claim grammar is exactly the
-  legacy/scheduler grammar (``scheduler._normalize_claim``) so every existing
-  legitimate Ownership claim keeps passing (M0 review §5 reuse table:
-  "不改变现有 CLI 合法集合").
-* **Symlink and case safety.** An actual path is resolved with ``realpath``
-  through to its deepest existing component; any component that resolves
-  outside the real repo root (symlink escape) is rejected. On case-insensitive
-  volumes a name whose on-disk spelling differs byte-wise from the claim
-  (a case alias) is rejected by default — the review lists "大小写变体" as a
-  must-reject; callers may opt into case-folded matching explicitly.
-* **Complete change collection.** ``git status --porcelain=v1 -z -uall
-  --renames`` combined with ``git diff --cached --name-status -z -M``,
-  ``git diff --name-status -z -M`` and ``git ls-files --others
-  --exclude-standard -z``. All NUL-delimited plumbing: filenames containing
-  quotes, spaces, newlines or non-UTF-8 bytes survive verbatim, and rename
-  entries contribute BOTH endpoints. ``git diff --name-only`` alone would miss
-  untracked files and rename sources, so it is deliberately not used. What
-  collection keeps verbatim, presentation escapes: :func:`_display` renders
-  control characters and raw non-UTF-8 bytes as single-line backslash spellings
-  for violation tags and digests (FINDING-M401-02).
-* **Fail-closed Git state.** Not a repository, a bare repository, a root that
-  is not the toplevel (nested/sub-repo ambiguity), a repository without HEAD,
-  unmerged conflict entries, a missing ``git`` binary, or a command timeout
-  all raise :class:`GitStateError` instead of guessing.
-* **Base-SHA evidence.** :func:`capture_base_evidence` binds the verified
-  ``HEAD`` SHA to the correct Task/Attempt with the Task's version at capture
-  time, and persists it as an append-only immutable ``events`` row
-  (kind ``workspace_base_evidence``). Immutability is enforced where the
-  database can: the v3 ``events`` no-update/no-delete triggers, plus the v16
-  partial UNIQUE index (at most one base-evidence record per Attempt) and the
-  v16 binding trigger (project/task/attempt columns and required payload
-  fields must be present). Re-capturing identical evidence is an idempotent
-  replay; a different base SHA for the same Attempt fails closed.
-
-Scope ends at M4-01: no worktree lifecycle (M4-02), no verifier (M4-03), no
-commit evidence (M4-04), and no GitHub integration.
-"""
+"""Workspace paths and Diff Gate."""
 
 from __future__ import annotations
 
@@ -96,28 +44,23 @@ __all__ = [
     "verify_repo_root",
 ]
 
-#: Bumped when the evidence payload/path-gate semantics change incompatibly.
+# Bumped when the evidence payload/path-gate semantics change incompatibly.
 WORKSPACES_CONTRACT_VERSION = 1
 
-#: Event kind used for durable base-SHA evidence (schema v16 gates on it).
+# Event kind used for durable base-SHA evidence (schema v16 gates on it).
 BASE_EVIDENCE_KIND = "workspace_base_evidence"
 
-#: Git object digests accepted for a base SHA (SHA-1 and SHA-256 repositories).
+# Git object digests accepted for a base SHA (SHA-1 and SHA-256 repositories).
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
-#: Default wall-clock budget for one git plumbing invocation.
+# Default wall-clock budget for one git plumbing invocation.
 GIT_TIMEOUT_SECONDS = 30.0
 
 GitRunner = Callable[[Sequence[str], str], bytes]
 
 
 class WorkspacePathError(ValidationError):
-    """A claim or actual path is unsafe and was refused fail-closed.
-
-    ``kind`` is a stable machine tag: ``format``, ``traversal``,
-    ``absolute``, ``symlink-escape``, ``case-alias``, ``gitdir`` or
-    ``collision``.
-    """
+    """A claim or actual path is unsafe and was refused fail-closed."""
 
     def __init__(self, kind: str, message: str) -> None:
         super().__init__(message)
@@ -128,9 +71,7 @@ class GitStateError(StorageError):
     """The repository state is ambiguous or unreadable; the gate fails closed."""
 
 
-# ---------------------------------------------------------------------------
 # Ownership claim canonicalization (pure; mirrors scheduler semantics)
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -152,13 +93,7 @@ def _reject(kind: str, claim: Any, why: str) -> WorkspacePathError:
 
 
 def normalize_claim(claim: str) -> Claim:
-    """Validate and canonicalize one project-relative Ownership claim.
-
-    Same grammar as the dispatch-time ownership claims (``/**`` recursive
-    suffix allowed; everything else must be a clean relative POSIX path),
-    hardened with the M4-01 additions: ``.git`` paths are never ownable and
-    control characters are refused.
-    """
+    """Validate and canonicalize one project-relative Ownership claim."""
 
     if not isinstance(claim, str):
         raise _reject("format", claim, "claim must be a string")
@@ -192,13 +127,7 @@ def normalize_claim(claim: str) -> Claim:
 
 
 def normalize_claims(claims: Iterable[str]) -> tuple[Claim, ...]:
-    """Normalize a claim set; reject unsafe case aliases/collisions.
-
-    Byte-identical duplicates are deduplicated (same owner, harmless). Two
-    claims whose paths differ only by case are an *unsafe collision*: on
-    case-insensitive volumes they name the same territory while looking
-    distinct to reviewers, so the whole set is refused fail-closed.
-    """
+    """Normalize a claim set; reject unsafe case aliases/collisions."""
 
     result: list[Claim] = []
     seen: set[str] = set()
@@ -221,12 +150,7 @@ def normalize_claims(claims: Iterable[str]) -> tuple[Claim, ...]:
 
 
 def claim_covers(claim: Claim, path: str, *, case_insensitive: bool = False) -> bool:
-    """Exact and trailing ``/**`` prefix ownership, at component boundaries.
-
-    ``src/**`` covers ``src`` itself and ``src/a/b.py`` but never ``src2/x``.
-    With ``case_insensitive`` the comparison folds case (explicit opt-in for
-    case-insensitive volumes); the default is byte-exact.
-    """
+    """Exact and trailing ``/**`` prefix ownership, at component boundaries."""
 
     left = claim.path.casefold() if case_insensitive else claim.path
     right = path.casefold() if case_insensitive else path
@@ -235,9 +159,7 @@ def claim_covers(claim: Claim, path: str, *, case_insensitive: bool = False) -> 
     return right == left
 
 
-# ---------------------------------------------------------------------------
 # Actual-path verification against the repo root (filesystem-backed)
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -255,12 +177,7 @@ def _is_within(path: str, root: str) -> bool:
 
 
 def verify_repo_root(root: str | os.PathLike[str]) -> str:
-    """Return the canonical ``realpath`` of a usable project root, or raise.
-
-    The root must exist, be a directory, and not itself be a ``.git``
-    directory. All downstream comparisons use the returned real path so a
-    symlinked project directory cannot silently alias somewhere else.
-    """
+    """Return the canonical ``realpath`` of a usable project root, or raise."""
 
     if not isinstance(root, (str, os.PathLike)):
         raise WorkspacePathError("format", root and "repo root must be a path")
@@ -278,11 +195,7 @@ def verify_repo_root(root: str | os.PathLike[str]) -> str:
 
 
 def _disk_spelling(parent_real: str, name: str) -> str | None:
-    """The directory entry matching ``name``, preferring a byte-exact hit.
-
-    Returns ``None`` when no entry matches at all; returns the byte-differing
-    spelling when only a case-folded match exists (case-insensitive volume).
-    """
+    """The directory entry matching ``name``, preferring a byte-exact hit."""
 
     try:
         entries = os.listdir(parent_real)
@@ -299,14 +212,7 @@ def _disk_spelling(parent_real: str, name: str) -> str | None:
 
 def resolve_actual_path(repo_root: str, relpath: str,
                        *, allow_case_insensitive: bool = False) -> ActualPath:
-    """Resolve one project-relative path safely under ``repo_root`` (realpath).
-
-    Rejects (as :class:`WorkspacePathError`) traversal-garbage segments,
-    components that symlink outside the root, and byte-differing case aliases
-    of existing on-disk names (unless ``allow_case_insensitive``). A missing
-    leaf is allowed (deleted/untracked paths) as long as its deepest existing
-    ancestor lies inside the root.
-    """
+    """Resolve one project-relative path safely under ``repo_root`` (realpath)."""
 
     root = os.path.realpath(repo_root)
     parts = relpath.split("/")
@@ -351,9 +257,7 @@ def resolve_actual_path(repo_root: str, relpath: str,
                       case_alias=case_alias)
 
 
-# ---------------------------------------------------------------------------
 # Complete change collection (NUL-safe Git plumbing/status combination)
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -402,7 +306,7 @@ def _default_run_git(args: Sequence[str], cwd: str,
 
 
 def _text(raw: bytes) -> str:
-    # surrogateescape keeps raw non-UTF-8 filename bytes recoverable verbatim.
+    # Surrogateescape keeps raw non-UTF-8 filename bytes recoverable verbatim.
     return os.fsdecode(raw)
 
 
@@ -466,7 +370,7 @@ def _parse_status_z(raw: bytes, sink: _ChangeAccumulator) -> None:
     while index < len(tokens):
         token = tokens[index]
         index += 1
-        if token.startswith("##"):  # --branch header, if ever enabled
+        if token.startswith("##"):  # Branch header, if ever enabled
             continue
         if len(token) < 3 or token[2] != " ":
             raise GitStateError(f"malformed porcelain status entry {token!r}")
@@ -523,12 +427,7 @@ def _parse_name_status_z(raw: bytes, sink: _ChangeAccumulator, *, staged: bool) 
 
 def collect_workspace_state(root: str | os.PathLike[str], *,
                            run_git: GitRunner | None = None) -> WorkspaceState:
-    """Capture verified repo root, base SHA and the complete change set.
-
-    Fails closed (:class:`GitStateError`) for non-repositories, bare
-    repositories, roots that are not the toplevel, missing HEAD, unmerged
-    entries, command failures or timeouts.
-    """
+    """Capture verified repo root, base SHA and the complete change set."""
 
     runner = run_git or _default_run_git
     root_real = verify_repo_root(root)
@@ -554,7 +453,7 @@ def collect_workspace_state(root: str | os.PathLike[str], *,
     try:
         branch = _text(git(["symbolic-ref", "--short", "-q", "HEAD"])).strip() or None
     except GitStateError:
-        branch = None  # detached HEAD is unambiguous about its commit
+        branch = None  # Detached HEAD is unambiguous about its commit
 
     sink = _ChangeAccumulator()
     _parse_status_z(
@@ -570,20 +469,14 @@ def collect_workspace_state(root: str | os.PathLike[str], *,
                          changes=sink.entries())
 
 
-# ---------------------------------------------------------------------------
 # Ownership comparison and the Diff Gate
-# ---------------------------------------------------------------------------
 
 
-#: Backslash spellings for the whitespace-ish characters that show up most
-#: often in file names. Every other unsafe character gets a numeric spelling.
+# Backslash spellings for the whitespace-ish characters that show up most often in file names.
 _CONTROL_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t",
                     "\u2028": "\\u2028", "\u2029": "\\u2029"}
 
-#: Categories that must never appear literally in a rendered path: Cc controls
-#: (U+0000-U+001F, U+007F-U+009F) plus the Zl/Zp line and paragraph
-#: separators, which ``str.splitlines()`` and several log viewers treat as a
-#: line break even though they are not Cc.
+# Categories that must never appear literally in a rendered path.
 _UNSAFE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 
@@ -596,29 +489,7 @@ def _escape_char(char: str) -> str:
 
 
 def _display(path: str) -> str:
-    """Render a possibly-hostile path safely for messages, tags and digests.
-
-    FINDING-M401-02: the previous implementation only repaired undecodable
-    surrogate bytes, so a path containing a literal newline (perfectly legal on
-    POSIX, and preserved verbatim by the NUL-safe plumbing) split a violation
-    tag — and the digest input built from it — across several log lines,
-    letting one change masquerade as another.
-
-    Guarantees for every returned string:
-
-    * **Single line, log-safe.** Every ``Cc`` control character (including the
-      C1 range, whose ``U+0085`` some viewers treat as a line break) and every
-      ``Zl``/``Zp`` separator becomes a backslash escape: ``\\n``, ``\\r``,
-      ``\\t``, otherwise ``\\xNN``/``\\uXXXX``. A literal backslash becomes
-      ``\\\\`` so the escaping is injective and a crafted name can never forge
-      the escaped spelling of a different path.
-    * **Ordinary Unicode preserved.** Printable non-ASCII (``文档``, ``é``) and
-      emoji pass through verbatim; no transliteration, no quoting.
-    * **Raw bytes still visible.** A lone surrogate carried by
-      ``os.fsdecode``/``surrogateescape`` renders as the ``\\xNN`` spelling of
-      the raw filename byte it stands for, exactly as before.
-    * **Always UTF-8 encodable**, so digests and JSON payloads cannot blow up.
-    """
+    """Render a possibly-hostile path safely for messages, tags and digests."""
 
     rendered: list[str] = []
     for char in path:
@@ -652,11 +523,7 @@ class DiffGateResult:
 
 def evaluate_ownership(change_paths: Iterable[str], claims: Sequence[Claim], *,
                       allow_case_insensitive: bool = False) -> tuple[str, ...]:
-    """Return sorted violation tags for paths no claim covers exactly/prefix.
-
-    Tags: ``unowned:<path>`` (no coverage) and ``case-alias:<path>``
-    (coverage would require case folding while strict matching is active).
-    """
+    """Return sorted violation tags for paths no claim covers exactly/prefix."""
 
     violations: set[str] = set()
     for path in change_paths:
@@ -673,15 +540,7 @@ def evaluate_ownership(change_paths: Iterable[str], claims: Sequence[Claim], *,
 def run_diff_gate(root: str | os.PathLike[str], claims: Iterable[str], *,
                   run_git: GitRunner | None = None,
                   allow_case_insensitive: bool = False) -> DiffGateResult:
-    """Full M4-01 Diff Gate: complete change set vs. Ownership, fail-closed.
-
-    Invalid claims raise :class:`WorkspacePathError`. An empty claim set fails
-    closed the same way (kind ``format``): with no claimed territory there is
-    nothing that could own a change, so the gate never consults Git. Ambiguous
-    Git state raises :class:`GitStateError`. Paths that escape the repository
-    (symlinks) or alias by case are reported as violations, not silently
-    absorbed; an empty change set (clean repository) passes trivially.
-    """
+    """Full M4-01 Diff Gate: complete change set vs."""
 
     normalized = normalize_claims(claims)
     if not normalized:
@@ -715,9 +574,7 @@ def run_diff_gate(root: str | os.PathLike[str], claims: Iterable[str], *,
     )
 
 
-# ---------------------------------------------------------------------------
 # Durable, immutable base-SHA evidence (schema v16 + append-only events)
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -770,9 +627,6 @@ def _claims_payload(claims: Sequence[Claim]) -> tuple[list[str], str]:
 
 
 def _changes_digest(changes: Sequence[ChangeEntry]) -> str:
-    # Every path string that feeds the digest goes through _display, so the
-    # digest input is single-line log-safe and UTF-8 encodable even for rename
-    # endpoints holding control characters or raw non-UTF-8 bytes.
     rendered = [
         {"path": _display(entry.path), "staged": entry.staged,
          "unstaged": entry.unstaged, "untracked": entry.untracked,
@@ -781,9 +635,7 @@ def _changes_digest(changes: Sequence[ChangeEntry]) -> str:
          "rename_source": _display(entry.rename_source) if entry.rename_source else None,
          "rename_target": _display(entry.rename_target) if entry.rename_target else None}
         for entry in changes]
-    # Order-independent canonical form: dicts are not orderable, so the records
-    # are sorted by their own canonical JSON (sorting dicts directly raised
-    # TypeError as soon as a workspace had two or more changes).
+    # Order-independent canonical form.
     return _sha256_hex(_canonical_json(sorted(rendered, key=_canonical_json)))
 
 
@@ -872,16 +724,7 @@ def capture_base_evidence(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> tuple[BaseEvidence, bool]:
-    """Persist the immutable base SHA for one Attempt; replay is idempotent.
-
-    ``claims`` defaults to the Task's recorded Ownership. The Task version at
-    capture time is bound into the payload. Returns ``(evidence, created)``:
-    a re-capture of byte-identical evidence replays the original row
-    (``created=False``); any different content for the same Attempt raises
-    :class:`ConflictError` — the evidence is immutable by contract and is
-    additionally pinned by the schema v16 unique index and binding trigger on
-    top of the append-only ``events`` triggers.
-    """
+    """Persist the immutable base SHA for one Attempt; replay is idempotent."""
 
     require_entity_id(task_id)
     require_entity_id(attempt_id)
@@ -936,8 +779,7 @@ def capture_base_evidence(
                 task_id=task.id, attempt_id=attempt.id, payload_json=canonical,
                 event_id=event_id, clock=clock)
         except StorageError as exc:
-            # UNIQUE(evt-wbe-…)|ux_workspace_base_evidence_attempt violated:
-            # re-read and converge to replay-or-conflict, never silent overwrite.
+            # UNIQUE(evt-wbe-…)|ux_workspace_base_evidence_attempt violated: re-read and converge to replay-or-conflict, never silent overwrite.
             rows = _evidence_row(conn, attempt.id)
             if rows:
                 seq, winner_id, payload_json = rows[0]
@@ -951,11 +793,7 @@ def capture_base_evidence(
 
 
 def load_base_evidence(conn: TeamCraftConnection, attempt_id: str) -> BaseEvidence | None:
-    """Return the persisted base evidence for one Attempt, or ``None``.
-
-    Malformed/tampered payloads fail closed (:class:`StorageError`); more than
-    one record for the same Attempt is an invariant violation, never a pick.
-    """
+    """Return the persisted base evidence for one Attempt, or ``None``."""
 
     require_entity_id(attempt_id)
     rows = _evidence_row(conn, attempt_id)
@@ -978,12 +816,7 @@ def require_base_evidence(conn: TeamCraftConnection, attempt_id: str) -> BaseEvi
 
 def verify_base_evidence(conn: TeamCraftConnection, evidence: BaseEvidence, *,
                         run_git: GitRunner | None = None) -> BaseEvidenceCheck:
-    """Re-validate persisted evidence against live Task/Attempt/Git state.
-
-    Reports (does not raise for) binding drift: attempt/task mismatch, task
-    version drift, repo root disappearance, and base-commit movement. Later
-    milestones (M4-02..M4-04) consume this verdict.
-    """
+    """Re-validate persisted evidence against live Task/Attempt/Git state."""
 
     problems: list[str] = []
     try:

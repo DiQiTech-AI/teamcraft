@@ -18,11 +18,6 @@ if TYPE_CHECKING:
 
 _ATTESTED_PAIR = ("deepseek", "deepseek-flash")
 _MIB = 1 << 20
-# OpenCode 1.18 stores compacted-session summaries (with diffs[].patch) inside
-# message data, and its stores grow past the original 512 MiB guard. Every
-# bound below stays explicit and finite, but is wide enough for normal large
-# sessions: a single message up to 16 MiB, a session up to 32 MiB, and a main
-# database file up to 4 GiB. WAL/SHM bounds remain tight.
 MAX_MESSAGE_DATA_BYTES = 16 * _MIB
 MAX_SESSION_DATA_BYTES = 32 * _MIB
 MAX_DB_FILE_BYTES = 4 * 1024 * _MIB
@@ -72,7 +67,6 @@ def _command(db):
     for n in range(16):
         params[f"DIR{n}"] = str(db.parents[n]) if n < len(db.parents) else "/"
     # The macOS framework launcher calls realpath on bin/ before exec.
-    # Only grant metadata on exact ancestors. Keep paths out of profile text.
     parents = []
     for n, parent in enumerate(prefix.parents):
         key = f"PREFIX_PARENT{n}"
@@ -101,8 +95,7 @@ def _snapshot(db, *, helper=False):
     refused = "ledger_refused"
     fd = None
     try:
-        # The sandbox cannot enumerate directories. Recheck metadata by
-        # lstat there, and use pinned descriptors in the parent.
+        # The sandbox cannot enumerate directories.
         for directory in reversed(db.parents):
             if helper:
                 info = directory.lstat()
@@ -173,14 +166,11 @@ _INDEX = "message_session_time_created_id_idx"
 _INDEX_V2 = "session_message_session_time_created_id_idx"
 _SEQ_INDEX_V2 = "session_message_session_seq_idx"
 _PARENT_INDEX_V2 = "session_v2_parent_idx"
-# OpenCode 1.18 renamed the v2 parent index. Both names are eligible, but each
-# must pass the index_xinfo leading-key check before it may be used in SQL.
+# OpenCode 1.18 renamed the v2 parent index.
 _PARENT_INDEX_V2_NAMES = (_PARENT_INDEX_V2, "session_v2_parent_time_updated_idx")
 _TYPES_V2 = frozenset(("assistant", "user", "idle", "synthetic", "system",
                        "compaction", "model-switched", "agent-switched"))
-# OpenCode 1.18 stores an opaque summary object (diffs[].patch) on the
-# compacted user message. Only the JSON type is validated here; the opaque
-# content is never projected, logged or echoed.
+# OpenCode 1.18 stores an opaque summary object (diffs[].patch) on the compacted user message.
 _SUMMARY_TYPES_V1 = frozenset((None, "false", "true", "object"))
 
 
@@ -223,9 +213,6 @@ def _schema(conn):
             _require(tables.get(name) == "table")
             columns = {row[1] for row in conn.execute(f"PRAGMA main.table_info({name})")}
             _require(columns.issuperset(_COLUMNS[name]))
-        # Only the allowlisted names are candidates, and a candidate is accepted
-        # only when its verified index_xinfo leading key column is parent_id in
-        # BINARY collation. The resolved name is the sole INDEXED BY argument.
         present = {row[1] for row in conn.execute("PRAGMA main.index_list(session_v2)")
                    if not row[4]}
         for name in _PARENT_INDEX_V2_NAMES:
@@ -363,8 +350,7 @@ def _project_v1(conn, native, root, start, end):
 
 def _project_v2(conn, native, root, start, end, rows, parent_index):
     _require(len(rows) == 1, "ambiguous_session")
-    # The identifier is interpolated into SQL, so re-check the allowlist that
-    # _schema resolved against verified PRAGMA metadata.
+    # The identifier is interpolated into SQL, so re-check the allowlist that _schema resolved against verified PRAGMA metadata.
     _require(parent_index in _PARENT_INDEX_V2_NAMES)
     (sid, project, directory, workspace, parent, fork, boundary, revert, compact,
      archived, suspended, created, updated, t_in, t_out, t_r, t_cr, t_cw,
@@ -448,7 +434,6 @@ def _project_v2(conn, native, root, start, end, rows, parent_index):
     provider = next(iter(labels[0]))
     model = next(iter(labels[1]))
     # Preserve json.loads' last-key-wins semantics for usage attribution.
-    # Duplicate keys or non-JSON constants disqualify only the proof.
     def model_object(pairs):
         nonlocal attestable
         obj = dict(pairs)
@@ -499,14 +484,12 @@ def _connect(uri):
     options = dict(uri=True, timeout=0.05, isolation_level=None)
     if hasattr(sqlite3.Connection, "setlimit"):
         conn = sqlite3.connect(uri, **options)
-        # The length limit must stay above the largest projected message data
-        # so real OpenCode 1.18 messages remain readable, while still bounded.
+        # The length limit must stay above the largest projected message data so real OpenCode 1.18 messages remain readable, while still bounded.
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_SESSION_DATA_BYTES)
         conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         return conn
 
-    # Python 3.10 lacks setlimit. In this single-connection helper, use
-    # SQLite's open hook to get the handle without relying on CPython layout.
+    # Python 3.10 lacks setlimit.
     import _sqlite3
     import ctypes
 
@@ -690,9 +673,6 @@ def _project_result(db, native, start, end, selection, result):
         thread_token_usage=None, token_count_totals=None, cross_check_notes=())
 
 
-# Release gate: enabled after the separately authorized isolated real-store
-# verification (OpenCode 2.4.1, provider deepseek, model deepseek-flash).
-# Exact model/environment boundaries are documented in the Lane E spec.
 _PRODUCTION_VERIFIED = True
 
 

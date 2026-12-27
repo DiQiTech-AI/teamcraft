@@ -1,17 +1,4 @@
-"""Project role presets and route catalog safe file I/O (pure stdlib Core).
-
-Manages two project-local configuration files under ``<project_root>/.teamcraft``:
-
-* ``role_presets.json`` — sparse per-role overrides (schema v1) layered on top
-  of built-in project recommendations.
-* ``routes.json`` — route catalog entries validated through
-  :mod:`teamcraft.dispatch_routing`.
-
-Both files use directory file descriptors, ``O_NOFOLLOW``, ``fstat`` regular
-file checks, bounded reads, ``0600`` exclusive temporary files, ``fsync``,
-atomic ``os.replace``, and directory ``fsync``.  GET operations never create
-directories or files.
-"""
+"""Project role presets and route catalog safe file I/O (pure stdlib Core)."""
 
 from __future__ import annotations
 
@@ -244,10 +231,7 @@ def _open_dir_nofollow(path: str, *, dir_fd: int | None = None) -> int:
 
 
 def _open_teamcraft_dir_ro(project_root: str | Path) -> tuple[int, int] | None:
-    """Open ``(root_fd, tc_fd)`` read-only without creating anything.
-
-    Returns ``None`` when ``.teamcraft`` does not exist.
-    """
+    """Open ``(root_fd, tc_fd)`` read-only without creating anything."""
 
     root = _validate_project_root(project_root)
     try:
@@ -384,10 +368,7 @@ def _write_config_bytes_atomic(
     max_bytes: int,
     verify_temp_path: Any = None,
 ) -> str:
-    """Atomically write ``encoded`` to ``<project_root>/.teamcraft/<filename>``.
-
-    Returns the SHA-256 hex digest of ``encoded``.
-    """
+    """Atomically write ``encoded`` to ``<project_root>/.teamcraft/<filename>``."""
 
     _validate_filename(filename)
     if len(encoded) > max_bytes:

@@ -1,14 +1,4 @@
-"""Minimal /v1/responses -> oMLX /v1/chat/completions bridge (M6-06 Codex leg).
-
-OpenCode/openai-compatible servers such as oMLX implement the Chat Completions
-API reliably, but Codex 0.17x only speaks the Responses API (``wire_api =
-"chat"`` was removed).  This proxy accepts the subset of ``POST /v1/responses``
-that Codex uses and forwards it to oMLX's Chat Completions endpoint, translating
-messages and function tools both ways.
-
-It is a local, loopback-only test bridge; it reads no credentials and forwards
-nothing off-host.
-"""
+"""Minimal /v1/responses -> oMLX /v1/chat/completions bridge."""
 from __future__ import annotations
 
 import argparse
@@ -115,7 +105,7 @@ def _sse(event: dict[str, Any]) -> bytes:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, *_args: Any) -> None:  # keep stdout quiet
+    def log_message(self, *_args: Any) -> None:  # Keep stdout quiet
         return
 
     def _json(self, code: int, obj: dict[str, Any]) -> None:

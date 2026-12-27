@@ -1,24 +1,4 @@
-"""Project model-catalog and role-presets read/write API (Phase 3).
-
-Exposes four guarded routes under ``/api/v1``:
-
-* ``GET  /api/v1/projects/{project_id}/model-catalog`` — read-only view of
-  ``.teamcraft/routes.json``, correlated with persisted capability probe
-  snapshots (never issues network requests) and sanitized local-service
-  discovery candidates.
-* ``POST /api/v1/projects/{project_id}/model-catalog`` — atomic,
-  revision-checked ``upsert`` / ``delete`` / ``replace_all`` writes to
-  ``<projects.repo_path>/.teamcraft/routes.json``.
-* ``GET  /api/v1/projects/{project_id}/role-presets`` — built-in 6-role
-  recommendations merged with sparse ``.teamcraft/role_presets.json`` overrides.
-* ``POST /api/v1/projects/{project_id}/role-presets`` — atomic,
-  revision-checked ``set_role`` / ``clear_role`` writes to
-  ``<projects.repo_path>/.teamcraft/role_presets.json``.
-
-Write routes are registered ONLY when both Query and Command services are
-enabled.  Every response sets ``Cache-Control: no-store``, scrubs known session
-secrets, and returns fixed safe error messages.
-"""
+"""Project model-catalog and role-presets read/write API (Phase 3)."""
 
 from __future__ import annotations
 
@@ -646,7 +626,7 @@ class ModelCatalogService:
                 self._idempotency.pop(oldest, None)
             self._idempotency[cache_key] = (request_digest, dict(response))
 
-    # -- Model Catalog --------------------------------------------------------
+    # Model Catalog
 
     def get_model_catalog(self, project_id: str) -> dict[str, Any]:
         repo_path, snapshots, probes_invalid = self._load_project_and_probes(
@@ -859,7 +839,7 @@ class ModelCatalogService:
             self._idem_put(cache_key, request_digest, result)
             return result, False
 
-    # -- Role Presets ---------------------------------------------------------
+    # Role Presets
 
     def get_role_presets(self, project_id: str) -> dict[str, Any]:
         repo_path, _, _ = self._load_project_and_probes(

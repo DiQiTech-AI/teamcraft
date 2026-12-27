@@ -1,57 +1,4 @@
-"""M6-03 sanitized diagnostics bundle: local preview and export (M0 review 9.1 M6-03).
-
-Contract pinned by this module and ``tests/test_diagnostics_m603.py``:
-
-* **strict allowlist** — a bundle may contain ONLY the sections in
-  :data:`SECTION_ALLOWLIST` (``version``, ``schema``, ``health``, ``events``,
-  ``failures``).  Selection is explicit (unknown or duplicate section names are
-  refused before anything is read); the default scope is
-  :data:`DEFAULT_SECTIONS` and never includes ``failures`` free-text beyond
-  the sanitized bounds;
-* **nothing raw by default** — the module never reads ``os.environ``, never
-  opens log files, and never includes event payloads, credentials, probe
-  detail, or any source/absolute path.  Event evidence rides as per-kind
-  count/seq summaries; log presence is reported as a digest, never a path or
-  content;
-* **sanitization before emission** — every string that can carry caller data
-  passes exact-value secret scrubbing (caller-registered secrets, longest
-  first — the M3-01 pattern, duplicated locally because the core package
-  stays dependency- and ``teamcraft.api``-import-free), known secret-shape
-  patterns (including ``Authorization: Bearer|Basic`` header values, bare
-  ``Bearer``/``Basic`` credentials, and quoted forms of both — a quoted
-  credential is redacted at any length), POSIX/home/Windows absolute-path
-  replacement, control-character stripping, and a final residual scan that
-  FAILS CLOSED (:class:`SanitizationRefusal`) rather than emit a
-  possibly-leaking bundle;
-* **evidenced failures only** — a failure record is accepted only with a
-  64-hex evidence digest and only through a strict per-field allowlist;
-  free-text ``detail`` is sanitized and hard-clipped
-  (``detail_clipped: true`` marks the cut);
-* **bounded size** — per-section lists are trimmed (with an honest
-  ``truncated: true``) until each section fits :data:`MAX_SECTION_BYTES`,
-  and a bundle over :data:`MAX_BUNDLE_BYTES` is refused outright;
-* **deterministic manifest** — canonical JSON (sorted keys, fixed
-  separators), fixed field set, no wall-clock read by this module: byte-for-byte
-  identical inputs produce identical section bytes, manifest bytes, and
-  :data:`DiagnosticsPreview.manifest_digest`.  ``generated_at`` is only ever
-  what the caller explicitly supplies (otherwise ``null``);
-* **preview/export scope parity** — :func:`export_bundle` writes EXACTLY the
-  bytes the preview already produced (manifest plus one canonical JSON file per
-  selected section) — export has no private data path of its own — and refuses
-  to overwrite any existing target (a non-empty directory, a symlink, a file)
-  before writing anything;
-* **atomic export** — the bundle is assembled in a private staging directory
-  created next to ``output_dir`` (same filesystem), every file is written
-  O_EXCL/0600, fsynced and read back against the manifest digest, and only
-  then is the staging directory renamed onto ``output_dir`` in one atomic
-  step.  A pre-existing EMPTY ``output_dir`` is replaced (no-overwrite
-  semantics preserved); any failure removes the staging directory and leaves
-  the target with zero files.
-
-Local-only by design: this module performs no network I/O and adds no
-transport; a later route/CLI integration (see module history of M3-04/M6-02)
-would call :func:`build_preview`/:func:`export_bundle` unchanged.
-"""
+"""Sanitized diagnostics bundle: local preview and export."""
 
 from __future__ import annotations
 
@@ -92,12 +39,12 @@ __all__ = [
     "build_and_export",
 ]
 
-#: Manifest identity.
+# Manifest identity.
 BUNDLE_NAME = "teamcraft-diagnostics"
 BUNDLE_FORMAT_VERSION = 1
 DIAGNOSTICS_SCHEMA = "m603.1"
 
-#: The only sections a bundle may ever contain (strict allowlist).
+# The only sections a bundle may ever contain (strict allowlist).
 SECTION_ALLOWLIST: tuple[str, ...] = (
     "version",
     "schema",
@@ -105,13 +52,13 @@ SECTION_ALLOWLIST: tuple[str, ...] = (
     "events",
     "failures",
 )
-#: Default scope — no failures section, and no raw input in any section.
+# Default scope — no failures section, and no raw input in any section.
 DEFAULT_SECTIONS: tuple[str, ...] = ("version", "schema", "health", "events")
 
 MANIFEST_FILENAME = "manifest.json"
 SECTIONS_DIRNAME = "sections"
 
-#: Hard size ceilings: five maximal sections plus the manifest must fit.
+# Hard size ceilings: five maximal sections plus the manifest must fit.
 MAX_SECTION_BYTES = 24 * 1024
 MAX_BUNDLE_BYTES = 128 * 1024
 MAX_EVENT_KINDS = 100
@@ -120,24 +67,23 @@ MAX_HEALTH_DEPENDENCIES = 100
 MAX_FAILURE_RECORDS = 50
 MAX_DETAIL_CHARS = 200
 
-#: Markers substituted for scrubbed content (safe direction: over-redaction).
+# Markers substituted for scrubbed content (safe direction: over-redaction).
 SECRET_MARKER = "[REDACTED]"
 PATH_MARKER = "<path>"
 
-#: Coarse health vocabulary mirroring ``teamcraft.api.health`` (that module
-#: needs FastAPI, so the vocabulary — not the import — is shared).
+# Coarse health vocabulary mirroring ``teamcraft.api.health`` (that module needs FastAPI, so the vocabulary — not the import — is shared).
 HEALTH_STATUSES = ("up", "down", "unknown")
 HEALTH_AGGREGATE_OK = "ok"
 HEALTH_AGGREGATE_DEGRADED = "degraded"
 HEALTH_AGGREGATE_UNKNOWN = "unknown"
 
-#: Attempt/verification outcomes a failure record may report.
+# Attempt/verification outcomes a failure record may report.
 FAILURE_STATUSES = ("fail", "error", "stale", "blocked", "unknown")
 
-#: Verifier profile vocabulary (M4-03 profiles; closed set).
+# Verifier profile vocabulary.
 VERIFIER_PROFILES = ("lint", "test", "typecheck", "secret_scan")
 
-#: Allowed fields per failure record — anything else is refused outright.
+# Allowed fields per failure record — anything else is refused outright.
 _FAILURE_FIELDS = frozenset(
     {
         "kind",
@@ -158,17 +104,10 @@ _DIGEST64_RE = re.compile(r"^[0-9a-f]{64}$")
 _TABLE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
-#: Absolute-path shapes: POSIX absolute and home paths require at least two
-#: segments ("/seg/seg", "~/seg/seg"); Windows drive paths take the rest of
-#: the token.  Single-segment slashes ("/api") and bare "or/else" words are
-#: left alone; "and/or/nor"-style prose CAN over-redact — the safe direction.
+# Absolute-path shapes: POSIX absolute and home paths require at least two segments ("/seg/seg", "~/seg/seg").
 _POSIX_PATH_RE = re.compile(r"~?/(?:[\w.~@+\-]+/)+[\w.~@+\-]*")
 _WINDOWS_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>|]*")
 
-#: Known secret shapes used for BOTH substitution and residual scanning,
-#: except the key=value rule (:data:`_KV_SECRET_RE`), which is scanned
-#: structurally — a value that is nothing but markers is a scrub artifact,
-#: not a leak.
 _SECRET_SHAPE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
@@ -182,31 +121,19 @@ _SECRET_SHAPE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
-#: key=value secret rule: the key name survives, the value is replaced.  It
-#: runs inside :func:`_shape_scrub` (so a joined ``key=<secret>junk`` collapses
-#: to ``key=[REDACTED]``) and inside the residual scan, where a value made up
-#: entirely of markers counts as a scrub artifact, not a leak.
+# Key=value secret rule: the key name survives, the value is replaced.
 _KV_SECRET_RE = re.compile(
     r"(?i)([A-Za-z0-9_\-]*(?:password|passwd|secret|token|api[-_]?key"
     r"|credential)[A-Za-z0-9_\-]*)\s*[:=]\s*([^\s,;]+)"
 )
 
-#: ``Authorization: Bearer|Basic <credential>`` — the header names the scheme
-#: explicitly, so the credential is scrubbed regardless of length (the scheme
-#: is kept: it is not the secret).  A quoted credential (``"..."``/``'...'``)
-#: is ALWAYS a credential, at any length, and keeps its quotes around the
-#: marker; an unquoted one runs to whitespace/``,``/``;``.
+# ``Authorization: Bearer|Basic <credential>``.
 _AUTH_HEADER_RE = re.compile(
     r"(?i)\b(Authorization)(\s*:\s*)(Bearer|Basic)(\s+)"
     r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;]+)"
 )
 
-#: Bare ``Bearer <credential>`` / ``Basic <credential>``.  The 8-character
-#: floor on the unquoted branch keeps ordinary prose (``the Bearer of this
-#: claim``) untouched; real HTTP credentials are longer.  Quoted content is
-#: scrubbed at any length (``Bearer "abc"``), quotes included, and the
-#: base64/base64url/JWT characters stay covered so a JWT is removed whole
-#: instead of leaving its dotted tail behind.
+# Bare ``Bearer <credential>`` / ``Basic <credential>``.
 _BARE_AUTH_RE = re.compile(
     r"(?i)\b(Bearer|Basic)(\s+)"
     r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;]{8,})"
@@ -214,11 +141,7 @@ _BARE_AUTH_RE = re.compile(
 
 
 class SanitizationRefusal(ValidationError):
-    """A value still looks secret/path-bearing after sanitization.
-
-    Fail-closed: the offending content is never quoted back (that would be
-    the leak), only the field name and the detection category.
-    """
+    """A value still looks secret/path-bearing after sanitization."""
 
     def __init__(self, where: str, category: str) -> None:
         super().__init__(
@@ -261,13 +184,11 @@ def _require_head(conn: TeamCraftConnection) -> int:
     return version
 
 
-# ---------------------------------------------------------------------------
-# sanitization core
-# ---------------------------------------------------------------------------
+# Sanitization core
 
 
 def _exact_scrub(text: str, secrets: tuple[str, ...]) -> str:
-    """Replace caller-registered secret values, longest first (M3-01 rule)."""
+    """Replace caller-registered secret values, longest first."""
 
     result = text
     for secret in sorted(secrets, key=len, reverse=True):
@@ -277,15 +198,7 @@ def _exact_scrub(text: str, secrets: tuple[str, ...]) -> str:
 
 
 def _trim_partial_markers(text: str) -> str:
-    """Drop a truncated marker left at the tail by a clip.
-
-    A half marker (``password=[REDA``) would still read to the residual scan
-    as a key=value with a value, i.e. a false refusal; trimming the tail
-    keeps clipping honest without ever re-exposing content (markers only ever
-    shrink text).  The same rule covers a clip that lands inside a *quoted*
-    marker (``Bearer "[REDA``), dropping the dangling quote with it so the
-    quote pair can never keep a partial marker alive.
-    """
+    """Drop a truncated marker left at the tail by a clip."""
 
     changed = True
     while changed:
@@ -303,10 +216,7 @@ def _trim_partial_markers(text: str) -> str:
                     break
             if changed:
                 break
-            # A clip can also leave the WHOLE marker wrapped in an opening
-            # quote whose closer fell past the limit: `Bearer "[REDACTED]`.
-            # A balanced pair (`Bearer "[REDACTED]"`) ends with the marker
-            # plus its closer, so it never matches this rule.
+            # A clip can also leave the WHOLE marker wrapped in an opening quote whose closer fell past the limit: `Bearer "[REDACTED]`.
             for quote in ('"', "'"):
                 if text.endswith(quote + marker):
                     text = text[:-len(marker) - 1]
@@ -316,11 +226,7 @@ def _trim_partial_markers(text: str) -> str:
 
 
 def _split_credential_quotes(credential: str) -> tuple[str, str]:
-    """Split a matched credential into ``(quote, inner)``.
-
-    ``quote`` is the wrapping character (``"``/``'``) when the match is a
-    closed quoted string, else the empty string; ``inner`` is the content.
-    """
+    """Split a matched credential into ``(quote, inner)``."""
 
     if (
         len(credential) >= 2
@@ -332,11 +238,7 @@ def _split_credential_quotes(credential: str) -> tuple[str, str]:
 
 
 def _redacted_credential(credential: str) -> str:
-    """Marker for a matched credential, preserving any wrapping quotes.
-
-    ``Bearer "abc"`` becomes ``Bearer "[REDACTED]"`` — the quotes are
-    punctuation, not the secret, and keeping them keeps the text readable.
-    """
+    """Marker for a matched credential, preserving any wrapping quotes."""
 
     quote, _ = _split_credential_quotes(credential)
     if quote:
@@ -347,11 +249,7 @@ def _redacted_credential(credential: str) -> str:
 def _shape_scrub(text: str) -> str:
     for pattern in _SECRET_SHAPE_PATTERNS:
         text = pattern.sub(SECRET_MARKER, text)
-    # Authorisation credentials before the generic key=value rule: in
-    # ``token: Bearer "abc"`` the KV rule would otherwise consume ``Bearer``
-    # as the value and leave the quoted credential exposed.  They also run
-    # before path replacement: a token may contain "/" (JWT/base64) and must
-    # be removed whole, not turned into <path>.
+    # Authorisation credentials before the generic key=value rule.
     text = _AUTH_HEADER_RE.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}{m.group(4)}"
         f"{_redacted_credential(m.group(5))}",
@@ -372,12 +270,7 @@ def _markers_only(value: str) -> bool:
 
 
 def _residual_auth(text: str) -> bool:
-    """True when an auth credential survived scrubbing (scheme is fine).
-
-    Quoted credentials are unwrapped before the marker check so the scrub
-    artifact ``Bearer "[REDACTED]"`` is clean while ``Bearer "abc"`` (any
-    quoted content that is not purely markers) still fails closed.
-    """
+    """True when an auth credential survived scrubbing (scheme is fine)."""
 
     for match in _AUTH_HEADER_RE.finditer(text):
         _, content = _split_credential_quotes(match.group(5))
@@ -391,15 +284,7 @@ def _residual_auth(text: str) -> bool:
 
 
 def _residual_category(text: str, secrets: tuple[str, ...]) -> str | None:
-    """Last-line scan: ``secret``, ``path`` or ``None`` for clean text.
-
-    Structured rather than marker-stripping: a ``key=value`` match counts
-    only when its value carries something beyond scrub markers, so the
-    scrubber's own artifacts (``token=[REDACTED]``) never masquerade as a
-    fresh leak — while any value that still holds content fails closed.
-    ``Authorization: Bearer [REDACTED]`` is likewise a scrub artifact; a
-    scheme followed by any other credential is a leak.
-    """
+    """Last-line scan: ``secret``, ``path`` or ``None`` for clean text."""
 
     if any(secret in text for secret in secrets):
         return "secret"
@@ -422,12 +307,7 @@ def _clean_text(
     max_chars: int | None = None,
     secrets: tuple[str, ...] = (),
 ) -> tuple[str, bool]:
-    """Sanitize one string; returns ``(text, clipped)``.
-
-    Order is deliberate: control characters out, exact caller secrets first
-    (they may contain path or pattern fragments), then shape patterns, then
-    path replacement; the residual scan guards the whole pipeline.
-    """
+    """Sanitize one string; returns ``(text, clipped)``."""
 
     if not isinstance(value, str):
         raise ValidationError(f"{where} must be a string")
@@ -447,14 +327,7 @@ def _clean_text(
 def _require_clean_tree(
     node: Any, *, where: str, secrets: tuple[str, ...]
 ) -> None:
-    """Scan an assembled payload STRUCTURALLY (keys and string leaves).
-
-    The scan walks parsed values, never serialized JSON: JSON quoting would
-    otherwise let a closed marker like ``token=[REDACTED]"`` masquerade as a
-    fresh ``key=value`` (false refusal) or hide real punctuation-bearing
-    content.  Bundle-relative paths (``sections/name.json``) are single-slash
-    and stay below the two-segment path shape by construction.
-    """
+    """Scan an assembled payload STRUCTURALLY (keys and string leaves)."""
 
     if isinstance(node, str):
         category = _residual_category(node, secrets)
@@ -486,16 +359,13 @@ def _validate_secrets(secrets: Iterable[str] | None) -> tuple[str, ...]:
     return tuple(sorted(set(result)))
 
 
-# ---------------------------------------------------------------------------
-# section builders
-# ---------------------------------------------------------------------------
+# Section builders
 
 
 def _fit_section(
     name: str, payload: dict[str, Any], list_key: str | None
 ) -> tuple[dict[str, Any], str]:
-    """Trim the payload's item list (tail-first) until the canonical bytes
-    fit :data:`MAX_SECTION_BYTES`; honest ``truncated`` flag when trimmed."""
+    """Trim the payload's item list (tail-first) until the canonical bytes fit:data:`MAX_SECTION_BYTES`; honest ``truncated`` flag when trimmed."""
 
     text = _canonical_json(payload)
     truncated = bool(payload.get("truncated", False))
@@ -624,8 +494,7 @@ def _health_section(
                     f"health dependency name {raw_name!r} is not a clean label"
                 )
             if isinstance(raw_status, Mapping):
-                # Strict allowlist: probe detail (paths/credentials live there)
-                # is refused, not silently dropped.
+                # Strict allowlist: probe detail (paths/credentials live there) is refused, not silently dropped.
                 unknown = set(raw_status) - {"status"}
                 if unknown:
                     raise ValidationError(
@@ -702,8 +571,7 @@ def _failures_section(
             record["status"] = status
             digest = raw.get("evidence_digest")
             if not isinstance(digest, str) or not _DIGEST64_RE.match(digest):
-                # "Only include sanitized bounded metadata for EVIDENCED
-                # failures": no evidence reference, no entry.
+                # "Only include sanitized bounded metadata for EVIDENCED failures": no evidence reference, no entry.
                 raise ValidationError(
                     f"{where}.evidence_digest must be a lowercase 64-hex digest "
                     "identifying the stored failure evidence"
@@ -755,9 +623,7 @@ def _failures_section(
     return _fit_section("failures", payload, "failures")
 
 
-# ---------------------------------------------------------------------------
-# selection, preview, manifest
-# ---------------------------------------------------------------------------
+# Selection, preview, manifest
 
 
 def _validate_selection(sections: Any) -> tuple[str, ...]:
@@ -846,16 +712,7 @@ def build_preview(
     generated_at: str | None = None,
     secrets: Iterable[str] | None = None,
 ) -> DiagnosticsPreview:
-    """Build the sanitized, bounded, deterministic bundle preview.
-
-    ``health`` is a coarse snapshot (``{name: "up"|"down"|"unknown"}`` or
-    ``{name: {"status": ...}}`` — anything richer is refused); ``failures``
-    is an explicit list of evidenced records (see :data:`_FAILURE_FIELDS`);
-    ``secrets`` registers caller-known secret values for exact scrubbing.
-    This function reads nothing but the opened database and these arguments —
-    never the environment, never log files — and raises before producing any
-    output on validation, sanitization, or size failure.
-    """
+    """Build the sanitized, bounded, deterministic bundle preview."""
 
     selected = _validate_selection(sections)
     secret_values = _validate_secrets(secrets)
@@ -879,8 +736,7 @@ def build_preview(
         else:  # pragma: no cover - selection already restricts the set
             raise ValidationError(f"unreachable section {name!r}")
         truncations[name] = bool(payload.get("truncated", False))
-        # Keys are ours; values were sanitized per field — walk the whole
-        # structure anyway as the last line before acceptance.
+        # Keys are ours; values were sanitized per field — walk the whole structure anyway as the last line before acceptance.
         _require_clean_tree(payload, where=f"section {name!r}",
                            secrets=secret_values)
         built.append((name, text))
@@ -898,8 +754,7 @@ def build_preview(
         "diagnostics_schema": DIAGNOSTICS_SCHEMA,
         "app_version": APP_VERSION,
         "database_schema_version": database_schema_version,
-        # Null unless the caller explicitly supplied a stamp; this module
-        # never reads a wall clock, so identical inputs are byte-identical.
+        # Null unless the caller explicitly supplied a stamp; this module never reads a wall clock, so identical inputs are byte-identical.
         "generated_at": stamp,
         "sections": list(selected),
         "files": [
@@ -939,9 +794,7 @@ def build_preview(
     )
 
 
-# ---------------------------------------------------------------------------
-# export
-# ---------------------------------------------------------------------------
+# Export
 
 
 @dataclass(frozen=True)
@@ -976,12 +829,7 @@ def _write_all(fd: int, data: bytes) -> None:
 
 
 def _fsync_directory(path: Path) -> None:
-    """Best-effort directory fsync (unsupported on some platforms/filesystems).
-
-    File contents are already fsynced individually; syncing the directories
-    makes the rename durable where the platform allows it.  A failure here is
-    not allowed to abort the export.
-    """
+    """Best-effort directory fsync (unsupported on some platforms/filesystems)."""
 
     try:
         fd = os.open(str(path), os.O_RDONLY)
@@ -1005,12 +853,7 @@ def _discard_stage(stage: Path) -> None:
 
 
 def _refuse_existing_target(out: Path, targets: list[tuple[str, str]]) -> None:
-    """Fail before writing anything unless ``out`` is absent or an empty dir.
-
-    A non-empty directory, a symlink and a plain file all keep their previous
-    "never overwrite" meaning; the staged bundle is only landed on a path this
-    check cleared (and re-checked right before the rename).
-    """
+    """Fail before writing anything unless ``out`` is absent or an empty dir."""
 
     if out.is_symlink():
         raise ValidationError(
@@ -1044,12 +887,7 @@ def _refuse_existing_target(out: Path, targets: list[tuple[str, str]]) -> None:
 
 
 def _publish_stage(stage: Path, out: Path) -> None:
-    """Atomically rename the fully verified staging tree onto ``out``.
-
-    ``_refuse_existing_target`` already ran before staging; the target is
-    re-checked inside the rename window so a concurrent writer can never be
-    merged over or silently replaced.
-    """
+    """Atomically rename the fully verified staging tree onto ``out``."""
 
     if out.is_symlink():
         raise ValidationError(
@@ -1068,8 +906,7 @@ def _publish_stage(stage: Path, out: Path) -> None:
                     f"output_dir {str(out)!r} became non-empty during export; "
                     "nothing was written"
                 )
-            # Preserve "never merge over a target": only a proven-empty
-            # directory is replaced, and only by the atomic rename below.
+            # Preserve "never merge over a target": only a proven-empty directory is replaced, and only by the atomic rename below.
             os.rmdir(str(out))
         except ValidationError:
             raise
@@ -1088,13 +925,7 @@ def _publish_stage(stage: Path, out: Path) -> None:
 def _verify_manifest(
     preview: DiagnosticsPreview, written: list[ExportedFile]
 ) -> None:
-    """Cross-check the preview's manifest against the staged files.
-
-    Three invariants: the declared ``manifest_digest`` matches the canonical
-    manifest body, the manifest lists exactly the staged section files (no
-    missing and no extra entry), and each listed digest/size matches the
-    bytes that were actually read back from the staging directory.
-    """
+    """Cross-check the preview's manifest against the staged files."""
 
     manifest = preview.manifest
     body = dict(manifest)
@@ -1128,16 +959,7 @@ def _verify_manifest(
 
 
 def export_bundle(preview: DiagnosticsPreview, output_dir: str | os.PathLike[str]) -> ExportResult:
-    """Write exactly the preview's bytes under ``output_dir``, atomically.
-
-    The bundle is staged in a private directory in the target's parent (same
-    filesystem, so ``os.rename`` is atomic), each file is created exclusively
-    (O_EXCL, 0600), fsynced, read back and verified against its manifest
-    digest; the manifest's own file entries are then cross-checked.  Only
-    after every check passes is the staging tree renamed onto ``output_dir``.
-    Any failure removes the staging tree and leaves the target untouched —
-    there is never a half-written bundle.
-    """
+    """Write exactly the preview's bytes under ``output_dir``, atomically."""
 
     if not isinstance(preview, DiagnosticsPreview):
         raise ValidationError("export_bundle requires a DiagnosticsPreview")
@@ -1182,9 +1004,7 @@ def export_bundle(preview: DiagnosticsPreview, output_dir: str | os.PathLike[str
         ) from exc
 
     try:
-        # Private staging area; only the owner may traverse it while the
-        # bundle is being assembled (files are 0600, dirs 0700 — a directory
-        # needs its execute bit to be usable at all).
+        # Private staging area.
         os.chmod(str(stage), 0o700)
         sections_dir = stage / SECTIONS_DIRNAME
         sections_dir.mkdir(mode=0o700)
@@ -1219,9 +1039,7 @@ def export_bundle(preview: DiagnosticsPreview, output_dir: str | os.PathLike[str
         _fsync_directory(stage)
         _publish_stage(stage, out)
     except BaseException:
-        # A half-built bundle must never survive a failure.  Cleanup errors
-        # are deliberately swallowed so the original exception is the one the
-        # caller sees.
+        # A half-built bundle must never survive a failure.
         _discard_stage(stage)
         raise
 

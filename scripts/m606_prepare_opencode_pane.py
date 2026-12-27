@@ -1,38 +1,5 @@
 #!/usr/bin/env python3
-"""M6-06 option-B — OpenCode pane *preparation* (prompt-free, isolated, preview-only).
-
-The runner (`scripts/m606_opencode_e2e.py`) stays the sole validator; its guard
-semantics are **unchanged**.  This tool only *prepares* disposable inputs a human
-needs to run one role's OpenCode pane.  It is a PREVIEW: it never dispatches.
-
-Hard guarantees (validated **before any write**):
-
-* ``--root`` validated by ``m606_opencode_e2e.validate_root`` (outside repo/live
-  runtime, journal-required when resuming);
-* ``--cwd`` and the handoff ``allocated_cwd`` must resolve **inside** the run root
-  and equal the exact role directory (worker = allocated worktree, ceo = project
-  root); symlink/``..`` escape is rejected;
-* ``--sandbox`` must resolve inside the run root (symlink-aware) before any write;
-* any existing ``opencode.json`` must be the **actual** loopback-only pin
-  (only provider ``omlx``, loopback baseURL, pinned model, no credential) — never
-  silently trusted, **never overwritten**; otherwise the run aborts;
-* session ids must match ``^ses_[A-Za-z0-9]+$`` or are rejected;
-* both identity bridges must be the verified **installed** integrations: the
-  server plugin path from ``herdr integration status`` and the ``opencode-tui``
-  v13+ bridge registered as a local directory plugin.  Missing, unregistered,
-  symlinked, or version-mismatched TUI bridges abort **before any write**;
-* the isolated XDG receives only the two bridge files, the local TUI wrapper, and
-  a minimal ``cli.json`` registration — never the user's general config;
-* the emitted launch command uses ``env -i`` (no inherited config), explicit
-  necessary vars only, shell-quoted values, and **binds ``HERDR_PANE_ID`` to the
-  designated pane** (socket/env preserved from the invoking pane via ``${VAR:?}``).
-
-It never launches/closes a pane, sends a prompt, infers, inspects credentials, or
-touches a live ``teamcraft`` DB.  Session ids are reported masked + as a ref; the
-authoritative id is read read-only via ``observe``.  ``runner_validate`` is a
-dispatch-refusing preview; ``dispatch_example`` is a clearly separated, operator-
-conscious action that prep itself never runs.
-"""
+"""Option-B — OpenCode pane *preparation* (prompt-free, isolated, preview-only)."""
 from __future__ import annotations
 
 import argparse
@@ -58,7 +25,7 @@ def _load_session_registration():
     spec = importlib.util.spec_from_file_location(
         "m606_session_reg", REPO_ROOT / "tests" / "test_m606_session_registration.py")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)  # the *tested* registration primitives
+    spec.loader.exec_module(mod)  # The *tested* registration primitives
     return mod
 
 
@@ -71,7 +38,7 @@ DEFAULT_MODEL = runner.DEFAULT_MODEL
 OMLX_URL = runner.LOOPBACK_OMLX_URL
 TEMPLATE = REPO_ROOT / "opencode.example.json"
 
-# --- isolated TUI identity bridge (verified installed integration only) --------
+# Isolated TUI identity bridge (verified installed integration only)
 TUI_BRIDGE_PLUGIN_NAME = "herdr-tui-session.js"
 TUI_REGISTRATION_DIR = "herdr-opencode"
 TUI_REGISTRATION_ENTRY = "tui.js"
@@ -135,7 +102,7 @@ def install_pinned_config(cwd: Path, template: Path = TEMPLATE, model: str = DEF
         raw = dest.read_text("utf-8")
         try:
             cur = json.loads(raw)
-        except Exception as exc:  # never silently trust a malformed file
+        except Exception as exc:  # Never silently trust a malformed file
             raise PrepError(f"existing {dest} is not valid JSON; refusing to trust/overwrite") from exc
         _assert_loopback_pin(cur, model, omlx_url, source=f"existing {dest}")
         return {"status": "reused-validated", "written": False, "path": str(dest)}
@@ -165,11 +132,7 @@ def _bounded_text(path: Path, limit: int = MAX_BRIDGE_BYTES) -> str:
 
 
 def verify_tui_bridge(path: Path) -> dict:
-    """Accept only the installed ``opencode-tui`` v13+ selection bridge.
-
-    Provenance is the managed header plus the operations the bridge must emit;
-    no user config or credential value is read, printed, or copied.
-    """
+    """Accept only the installed ``opencode-tui`` v13+ selection bridge."""
     p = Path(path)
     text = _bounded_text(p)
     ids = _INTEGRATION_ID_RE.findall(text)
@@ -257,11 +220,7 @@ def _local_plugin_specs(name: str, text: str) -> list[str]:
 
 
 def _registered_tui_module(spec: str, config_root: Path) -> Path | None:
-    """Resolve a local plugin spec to its TUI entrypoint, refusing escapes.
-
-    Only a directory entrypoint is accepted: ``opencode plugin list`` ignores a
-    bare ``./herdr-tui-session.js`` file even though Node can import it.
-    """
+    """Resolve a local plugin spec to its TUI entrypoint, refusing escapes."""
     root = Path(config_root).resolve()
     current = root
     for part in Path(spec).parts:
@@ -286,7 +245,7 @@ def _registered_tui_module(spec: str, config_root: Path) -> Path | None:
 
 def _module_references_bridge(module: Path, bridge: Path) -> bool:
     if module.resolve() == bridge.resolve():
-        return False  # a bare file is not a supported TUI registration
+        return False  # A bare file is not a supported TUI registration
     text = _bounded_text(module)
     name = Path(bridge).name
     return name in text and ("export" in text or "require" in text)
@@ -295,13 +254,7 @@ def _module_references_bridge(module: Path, bridge: Path) -> bool:
 def find_installed_tui_bridge(status_text: str | None = None, *,
                               config_root: Path | str | None = None,
                               config_texts: dict[str, str] | None = None) -> dict:
-    """Locate and verify the installed TUI bridge *and* its registration.
-
-    The server bridge's ``herdr integration status`` path anchors discovery.  The
-    TUI bridge is a sibling of the OpenCode config root; registration must be a
-    local directory plugin whose entrypoint re-exports that exact bridge.  User
-    config is parsed in memory only and never returned or copied.
-    """
+    """Locate and verify the installed TUI bridge *and* its registration."""
     text = status_text if status_text is not None else _default_bridge_status()
     server = _sessreg.installed_bridge_path(text)
     if not server:
@@ -351,7 +304,7 @@ def provision_tui_bridge_xdg(isolated_config_home: Path, bridge_src: Path) -> di
             raise PrepError(f"isolated bridge path must not be a symlink: {target}")
     dest_bridge.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(str(bridge_src), str(dest_bridge))
-    verify_tui_bridge(dest_bridge)   # byte-copy integrity, not just existence
+    verify_tui_bridge(dest_bridge)  # Byte-copy integrity, not just existence
     wrapper.parent.mkdir(parents=True, exist_ok=True)
     wrapper.write_text(
         f'export {{ default }} from "../{TUI_BRIDGE_PLUGIN_NAME}";\n',
@@ -388,19 +341,8 @@ def tui_bridge_available(isolated_config_home: Path) -> bool:
 
 def launch_command(role: str, pane: str, cwd: Path, sandbox: Path, base_env,
                   session_id: str | None) -> tuple[str, dict]:
-    """Compose the operator's prompt-free launch command, shell-quoted.
-
-    ``env -i`` clears the environment (no inherited cloud/general config).  PATH is
-    inherited so the opencode binary resolves; HERDR_ENV/SOCKET_PATH are preserved
-    from the invoking pane via ``${VAR:?}`` (fail outside a pane); HERDR_PANE_ID is
-    **bound to the designated pane**; HOME/XDG are isolated to the run sandbox.
-
-    The tail is ``opencode [--session <id>] <cwd>``: the current opencode TUI
-    accepts the project directory as a positional argument and ``-s/--session``
-    for a known session id.  There is **no** ``--standalone`` flag in the current
-    opencode CLI, so none is emitted.
-    """
-    _sessreg.build_probe_env(base_env, sandbox)  # reuse tested env classification
+    """Compose the operator's prompt-free launch command, shell-quoted."""
+    _sessreg.build_probe_env(base_env, sandbox)  # Reuse tested env classification
     parts = ["env", "-i", 'PATH="$PATH"',
              'HERDR_ENV="${HERDR_ENV:?not-in-designated-pane}"',
              'HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:?missing-herdr-socket}"',
@@ -418,8 +360,8 @@ def launch_command(role: str, pane: str, cwd: Path, sandbox: Path, base_env,
 
 
 def observe_native_id(pane: str, *, reveal: bool = False, herdr=None) -> dict:
-    client = herdr or runner.Herdr(allow_dispatch=False)  # guards intact; cannot dispatch
-    ident = client.identity(pane)                          # raises if no native session/agent
+    client = herdr or runner.Herdr(allow_dispatch=False)  # Guards intact; cannot dispatch
+    ident = client.identity(pane)  # Raises if no native session/agent
     sid = ident["session_id"]
     out = {"pane_id": pane, "agent": ident.get("agent"), "session_ref": _ref(sid)}
     out["session_id"] = sid if reveal else _mask(sid)
@@ -434,7 +376,7 @@ def prepare_pane(*, role: str, root: str, pane: str, cwd: str | None = None,
                  with_proof: bool = False, proof_runner=None) -> dict:
     base_env = os.environ if base_env is None else base_env
 
-    # ---- validate BEFORE any write --------------------------------------------
+    # Validate BEFORE any write
     if role not in ROLES:
         raise PrepError(f"--role must be one of {ROLES}, got {role!r}")
     if not pane or not PANE_RE.match(pane):
@@ -515,13 +457,13 @@ def prepare_pane(*, role: str, root: str, pane: str, cwd: str | None = None,
         if _within_root(target, root_real, "preparation path") != target:
             raise PrepError(f"preparation path must not traverse a symlink: {target}")
 
-    # ---- now safe to write ---------------------------------------------------
+    # Now safe to write
     for d in ("home", "xdg-config", "xdg-data", "xdg-cache", "xdg-state"):
         (sandbox_path / d).mkdir(parents=True, exist_ok=True)
 
     try:
         _sessreg.provision_bridge_xdg(sandbox_path / "xdg-config", src)
-    except AssertionError as exc:   # preflighted above; convert a race/defense error
+    except AssertionError as exc:  # Preflighted above; convert a race/defense error
         raise PrepError(str(exc)) from exc
     server_ready = _sessreg.bridge_available(sandbox_path / "xdg-config")
     tui_provisioned = provision_tui_bridge_xdg(sandbox_path / "xdg-config", Path(tui["path"]))
@@ -575,12 +517,11 @@ def _default_proof_runner(sandbox: Path, cwd: Path):
     base = {k: v for k, v in os.environ.items()
             if k in _sessreg.HERDR_BRIDGE_VARS or k in _sessreg.STRUCTURAL_ENV}
     env = _sessreg.build_probe_env(base, sandbox)
-    env["HERDR_SOCKET_PATH"] = str(sandbox / "dead.sock")   # synthetic → no live mutation
-    env["HERDR_PANE_ID"] = "m606-probe:p1"                   # synthetic
+    env["HERDR_SOCKET_PATH"] = str(sandbox / "dead.sock")  # Synthetic → no live mutation
+    env["HERDR_PANE_ID"] = "m606-probe:p1"  # Synthetic
 
     def runner_fn(op, *argv, timeout: float = 30):
-        # No --standalone: the current opencode CLI has no such flag; the
-        # ``api`` subcommand needs no private-server switch.
+        # No --standalone: the current opencode CLI has no such flag; the ``api`` subcommand needs no private-server switch.
         r = subprocess.run(["opencode", "api", op, *argv], cwd=str(cwd),
                            env=env, capture_output=True, text=True, timeout=timeout,
                            stdin=subprocess.DEVNULL, check=False)

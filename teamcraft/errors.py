@@ -18,20 +18,11 @@ class StorageError(TeamCraftError):
 
 
 class UnsupportedLocationError(StorageError):
-    """The requested database path is outside the supported local-disk boundary.
-
-    The checks are best-effort capability guards (absolute path, regular file,
-    writable parent, WAL capability); they deliberately do NOT claim to detect
-    every synced or network filesystem reliably.
-    """
+    """The requested database path is outside the supported local-disk boundary."""
 
 
 class SchemaTooNewError(StorageError):
-    """The database schema is newer than this build supports.
-
-    Raised before any write statement so the database is never downgraded,
-    migrated, or otherwise modified by an older binary.
-    """
+    """The database schema is newer than this build supports."""
 
 
 class MigrationError(StorageError):
@@ -47,14 +38,7 @@ class CorruptDatabaseError(StorageError):
 
 
 class WriteOutsideTransactionError(StorageError):
-    """A write was attempted through a public entry point outside the gate.
-
-    Writes against a :class:`teamcraft.storage.TeamCraftConnection` must run
-    inside ``teamcraft.transaction()``: only there is the schema version
-    re-checked after the write lock is held.  This is raised instead of
-    silently writing through an ungated ``execute``/``executemany``/``cursor``
-    or an implicit-committing ``executescript``/``commit``.
-    """
+    """A write was attempted through a public entry point outside the gate."""
 
 
 class DomainError(TeamCraftError):
@@ -62,14 +46,7 @@ class DomainError(TeamCraftError):
 
 
 class SchemaOutOfDateError(DomainError):
-    """The database schema is valid but behind this build's head version.
-
-    M1-04 domain services refuse to run against a lagging (e.g. v1) schema
-    instead of failing deep inside an operation with an opaque SQL error.
-    The database itself stays fully usable for storage-level contracts
-    (connect/query/backup/restore); run ``teamcraft.migrate_to_head()`` to
-    apply the forward-only v1 -> v2 migration first.
-    """
+    """The database schema is valid but behind this build's head version."""
 
 
 class NotFoundError(DomainError):
@@ -77,19 +54,11 @@ class NotFoundError(DomainError):
 
 
 class ConflictError(DomainError):
-    """A uniqueness rule at the storage boundary was violated.
-
-    Distinct from optimistic-locking conflicts (:class:`VersionConflictError`):
-    this signals that a row with the same unique key already exists.
-    """
+    """A uniqueness rule at the storage boundary was violated."""
 
 
 class IllegalTransitionError(DomainError):
-    """A state-machine transition is not part of the transition table.
-
-    Carries the structured refusal (entity kind, current state, event,
-    reason code) so callers never have to parse exception messages.
-    """
+    """A state-machine transition is not part of the transition table."""
 
     def __init__(
         self,
@@ -108,12 +77,7 @@ class IllegalTransitionError(DomainError):
 
 
 class DependencyCycleError(DomainError):
-    """A task dependency edge would create (or already forms) a cycle.
-
-    ``cycle`` is the concrete closed path, e.g. ``["A", "B", "C", "A"]``:
-    consecutive entries are edges of the graph and the last entry repeats
-    the first.  Self-dependencies are reported as ``["A", "A"]``.
-    """
+    """A task dependency edge would create (or already forms) a cycle."""
 
     def __init__(self, message: str, *, cycle: list[str]) -> None:
         super().__init__(message)
@@ -121,11 +85,7 @@ class DependencyCycleError(DomainError):
 
 
 class VersionConflictError(DomainError):
-    """An optimistic-locking (compare-and-swap) update found a newer version.
-
-    Raised when a caller-supplied ``expected_version`` no longer matches the
-    row's current ``version`` under the write lock; nothing was written.
-    """
+    """An optimistic-locking (compare-and-swap) update found a newer version."""
 
     def __init__(
         self, message: str, *, entity_id: str, expected: int, found: int
@@ -137,14 +97,7 @@ class VersionConflictError(DomainError):
 
 
 class AttemptSlotOccupiedError(DomainError):
-    """The task's single occupying-attempt slot is taken (DB-enforced).
-
-    ``created``/``starting``/``active``/``unknown`` attempts all hold the
-    slot — an unresolved (UNKNOWN) attempt must never allow parallel
-    re-dispatch (M0 review 8.2-7, 8.2-11).  The backing constraint is the
-    partial unique index ``ux_attempts_single_occupying``; this error is the
-    domain-level mapping of violating it.
-    """
+    """The task's single occupying-attempt slot is taken (DB-enforced)."""
 
     def __init__(self, message: str, *, task_id: str, occupying_id: str) -> None:
         super().__init__(message)
@@ -153,12 +106,7 @@ class AttemptSlotOccupiedError(DomainError):
 
 
 class IdempotencyConflictError(ConflictError):
-    """An idempotency key was reused with a DIFFERENT request (M1-05).
-
-    Same key + identical payload/kind/evidence binding must reuse the stored
-    result; presenting different content under an existing key is a client
-    error (409 territory, PLAN §8.5) and nothing is written.
-    """
+    """An idempotency key was reused with a DIFFERENT request."""
 
     def __init__(
         self, message: str, *, idempotency_key: str, existing_command_id: str
@@ -169,12 +117,7 @@ class IdempotencyConflictError(ConflictError):
 
 
 class CommandStateConflictError(DomainError):
-    """Compare-and-swap against a command's state lost the race (M1-05).
-
-    The command exists but its persisted state no longer equals the caller's
-    ``expected_state`` under the write lock; nothing was written (M0 review
-    8.2-7: every execution admission re-checks the row atomically).
-    """
+    """Compare-and-swap against a command's state lost the race."""
 
     def __init__(
         self,

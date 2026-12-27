@@ -1,19 +1,4 @@
-"""M5-02 Router -> dispatch wiring (opt-in, fail closed).
-
-The router in :mod:`teamcraft.router` is a pure decision layer and the
-capability registry in :mod:`teamcraft.providers` only observes facts.  This
-module is the deliberately small bridge between them and the main dispatch
-path:
-
-* a project-owned, strictly validated route catalog;
-* one deterministic decision over the latest durable capability snapshots;
-* one durable ``route.decided`` audit event committed together with the
-  immutable Attempt capability binding.
-
-Nothing here probes a harness/provider, reads credentials, spawns a process,
-or silently falls back to a default model.  A failed decision raises
-:class:`RouteUnavailable` and the caller must stop.
-"""
+"""Router -> dispatch wiring (opt-in, fail closed)."""
 
 from __future__ import annotations
 
@@ -29,17 +14,14 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 from . import events, providers, router, storage
 from .errors import ConflictError, NotFoundError, StorageError, TeamCraftError, ValidationError
 
-#: New audit event kind for a committed dispatch route decision.
+# New audit event kind for a committed dispatch route decision.
 ROUTE_DECIDED_EVENT = "route.decided"
-#: Exact catalog schema.  Unknown keys are refused rather than ignored.
+# Exact catalog schema. Unknown keys are refused rather than ignored.
 CATALOG_FIELDS = frozenset({
     "harness", "provider", "model", "locality", "assurance", "cost_rank",
 })
 CATALOG_FILENAME = "routes.json"
 
-#: Catalog components are joined as ``provider/model`` on the launch path, so
-#: a ``/`` here would let ``decide`` choose a route that ``launch`` must reject.
-#: Whitespace and empty values are excluded by the same anchored pattern.
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+:-]{0,199}\Z")
 
 
@@ -148,8 +130,7 @@ def load_catalog(path: str | Path) -> tuple[CatalogEntry, ...]:
 
 
 def catalog_digest(catalog: Iterable[CatalogEntry]) -> str:
-    # Route membership is a set: canonical ordering keeps the digest stable
-    # when a project rewrites the same routes in a different file order.
+    # Route membership is a set: canonical ordering keeps the digest stable when a project rewrites the same routes in a different file order.
     payloads = [entry.payload() for entry in catalog]
     payloads.sort(key=_canonical)
     return _digest(payloads)
@@ -261,9 +242,7 @@ def decide(
     missing: set[str] = set()
     skipped: list[str] = []
     for entry in entries:
-        # The registered cloud pairs are never a local-route alias.  This is a
-        # catalog error, rather than a route miss, because accepting it would
-        # let an attestation be relabelled after it was observed.
+        # The registered cloud pairs are never a local-route alias.
         if entry.locality == "local" and providers.is_reserved_pair(
                 entry.harness, entry.provider):
             raise ValidationError("reserved cloud harness/provider pair cannot be local")
@@ -274,8 +253,7 @@ def decide(
         if provider is None:
             missing.add(f"provider:{entry.provider}")
         if harness is None or provider is None:
-            # A catalog route without BOTH durable snapshots does not participate;
-            # it is surfaced in the failure payload instead of being guessed.
+            # A catalog route without BOTH durable snapshots does not participate; it is surfaced in the failure payload instead of being guessed.
             skipped.append(_route_label(entry))
             continue
         if entry.locality == "local" and provider.source.startswith("harness_ledger/"):
@@ -314,8 +292,7 @@ def decide(
 
     matching = [item for item in candidates if item.selection == selection]
     if len(matching) != 1:
-        # The router only selects candidates it was given; anything else means
-        # the decision cannot be bound to exact snapshots.  Never continue.
+        # The router only selects candidates it was given; anything else means the decision cannot be bound to exact snapshots.
         raise RouteUnavailable(
             decision, considered=considered, missing=missing_list,
             skipped=skipped_list, catalog_digest=dig,
@@ -324,7 +301,6 @@ def decide(
     if override is not None:
         audit = decision.override_audit
         # The router applies overrides only after health/capability/risk gates.
-        # A requested-but-unapplied override must not be treated as selection.
         if audit is None or not audit.applied:
             raise RouteUnavailable(
                 decision, considered=considered, missing=missing_list,
@@ -383,12 +359,7 @@ def commit(
     *,
     clock: Any = None,
 ) -> events.Event:
-    """Bind the Attempt capabilities and append exactly one ``route.decided``.
-
-    Binding runs first; any bind failure propagates before the audit event is
-    written (one transaction makes that atomic).  The same Attempt + same
-    decision replays to the existing event; a different decision is a conflict.
-    """
+    """Bind the Attempt capabilities and append exactly one ``route.decided``."""
 
     if not isinstance(outcome, RouteOutcome):
         raise ValidationError("route commit requires a RouteOutcome")
@@ -434,9 +405,7 @@ def commit(
             if (all(key in payload and payload[key] == value for key, value in expected.items())
                     and outcome.model == outcome.decision.selection.model):
                 return existing
-            # Pre-B1 events have no locality or probe digests.  They can only
-            # be replayed for a local result when their bound provider record
-            # independently proves it was a non-ledger local snapshot.
+            # Pre-B1 events have no locality or probe digests.
             if (outcome.locality == "local"
                     and outcome.model == outcome.decision.selection.model
                     and not {"locality", "harness_digest", "provider_digest"}.intersection(payload)
@@ -467,8 +436,7 @@ def commit(
         if outcome.locality not in {"local", "cloud"}:
             raise ValidationError("route outcome is missing its locality")
 
-        # Validate the durable snapshots and model membership BEFORE writing
-        # any audit event.  If this raises, the transaction leaves no trace.
+        # Validate the durable snapshots and model membership BEFORE writing any audit event.
         providers.bind_attempt_capabilities(
             conn, attempt_id, harness=outcome.harness,
             provider=outcome.provider, model=outcome.model, clock=clock,

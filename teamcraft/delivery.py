@@ -1,63 +1,4 @@
-"""M4-04 Commit/Diff evidence and local-only acceptance (M0 review §9.4 M4-04).
-
-Bounded question this module answers, fail-closed:
-
-    "For one finished Attempt of a local-only ship Task, can we durably
-    produce — and later re-prove — the exact delivery facts: the Commit made
-    in THIS Attempt's own worktree on ITS own branch on top of the verified
-    base, the COMPLETE base-to-Commit diff (digest + artifact), the passing
-    M4-03 verifier profile/config evidence, and finally a human Approval that
-    accepts EXACTLY that Commit/branch and only then moves the Task to DONE?"
-
-Storage pattern (deliberate, M4-02 precedent): the three durable evidence
-records ride the append-only ``events`` stream with DETERMINISTIC event ids —
-``delivery_commit_evidence`` (one per Attempt), ``delivery_ship_evidence``
-(one per Attempt) and ``delivery_approval`` (one per ship evidence).  The v3
-no-update/no-delete triggers make them immutable, ``events.event_id UNIQUE``
-caps each binding at exactly one record (replays can only converge, never
-duplicate), and every payload is strict-validated fail-closed on load with a
-recomputed ``evidence_digest``.  This milestone adds NO schema step; a later
-phase can harden these same kinds with partial unique indexes/triggers
-(schema v18) without moving any fact.
-
-Pinned decisions:
-
-* **Worker finish, verifier PASS and Approval stay separate.**  Worker
-  completion only triggers verification (M2/M4-03 semantics); ship evidence
-  merely PROPOSES ``accept_local_only``; DONE requires the explicit Approval
-  in this module, whose facts the domain gate re-derives from durable rows.
-* **Durable Command before Git effect.**  :func:`create_local_commit`
-  commits its ``delivery.local_commit`` Command (pending→running) BEFORE any
-  ``git add``/``git commit``.  A crash after the Git effect but before the
-  receipt is recovered by :func:`reconcile_commit_receipt`, which adopts the
-  EXISTING commit from Git + Attempt/Session/Event facts (never a second
-  commit), or expires the Command when Git proves nothing happened.
-  Ambiguity (multiple commits, foreign parent, dirty scene, no unresolved
-  Command) always fails closed.
-* **Full Diff Gate + identity before committing.**  Only after
-  :func:`teamcraft.worktrees.claim_worktree` adopts the exact recorded
-  identity and the COMPLETE M4-01 change set (staged/unstaged/untracked/
-  deleted/rename endpoints) passes ownership against the allocation's claims
-  does anything get staged.  Everything staged therefore was verified owned.
-* **No push, no merge, no deletion, no protected branch.**  This module only
-  ever runs local plumbing (status/diff/rev-parse/add/commit/merge-base);
-  push/fetch/pull/merge/rebase/reset/clean/checkout/branch-deletion never
-  appear in any argv it builds (proven by tests with an auditing GitRunner).
-  The Attempt branch must be the derived ``tc/<task>/<attempt>`` branch and
-  is refused if it names a protected branch.
-* **Idempotent and fenced.**  Same idempotency key replays the durable
-  result verbatim; a settled Commit/ship evidence is returned (never redone)
-  on any later call for the same Attempt; every mutation requires the live
-  project Leader lease and re-checks its bindings inside the fence.
-* **Any unrecognized drift invalidates.**  Task version bumps, verifier
-  profile/config changes, Commit amend/new commits on the branch, worktree
-  dirt or identity drift all fail the live re-checks used by approval and by
-  the ``*_is_current`` currency helpers.  The sole version exception is the
-  audited, exact post-completion ``local_only`` policy correction recognized
-  by :mod:`teamcraft.verification`; immutable pre-correction Commit evidence
-  may feed new ship evidence at the corrected Task version, while every
-  other historical shape remains stale.
-"""
+"""Commit/Diff evidence and local-only acceptance."""
 
 from __future__ import annotations
 
@@ -152,38 +93,35 @@ __all__ = [
     "sync_direct_pr",
 ]
 
-#: Bumped when any persisted delivery payload semantics change incompatibly.
+# Bumped when any persisted delivery payload semantics change incompatibly.
 DELIVERY_CONTRACT_VERSION = domain.DELIVERY_CONTRACT_VERSION
 
-#: Persistent Command kinds.
+# Persistent Command kinds.
 COMMIT_COMMAND_KIND = "delivery.local_commit"
 SHIP_COMMAND_KIND = "delivery.ship_evidence"
 APPROVAL_COMMAND_KIND = "delivery.approve_local"
 
-#: Durable evidence event kinds (canonical names live in ``domain``).
+# Durable evidence event kinds (canonical names live in ``domain``).
 COMMIT_EVIDENCE_KIND = domain.COMMIT_EVIDENCE_EVENT_KIND
 SHIP_EVIDENCE_KIND = domain.SHIP_EVIDENCE_EVENT_KIND
 APPROVAL_EVENT_KIND = domain.DELIVERY_APPROVAL_EVENT_KIND
 
-#: The only action this milestone can propose or accept.
+# The only action this milestone can propose or accept.
 LOCAL_ONLY_ACCEPT_ACTION = domain.LOCAL_ONLY_ACCEPT_ACTION
 LOCAL_ACCEPT_EVENT = domain.LOCAL_DELIVERY_ACCEPT_EVENT
 
-#: A local-only diff must stay reviewable and storeable; oversized diffs are
-#: refused (fail-closed), never truncated into a partial "complete" digest.
+# A local-only diff must stay reviewable and storeable.
 MAX_DELIVERY_DIFF_BYTES = 8 * 1024 * 1024
-#: Upper bound of the human audit text on an approval.
+# Upper bound of the human audit text on an approval.
 MAX_DELIVERY_AUDIT_BYTES = 1024
-#: Per-file entries embedded in the commit-evidence payload (the full list
-#: always lives in the diff artifact; this is a bounded quick view).
+# Per-file entries embedded in the commit-evidence payload (the full list always lives in the diff artifact; this is a bounded quick view).
 _MAX_EMBEDDED_FILES = 200
 
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _DIGEST64_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_SEGMENT_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
-#: Git verbs that local delivery must NEVER issue (review: no push/merge/
-#: deletion; also forbid history rewrites that would invalidate evidence).
+# Git verbs that local delivery must NEVER issue (review: no push/merge/ deletion.
 FORBIDDEN_GIT_VERBS = frozenset({
     "push", "pull", "fetch", "clone", "merge", "rebase", "reset", "clean",
     "checkout", "switch", "restore", "prune", "gc", "filter-branch",
@@ -192,13 +130,7 @@ FORBIDDEN_GIT_VERBS = frozenset({
 
 
 class DeliveryRefusal(ValidationError):
-    """A local-delivery step was refused fail-closed; nothing was written.
-
-    ``kind`` is a stable machine tag: ``identity``, ``unowned``, ``dirty``,
-    ``empty``, ``drift``, ``main-branch``, ``size``, ``verifier``,
-    ``ambiguous``, ``policy``, ``stale``, ``settled``, ``mode``,
-    ``legacy-schema``.
-    """
+    """A local-delivery step was refused fail-closed; nothing was written."""
 
     def __init__(self, kind: str, message: str) -> None:
         super().__init__(message)
@@ -239,7 +171,7 @@ class CommitEvidence:
     file_count: int
     claims: tuple[str, ...]
     claims_digest: str
-    source: str            # created | reconciled
+    source: str  # Created | reconciled
     command_id: str
     evidence_digest: str
     occurred_at: str
@@ -305,7 +237,7 @@ class DeliveryApproval:
     evidence_digest: str
     verifier_digest: str
     proposed_action: str
-    decision: str          # accept | reject
+    decision: str  # Accept | reject
     actor: str
     reason: str
     task_status_after: str
@@ -317,9 +249,7 @@ class DeliveryApproval:
         return self.event_id
 
 
-# ---------------------------------------------------------------------------
 # Small shared primitives
-# ---------------------------------------------------------------------------
 
 
 def _canonical_json(value: Any) -> str:
@@ -332,11 +262,7 @@ def _sha256_hex(text: str) -> str:
 
 
 def _payload_digest(payload: dict) -> str:
-    """SHA-256 over the payload's canonical JSON minus ``evidence_digest``.
-
-    Mirrors ``domain._delivery_payload_digest``; both recomputations are
-    pinned to agree by the M4-04 acceptance tests.
-    """
+    """SHA-256 over the payload's canonical JSON minus ``evidence_digest``."""
     stripped = {key: value for key, value in payload.items()
                 if key != "evidence_digest"}
     return _sha256_hex(_canonical_json(stripped))
@@ -402,8 +328,7 @@ def _refuse_protected_branch(branch: str) -> None:
 
 
 def _git_audit_safe(runner: GitRunner, args: list[str], cwd: str) -> bytes:
-    """Every GitRunner usage funnels through here so the forbidden-verb audit
-    is enforced centrally: local delivery performs local plumbing only."""
+    """Every GitRunner usage funnels through here so the forbidden-verb audit is enforced centrally: local delivery performs local plumbing only."""
     if args and args[0] in FORBIDDEN_GIT_VERBS:
         raise DeliveryRefusal(
             "drift",
@@ -413,8 +338,7 @@ def _git_audit_safe(runner: GitRunner, args: list[str], cwd: str) -> bytes:
 
 
 class _AuditedRunner:
-    """Runner adapter that enforces :data:`FORBIDDEN_GIT_VERBS` and pins the
-    worktree scope to the recorded workspace."""
+    """Runner adapter that enforces:data:`FORBIDDEN_GIT_VERBS` and pins the worktree scope to the recorded workspace."""
 
     def __init__(self, runner: GitRunner) -> None:
         self._runner = runner
@@ -423,9 +347,7 @@ class _AuditedRunner:
         return _git_audit_safe(self._runner, args, cwd)
 
 
-# ---------------------------------------------------------------------------
 # Strict payload validation (fail closed on any shape/digest surprise)
-# ---------------------------------------------------------------------------
 
 _COMMIT_PAYLOAD_FIELDS = frozenset({
     "allocation_id", "attempt_id", "attempt_no", "base_sha", "branch",
@@ -728,9 +650,7 @@ def _approval_from_row(conn: TeamCraftConnection, seq: int, event_id: str,
     return approval
 
 
-# ---------------------------------------------------------------------------
 # Durable readers
-# ---------------------------------------------------------------------------
 
 
 def _event_row(conn: TeamCraftConnection, kind: str, attempt_id: str) -> Any:
@@ -862,9 +782,7 @@ def list_delivery_approvals(conn: TeamCraftConnection,
     return [_approval_from_row(conn, int(r[0]), str(r[1]), str(r[2])) for r in rows]
 
 
-# ---------------------------------------------------------------------------
 # Live Git verification of the bound commit + diff
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -877,15 +795,7 @@ class _DiffFacts:
 
 def _committed_diff(runner: GitRunner, worktree_path: str, base_sha: str,
                     commit_sha: str, claims: Iterable[str]) -> _DiffFacts:
-    """Prove and capture the COMPLETE base→commit diff, fail-closed.
-
-    * exactly ONE commit above base, whose parent is the verified base
-      (amend/rebase/merge or a wrong base is drift — refused);
-    * every committed path (incl. both rename endpoints) falls inside the
-      owned claims;
-    * the raw ``git diff --binary`` output is the complete diff artifact; its
-      digest is the diff digest, size-capped (never truncated silently).
-    """
+    """Prove and capture the COMPLETE base→commit diff, fail-closed."""
     if commit_sha == base_sha:
         raise DeliveryRefusal("empty",
                              "commit and base are identical; there is nothing to deliver")
@@ -914,9 +824,7 @@ def _committed_diff(runner: GitRunner, worktree_path: str, base_sha: str,
     raw_names = runner(["diff", "--name-status", "-z", "-M",
                         f"{base_sha}..{commit_sha}"], worktree_path)
     sink = workspaces._ChangeAccumulator()
-    # A committed range is neither index nor worktree state; ``staged=True``
-    # only selects which flag column the parser fills — paths and rename
-    # endpoints are identical either way, and only those feed ownership.
+    # A committed range is neither index nor worktree state.
     workspaces._parse_name_status_z(raw_names, sink, staged=True)
     entries = sink.entries()
     claim_objs = workspaces.normalize_claims(claims)
@@ -954,13 +862,7 @@ def _committed_diff(runner: GitRunner, worktree_path: str, base_sha: str,
 
 def _ensure_diff_artifact(root_real: str, relpath: str,
                          diff: _DiffFacts) -> None:
-    """Persist the COMPLETE diff exactly once.
-
-    ``_write_artifact`` is O_EXCL: a lost-receipt replay that re-forms
-    identical ship evidence finds its own file already present and converges
-    (byte-identical content re-proves the same digest); a FOREIGN file at
-    that deterministic path fails closed — nothing is ever overwritten.
-    """
+    """Persist the COMPLETE diff exactly once."""
     try:
         verification._write_artifact(root_real, relpath, diff.diff_bytes)
         return
@@ -1019,14 +921,11 @@ def _verify_workspace_binding(conn: TeamCraftConnection, attempt_id: str,
     return problems
 
 
-# ---------------------------------------------------------------------------
 # Shared fact gathering
-# ---------------------------------------------------------------------------
 
 
 def _bound_attempt_facts(conn: TeamCraftConnection, attempt_id: str):
-    """Task/Attempt/Brief/WorkerReport pins (worker finish only *triggers*
-    delivery — it never proves it; Task must sit in VERIFYING)."""
+    """Task/Attempt/Brief/WorkerReport pins (worker finish only *triggers* delivery — it never proves it; Task must sit in VERIFYING)."""
     task, attempt, brief, report_id, dispatch_task_version, report_digest = \
         verification._bound_facts(conn, attempt_id)
     if task.kind != "ship":
@@ -1057,14 +956,7 @@ def _commit_task_version_is_current(
     commit_task_version: int,
     report_digest: str,
 ) -> bool:
-    """Accept a Commit pin across only the audited local-only correction.
-
-    Commit evidence is immutable, so a Commit created before the supported
-    post-completion policy correction remains pinned to the completion
-    version.  It may be consumed at the corrected version only when the same
-    strict append-only history used by verification proves that exact single
-    correction.  All other Task drift remains stale.
-    """
+    """Accept a Commit pin across only the audited local-only correction."""
 
     return bool(
         commit_task_version == task.version
@@ -1135,13 +1027,7 @@ def _unresolved_other_key(conn: TeamCraftConnection, command_kind: str,
 
 def _unresolved_same_key(conn: TeamCraftConnection, command_kind: str,
                          idempotency_key: str) -> None:
-    """Refuse a second executor for one already claimed external effect.
-
-    A settled evidence row is handled by ``_replay_by_key`` before this check.
-    Therefore a remaining Command with the same key is an in-flight or
-    uncertain effect, and executing it again would turn idempotency into a
-    duplicate Git commit.  Recovery must inspect/reconcile that Command.
-    """
+    """Refuse a second executor for one already claimed external effect."""
     row = conn.execute(
         "SELECT id, state FROM commands WHERE kind = ? AND idempotency_key = ?",
         (command_kind, idempotency_key),
@@ -1155,9 +1041,7 @@ def _unresolved_same_key(conn: TeamCraftConnection, command_kind: str,
         )
 
 
-# ---------------------------------------------------------------------------
 # COMMIT — fenced, idempotent commit creation with durable Command first
-# ---------------------------------------------------------------------------
 
 
 def _commit_event_id(attempt_id: str) -> str:
@@ -1178,12 +1062,7 @@ def _persist_commit_evidence(conn: TeamCraftConnection, *, attempt: domain.Attem
                              allocation: worktrees.WorktreeAllocation,
                              diff: _DiffFacts, commit_sha: str, source: str,
                              command_id: str, clock: Clock | None) -> CommitEvidence:
-    """Record the immutable commit evidence + mirror the SHA onto the Attempt.
-
-    Must run inside the caller's transaction; the payload is deterministic
-    (no clock) so a concurrent/racing writer converges onto the SAME event
-    row instead of duplicating the record.
-    """
+    """Record the immutable commit evidence + mirror the SHA onto the Attempt."""
     payload = _commit_payload(
         allocation_id=allocation.allocation_id, attempt_id=attempt.id,
         attempt_no=attempt.attempt_no, base_sha=allocation.base_sha,
@@ -1204,8 +1083,7 @@ def _persist_commit_evidence(conn: TeamCraftConnection, *, attempt: domain.Attem
         task_id=task.id, attempt_id=attempt.id, payload_json=payload,
         event_id=_commit_event_id(attempt.id), clock=clock)
     stored = _commit_from_row(conn, int(event.seq), event.event_id, payload)
-    # Mirror the delivered SHA onto the Attempt row (resource fact, never a
-    # status change).  CAS: bind once; identical replay ok; different SHA loud.
+    # Mirror the delivered SHA onto the Attempt row (resource fact, never a status change).
     cursor = conn.execute(
         "UPDATE attempts SET commit_sha = ? WHERE id = ? AND commit_sha IS NULL",
         (commit_sha, attempt.id))
@@ -1230,26 +1108,7 @@ def create_local_commit(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> CommitEvidence:
-    """Create (or adopt) THE commit for one finished Attempt's worktree.
-
-    Order is pinned: validate every durable fact → durable Command
-    (pending→running, committed) → Git effect (stage verified-owned changes,
-    commit on the Attempt's own branch) → post-effect proof → fenced receipt.
-    Replays:
-
-    * same idempotency key, settled receipt  -> the stored evidence;
-    * same key, interrupted after the Git effect -> reconciled adoption of
-      the existing commit (never a second commit);
-    * any key after a settled evidence -> the settled evidence (the worktree
-      is clean; nothing is redone).
-
-    Refusals write nothing and touch no Git state: not VERIFYING / missing
-    WorkerReport (:class:`ValidationError` via the shared bound-facts gate),
-    read-only/no allocation (``NotFoundError``), unowned or empty change set,
-    base drift, foreign/ambiguous workspace, protected branch, missing git
-    identity, oversized diff (:class:`DeliveryRefusal` kinds
-    ``unowned``/``empty``/``drift``/``identity``/``main-branch``/``size``).
-    """
+    """Create (or adopt) THE commit for one finished Attempt's worktree."""
     if not isinstance(idempotency_key, str) or not idempotency_key.strip() \
             or len(idempotency_key.strip()) > 200:
         raise ValidationError("idempotency_key is required and must be at most 200 characters")
@@ -1290,7 +1149,7 @@ def create_local_commit(
 
         existing = load_commit_evidence(conn, attempt.id)
         if existing is not None:
-            # Settled: the commit happened once, ever.  Any key converges.
+            # Settled: the commit happened once, ever. Any key converges.
             if existing.commit_sha == existing.base_sha:
                 raise StorageError("settled commit evidence is inconsistent")
             return existing
@@ -1298,7 +1157,7 @@ def create_local_commit(
         _unresolved_same_key(conn, COMMIT_COMMAND_KIND, key)
         _unresolved_other_key(conn, COMMIT_COMMAND_KIND, attempt.id, key)
 
-        # ---- pre-effect live checks (fail closed, zero residue) ----
+        # Pre-effect live checks (fail closed, zero residue)
         problems = _verify_workspace_binding(conn, attempt.id, allocation,
                                             runner, require_clean=False)
         if problems:
@@ -1363,14 +1222,13 @@ def create_local_commit(
                 "before retry", entity="command", current=command.state,
                 event="local_commit_run")
 
-    # ---- outside any transaction: the Git effect ----
+    # Outside any transaction: the Git effect
     worktree = allocation.worktree_path
     commit_argv = ["commit", "-m", message or
                    f"[teamcraft] deliver {task.id} attempt {attempt.id}"]
     staged_sha = _try_git(runner, ["rev-parse", "--verify", "HEAD"], worktree)
     if staged_sha != allocation.base_sha:
-        # The world moved between fence and effect; refuse, keep evidence of
-        # the mismatch for reconcile, change nothing.
+        # The world moved between fence and effect; refuse, keep evidence of the mismatch for reconcile, change nothing.
         raise DeliveryRefusal(
             "drift",
             f"worktree HEAD moved to {staged_sha!r} before staging; expected "
@@ -1379,8 +1237,7 @@ def create_local_commit(
     try:
         runner(commit_argv, worktree)
     except workspaces.GitStateError as exc:
-        # The commit attempt failed.  Whether anything landed is decided by
-        # reconcile — do NOT guess here, and never delete anything.
+        # The commit attempt failed.
         landed = _try_git(runner, ["rev-parse", "--verify", "HEAD"], worktree)
         if landed is not None and landed != allocation.base_sha:
             raise StorageError(
@@ -1392,7 +1249,7 @@ def create_local_commit(
             f" but 'git commit' failed ({exc}); reconcile the Command once"
             " its real effect is established") from exc
 
-    # ---- post-effect proof (fail-closed; receipt only for a proven commit) ----
+    # Post-effect proof (fail-closed; receipt only for a proven commit)
     commit_sha = _try_git(runner, ["rev-parse", "--verify", "HEAD"], worktree)
     if commit_sha is None:
         raise StorageError(
@@ -1420,7 +1277,7 @@ def create_local_commit(
             "worktree still holds uncommitted changes after commit; the "
             "delivery staging was incomplete — preserved for inspection")
 
-    # ---- fenced receipt ----
+    # Fenced receipt
     try:
         with _tx(conn):
             leader.require_project_lease(conn, lease, task.project_id, clock=clock)
@@ -1479,9 +1336,7 @@ def create_local_commit(
         raise
 
 
-# ---------------------------------------------------------------------------
 # Reconcile a lost commit receipt (Git + Attempt/Session/Event facts)
-# ---------------------------------------------------------------------------
 
 
 def reconcile_commit_receipt(
@@ -1494,18 +1349,7 @@ def reconcile_commit_receipt(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> dict[str, Any]:
-    """Close an interrupted Commit Command against observed Git facts.
-
-    * a commit exactly on top of the verified base in THIS Attempt's own,
-      identity-verified, now-clean worktree is ADOPTED as the durable
-      evidence (``source=reconciled``) — Git proves the effect, so no second
-      commit is ever produced;
-    * a worktree still sitting exactly on the base proves nothing happened:
-      the Command expires and a fresh create may follow under a new key;
-    * anything else (multiple commits, foreign parent, dirty scene, foreign
-      identity, missing worker/attempt facts, already-reconciled) fails
-      closed and leaves the Command uncertain for further investigation.
-    """
+    """Close an interrupted Commit Command against observed Git facts."""
     if not isinstance(actor, str) or not actor.strip() or len(actor.encode("utf-8")) > MAX_DELIVERY_AUDIT_BYTES:
         raise ValidationError(f"actor is required and must be at most {MAX_DELIVERY_AUDIT_BYTES} bytes")
     if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > MAX_DELIVERY_AUDIT_BYTES:
@@ -1548,11 +1392,7 @@ def reconcile_commit_receipt(
         task, attempt, brief, report_id, dispatch_ver, report_digest = \
             _bound_attempt_facts(conn, str(attempt_id))
         allocation = _bound_allocation(conn, task, attempt)
-        # Reconcile judges what Git ACTUALLY shows: HEAD may legitimately sit
-        # on the base (nothing landed -> expire) or on the one delivered commit
-        # (effect landed -> adopt).  Binding checks therefore pin against the
-        # OBSERVED head; dirt is judged on the adoption path alone (an
-        # interrupted staging scene must still be expirable).
+        # Reconcile judges what Git ACTUALLY shows.
         head = _try_git(runner, ["rev-parse", "--verify", "HEAD"],
                         allocation.worktree_path)
         if head is None:
@@ -1580,8 +1420,7 @@ def reconcile_commit_receipt(
             return {"resolution": "expired", "command": settled,
                     "commit_evidence": None}
 
-        # A commit exists above the base: adoption requires worker/attempt/
-        # session/event facts tying THIS attempt to the effect.
+        # A commit exists above the base: adoption requires worker/attempt/ session/event facts tying THIS attempt to the effect.
         finished_fact = conn.execute(
             "SELECT seq FROM events WHERE kind = 'attempt.execution_finished'"
             " AND attempt_id = ? LIMIT 1", (attempt.id,),
@@ -1656,9 +1495,7 @@ def reconcile_commit_receipt(
                 "commit_evidence": evidence}
 
 
-# ---------------------------------------------------------------------------
 # SHIP evidence — immutable binding of the full delivery chain
-# ---------------------------------------------------------------------------
 
 
 def _required_verifier_evidence(conn: TeamCraftConnection, task: domain.Task,
@@ -1752,22 +1589,7 @@ def record_ship_evidence(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> ShipEvidence:
-    """Bind the complete, immutable ship Verification evidence for a
-    local-only Task and PROPOSE ``accept_local_commit``.
-
-    The evidence pins: Task/Attempt/Brief versions + the WorkerReport
-    (id+digest), the allocation/base/branch identity, the Commit SHA, the
-    COMPLETE base-to-Commit diff digest plus its artifact file, the passing
-    verifier profile/config bindings (current versions), and the canonical
-    execution-policy digest.  Refusals (nothing written):
-
-    * not VERIFYING / no completed final WorkerReport / scout kind;
-    * delivery mode not ``local_only`` (report_only delivers nothing;
-      direct_pr/ship wait for M4-05/M4-06);
-    * no durable commit evidence (:class:`NotFoundError`);
-    * verifier missing/failed/stale/config-drift; commit/base/branch drift;
-      worktree dirty; unowned committed paths; oversized diff.
-    """
+    """Bind the complete, immutable ship Verification evidence for a local-only Task and PROPOSE ``accept_local_commit``."""
     if not isinstance(idempotency_key, str) or not idempotency_key.strip() \
             or len(idempotency_key.strip()) > 200:
         raise ValidationError("idempotency_key is required and must be at most 200 characters")
@@ -1833,9 +1655,7 @@ def record_ship_evidence(
             "commit_evidence_id": commit.event_id,
             "policy_digest": policy_digest,
         }
-        # The Command durably pins the bindings BEFORE the live diff/artifact
-        # proof; diff/artifact fields are finalized into the evidence payload
-        # only after Git proves them (see final_payload below).
+        # The Command durably pins the bindings BEFORE the live diff/artifact proof.
         digest = _sha256_hex(_canonical_json({
             "brief_digest": brief.brief_digest,
             "commit_sha": commit.commit_sha,
@@ -1860,7 +1680,7 @@ def record_ship_evidence(
                 " it before retry", entity="command", current=command.state,
                 event="ship_evidence_record")
 
-    # ---- outside the transaction: live proof of commit + complete diff ----
+    # Outside the transaction: live proof of commit + complete diff
     problems = _verify_workspace_binding(conn, attempt.id, allocation, runner,
                                         expect_commit_sha=commit.commit_sha,
                                         require_clean=True)
@@ -1876,7 +1696,7 @@ def record_ship_evidence(
             "the base-to-commit diff recomputed live no longer matches the"
             " recorded diff digest; the delivered content changed")
 
-    # ---- durable artifact: the COMPLETE diff, contained and digest-pinned --
+    # Durable artifact: the COMPLETE diff, contained and digest-pinned
     root = verification._ensure_artifact_root(
         default_delivery_artifact_root(task_repo_root(conn, task)))
     attempt_segment = _safe_segment("attempt_id", attempt.id)
@@ -2001,9 +1821,7 @@ def read_ship_diff(conn: TeamCraftConnection, ship_evidence_id: str,
             "diff": content.decode("utf-8", errors="replace")}
 
 
-# ---------------------------------------------------------------------------
 # Approval — append-only acceptance of EXACTLY the bound Commit/branch
-# ---------------------------------------------------------------------------
 
 
 def approve_local_delivery(
@@ -2020,19 +1838,7 @@ def approve_local_delivery(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> DeliveryApproval:
-    """Append an idempotent human decision bound to one ship evidence.
-
-    An ``accept`` MUST echo the evidence's exact Commit SHA and branch —
-    accepting a different (or unspecified) commit/branch is refused — and
-    only an accepted, still-current chain CASes the local-only Task
-    VERIFYING -> DONE (the domain gate re-derives every fact from durable
-    rows inside that CAS).  A ``reject`` records the decision, leaves the
-    Task VERIFYING, and closes this evidence version for any later decision
-    (a fix arrives as a new bounded Attempt with fresh evidence).  Any drift
-    after the evidence was formed — task version, policy, verifier config,
-    commit amend/movement, dirty workspace — invalidates the old PASS and
-    the approval opportunity alike.
-    """
+    """Append an idempotent human decision bound to one ship evidence."""
     if decision not in ("accept", "reject"):
         raise ValidationError("decision must be accept or reject")
     if (not isinstance(actor, str) or not actor.strip()
@@ -2124,8 +1930,7 @@ def approve_local_delivery(
                 "drift",
                 "the complete base-to-commit diff changed after the ship"
                 " evidence was formed")
-        # Verifier profile config currency (the snapshot pinned at evidence
-        # time must still equal the live required snapshot).
+        # Verifier profile config currency (the snapshot pinned at evidence time must still equal the live required snapshot).
         pinned = {str(item["profile"]):
                   (int(item["profile_version"]), str(item["config_digest"]))
                   for item in evidence.verifiers}
@@ -2178,10 +1983,7 @@ def approve_local_delivery(
                 " before retry", entity="command", current=command.state,
                 event="delivery_approval")
 
-        # In-transaction re-settle of the decision window (defense-in-depth
-        # over the top-of-tx checks): whatever snapshot semantics the driver
-        # applies, a decision that another writer already landed must refuse
-        # HERE, before this attempt's own Approval row is appended.
+        # In-transaction re-settle of the decision window (defense-in-depth over the top-of-tx checks).
         raced_approval = load_delivery_approval(conn, evidence.id)
         fresh_task = domain.get_task(conn, task.id)
         if (raced_approval is not None
@@ -2191,11 +1993,7 @@ def approve_local_delivery(
                 "a delivery decision for this evidence raced this one; the"
                 " settled decision is the durable one")
 
-        # The durable Approval row is appended BEFORE the CAS and commits with
-        # it in this one IMMEDIATE transaction: the domain acceptance gate
-        # re-derives its facts from durable rows, so it must find this exact
-        # accept record — and a failed CAS rolls the record back with it,
-        # never leaving a standalone "accepted" claim without DONE.
+        # The durable Approval row is appended BEFORE the CAS and commits with it in this one IMMEDIATE transaction.
         task_status_after = "done" if decision == "accept" else task.status
         approval_payload = {**payload_bindings,
                            "brief_digest": evidence.brief_digest,
@@ -2205,12 +2003,7 @@ def approve_local_delivery(
                            "task_status_after": task_status_after,
                            "schema_version": DELIVERY_CONTRACT_VERSION,
                            "command_id": command.id}
-        # ``evidence_digest`` is the immutable identity of the ShipEvidence
-        # being approved.  Do not replace it with a digest of this Approval
-        # payload: the domain acceptance gate joins the Approval to the exact
-        # ship evidence through this value.  The append-only event plus the
-        # strict cross-field checks below provide the Approval record's own
-        # integrity boundary.
+        # ``evidence_digest`` is the immutable identity of the ShipEvidence being approved.
         event, _inserted = events.append_event_idempotent(
             conn, APPROVAL_EVENT_KIND, project_id=task.project_id,
             task_id=task.id, attempt_id=attempt.id,
@@ -2219,10 +2012,7 @@ def approve_local_delivery(
         approval = _approval_from_row(conn, int(event.seq), event.event_id,
                                      _canonical_json(approval_payload))
         if decision == "accept":
-            # The ONLY path to DONE for local-only: domain re-checks every
-            # durable fact (this just-appplied Approval row, chain digests,
-            # pins, verifier currency, policy) inside this same transaction
-            # before the CAS.
+            # The ONLY path to DONE for local-only.
             updated = domain.apply_task_event(
                 conn, task.id, LOCAL_ACCEPT_EVENT,
                 expected_version=task.version, clock=clock)
@@ -2251,9 +2041,7 @@ def approve_local_delivery(
         return approval
 
 
-# ---------------------------------------------------------------------------
 # Currency helpers (any drift invalidates old PASS/Approval)
-# ---------------------------------------------------------------------------
 
 
 def _task_pin_problems(conn: TeamCraftConnection, task_id: str, attempt_id: str,
@@ -2338,13 +2126,7 @@ def ship_evidence_is_current(conn: TeamCraftConnection,
                             after_accept: bool = False,
                             run_git: GitRunner | None = None
                             ) -> DeliveryFreshness:
-    """Whether the ship evidence PASS is still current.
-
-    ``after_accept=True`` is the post-DONE view used by
-    :func:`delivery_approval_is_current`: the bound facts must still hold, but
-    the Task legitimately sits DONE at ``task_version + 1`` instead of
-    VERIFYING.
-    """
+    """Whether the ship evidence PASS is still current."""
     problems = _task_pin_problems(conn, evidence.task_id, evidence.attempt_id,
                                   evidence.task_version,
                                   evidence.dispatch_task_version,
@@ -2400,14 +2182,7 @@ def delivery_approval_is_current(conn: TeamCraftConnection,
                                 live_git: bool = True,
                                 run_git: GitRunner | None = None
                                 ) -> DeliveryFreshness:
-    """Whether an accepted/rejected decision still stands against live facts.
-
-    An accept is current only while the Task sits DONE at exactly
-    ``task_version + 1`` on the bound commit/branch with a still-current
-    evidence chain (any later Task mutation reopens it via
-    :func:`teamcraft.domain.update_task`; verifier/profile/commit drift shows
-    up here as invalidation).
-    """
+    """Whether an accepted/rejected decision still stands against live facts."""
     evidence = get_ship_evidence(conn, approval.ship_evidence_id)
     problems: list[str] = []
     if approval.evidence_digest != evidence.evidence_digest:
@@ -2428,20 +2203,6 @@ def delivery_approval_is_current(conn: TeamCraftConnection,
     return DeliveryFreshness(ok=not problems, problems=tuple(problems))
 
 
-# ===========================================================================
-# M4-05 — direct-PR delivery: durable PR evidence, explicit human merge
-# approval, and fenced merge execution into the INTENDED base only.
-#
-# Mirrors the audited M4-04 pattern one level out: every GitHub effect rides a
-# durable Command written BEFORE the effect, is fenced by the live project
-# Leader lease, lands as append-only evidence rows with recomputable digests,
-# and re-derives its facts from durable rows at every gate.  The two human
-# edges stay separate: PR creation can only take a ship Task VERIFYING ->
-# READY_TO_MERGE, and DONE requires an explicit Approval bound to exactly this
-# PR/head/base plus a verified merge into the intended base.
-# ===========================================================================
-
-
 PR_CONTRACT_VERSION = domain.PR_DELIVERY_CONTRACT_VERSION
 PR_EVIDENCE_KIND = domain.PR_EVIDENCE_EVENT_KIND
 PR_MERGE_APPROVAL_KIND = domain.PR_MERGE_APPROVAL_EVENT_KIND
@@ -2449,30 +2210,23 @@ PR_MERGE_EVIDENCE_KIND = domain.PR_MERGE_EVIDENCE_EVENT_KIND
 DIRECT_PR_READY = domain.DIRECT_PR_READY_EVENT
 DIRECT_PR_MERGE_ACTION = domain.DIRECT_PR_MERGE_ACTION
 
-#: Persistent Command kinds for the direct-PR slice.
+# Persistent Command kinds for the direct-PR slice.
 PR_PREPARE_COMMAND_KIND = "delivery.pr_prepare"
 PR_SYNC_COMMAND_KIND = "delivery.pr_sync"
 PR_MERGE_APPROVAL_COMMAND_KIND = "delivery.approve_pr_merge"
 PR_MERGE_COMMAND_KIND = "delivery.merge_pr"
 
-#: The single remote name this slice may ever address.
+# The single remote name this slice may ever address.
 PR_GIT_REMOTE = "origin"
 
-#: Status-check conclusions that count as merge-ready (mirrors the adapter and
-#: the domain gate; kept duplicated-per-layer like the digest rule).
+# Status-check conclusions that count as merge-ready (mirrors the adapter and the domain gate.
 _PR_PASSING = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 
 _PR_CHECKS_MAX = 200
 
 
 class DirectPrRefusal(DeliveryRefusal):
-    """A direct-PR step was refused fail-closed; nothing was written.
-
-    ``kind`` extends the :class:`DeliveryRefusal` tags with ``gh`` (tooling /
-    authentication unavailable), ``checks`` (required PR checks not passing),
-    ``wrong-base`` (the PR/merge does not target the intended base) and
-    ``approval`` (no current explicit human approval).
-    """
+    """A direct-PR step was refused fail-closed; nothing was written."""
 
 
 @dataclass(frozen=True)
@@ -2510,12 +2264,10 @@ class PullRequestEvidence:
     checks: tuple[dict[str, Any], ...]
     checks_digest: str
     ready: bool
-    source: str          # created | adopted | reconciled | synced
+    source: str  # Created | adopted | reconciled | synced
     command_id: str
     evidence_digest: str
     occurred_at: str
-    #: The persisted contract version and whether this row is a READ-ONLY legacy
-    #: observation (schema_version 1, before the ``verifier_digest`` pin).
     schema_version: int = PR_CONTRACT_VERSION
     legacy: bool = False
 
@@ -2545,7 +2297,7 @@ class PrMergeApproval:
     intended_base: str
     checks_digest: str
     proposed_action: str
-    decision: str        # approve | reject
+    decision: str  # Approve | reject
     actor: str
     reason: str
     task_status_after: str
@@ -2588,7 +2340,7 @@ class PrMergeEvidence:
     merged_at: str | None
     merged: bool
     method: str
-    source: str          # executed | reconciled
+    source: str  # Executed | reconciled
     evidence_digest: str
     occurred_at: str
     schema_version: int = PR_CONTRACT_VERSION
@@ -2601,14 +2353,7 @@ class PrMergeEvidence:
 
 @dataclass(frozen=True)
 class DirectPrResult:
-    """Outcome of one prepare/sync/reconcile pass of the direct-PR flow.
-
-    ``outcome``: ``blocked`` (no gh / no auth: zero writes), ``pending_checks``
-    (PR recorded, readiness facts not yet met), ``ready`` (this pass landed
-    VERIFYING -> READY_TO_MERGE), ``ready_updated`` (facts refreshed while the
-    Task already sat READY_TO_MERGE), ``unchanged`` (no fact movement),
-    ``adopted``/``expired`` (reconcile resolutions).
-    """
+    """Outcome of one prepare/sync/reconcile pass of the direct-PR flow."""
 
     outcome: str
     blocked: bool
@@ -2624,9 +2369,7 @@ class DirectPrResult:
     pr_evidence: PullRequestEvidence | None
 
 
-# ---------------------------------------------------------------------------
 # Direct-PR payload validation (fail closed on any shape/digest surprise)
-# ---------------------------------------------------------------------------
 
 _PR_EVIDENCE_FIELDS = frozenset({
     "allocation_id", "attempt_id", "attempt_no", "base_oid", "base_ref",
@@ -2638,8 +2381,7 @@ _PR_EVIDENCE_FIELDS = frozenset({
     "source", "task_id", "task_version", "worker_report_digest",
     "worker_report_id", "worktree_path", "verifier_digest",
 })
-#: v1 PR evidence predates the ``verifier_digest`` pin; it is accepted only by
-#: the READ-ONLY legacy reader and is marked ``legacy=True`` on load.
+# V1 PR evidence predates the ``verifier_digest`` pin.
 _PR_LEGACY_EVIDENCE_FIELDS = _PR_EVIDENCE_FIELDS - {"verifier_digest"}
 _PR_LEGACY_CONTRACT_VERSIONS = domain.PR_DELIVERY_LEGACY_CONTRACT_VERSIONS
 _PR_APPROVAL_FIELDS = frozenset({
@@ -2942,9 +2684,7 @@ def _merge_evidence_from_row(conn: TeamCraftConnection, seq: int, event_id: str,
     )
 
 
-# ---------------------------------------------------------------------------
 # Durable readers
-# ---------------------------------------------------------------------------
 
 
 def _latest_event_row(conn: TeamCraftConnection, kind: str,
@@ -2975,12 +2715,7 @@ def _refuse_legacy_pr_evidence(evidence: PullRequestEvidence, *,
 
 
 def _pr_command_verifier_digest(payload: dict, command_id: str) -> str:
-    """Pull the verifier pin out of a prepare/sync Command payload.
-
-    Commands written before the v2 contract carry no ``verifier_digest``.  Such
-    a receipt can expire safely when no PR exists, but it can NEVER be adopted
-    as current evidence: the resulting row would have no verifier pin.
-    """
+    """Pull the verifier pin out of a prepare/sync Command payload."""
     if "verifier_digest" not in payload:
         raise ConflictError(
             f"PR Command {command_id} predates direct-PR contract"
@@ -3052,21 +2787,11 @@ def load_pr_merge_evidence(conn: TeamCraftConnection,
     return _merge_evidence_from_row(conn, int(row[0]), str(row[1]), str(row[2]))
 
 
-# ---------------------------------------------------------------------------
 # Scoped Git + gh helpers
-# ---------------------------------------------------------------------------
 
 
 class _DirectPrGitRunner:
-    """GitRunner wrapper for the direct-PR slice.
-
-    Identical forbidden-verb policy as local delivery, plus EXACTLY two scoped
-    additions: ``git push origin tc/<task>/<attempt>`` (the Attempt's own
-    isolated branch only — never a protected branch, never ``--force``, never a
-    different remote) and ``git ls-remote origin refs/heads/<branch>`` to read
-    back the remote head fact.  Nothing else that could rewrite history, touch
-    the base, or delete anything ever passes.
-    """
+    """GitRunner wrapper for the direct-PR slice."""
 
     def __init__(self, runner: GitRunner, branch: str) -> None:
         _refuse_protected_branch(branch)
@@ -3113,12 +2838,7 @@ def _remote_head(runner: _DirectPrGitRunner, cwd: str) -> str | None:
 
 def _ensure_remote_branch(runner: _DirectPrGitRunner, cwd: str,
                          commit_sha: str) -> str:
-    """Make the remote Attempt branch equal exactly ``commit_sha``.
-
-    Returns ``pushed`` / ``already``.  A foreign remote head (any sha that is
-    not the delivered commit) is a DRIFT refusal — this module never forces,
-    never fetches, and never rewrites: a human/reconcile decision is required.
-    """
+    """Make the remote Attempt branch equal exactly ``commit_sha``."""
     head = _remote_head(runner, cwd)
     if head == commit_sha:
         return "already"
@@ -3172,8 +2892,7 @@ def _pr_pin_problems(conn: TeamCraftConnection, *, task_id: str, attempt_id: str
         problems.append(f"status: task is {task.status!r},"
                        f" expected one of {list(expect_statuses)}")
     if check_version:
-        # The readiness CAS (verifying -> READY_TO_MERGE) is the ONE legitimate
-        # version bump after PR evidence is formed; anything else is drift.
+        # The readiness CAS (verifying -> READY_TO_MERGE) is the ONE legitimate version bump after PR evidence is formed; anything else is drift.
         allowed = {task_version}
         if version_bump_ok:
             allowed.add(task_version + 1)
@@ -3277,9 +2996,7 @@ def _persist_pr_evidence(conn: TeamCraftConnection, *, task: domain.Task,
     return _pr_from_row(conn, int(event.seq), event.event_id, payload_json)
 
 
-# ---------------------------------------------------------------------------
 # PREPARE — idempotent PR creation/adoption; VERIFYING -> READY_TO_MERGE only
-# ---------------------------------------------------------------------------
 
 
 def prepare_direct_pr(
@@ -3293,26 +3010,7 @@ def prepare_direct_pr(
     which: Any = None,
     clock: Clock | None = None,
 ) -> DirectPrResult:
-    """Create (or adopt) THE pull request for one finished Attempt.
-
-    Order is pinned like M4-04: probe (zero-write) → validate durable facts →
-    durable Command (pending→running, committed) → scoped Git push of the
-    Attempt branch → ``gh pr`` create/adopt → live read-back → fenced receipt.
-
-    Possible outcomes (:class:`DirectPrResult`):
-      * ``blocked`` — ``gh`` missing or unauthenticated; NOTHING was written
-        (no Command, no event, no Git/gh call beyond the probe).
-      * ``ready`` — PR open + mergeable + checks passing; Task CASed
-        VERIFYING → READY_TO_MERGE.  This is the furthest prepare goes: it can
-        NEVER complete the Task.
-      * ``pending_checks`` — PR recorded but readiness facts not met yet;
-        re-run :func:`sync_direct_pr` (or prepare again) to update facts.
-
-    Refusals (nothing written): non-``direct_pr`` policy or missing explicit
-    ``direct_pr`` repo/base config (``mode``), non-VERIFYING Task, missing
-    commit/verifier evidence, base/commit/drift, foreign remote branch head
-    (never force-pushed), protected branches.
-    """
+    """Create (or adopt) THE pull request for one finished Attempt."""
     if not isinstance(idempotency_key, str) or not idempotency_key.strip() \
             or len(idempotency_key.strip()) > 200:
         raise ValidationError("idempotency_key is required and must be at most 200 characters")
@@ -3335,7 +3033,7 @@ def prepare_direct_pr(
             "explicit persisted direct_pr policy with repo and base is required"
             " (delivery=direct_pr alone does not enable execution)")
 
-    # ---- probe BEFORE any durable write: no gh / no auth => zero residue --
+    # Probe BEFORE any durable write: no gh / no auth => zero residue
     probe = github_adapter.probe_gh(gh, task_repo_root(conn, task0),
                                     resolve=which)
     if probe.blocked:
@@ -3368,11 +3066,7 @@ def prepare_direct_pr(
                 pr_url=evidence.pr_url, command_id=evidence.command_id,
                 pr_evidence=evidence)
 
-        # A settled PR evidence row for THIS attempt proves the PR effect
-        # already happened once — converge onto it BEFORE re-validating bound
-        # facts, because the readiness CAS legitimately bumps the Task version
-        # past the dispatch pin that _bound_attempt_facts demands.  Retrying
-        # after readiness must never push, create, or duplicate anything.
+        # A settled PR evidence row for THIS attempt proves the PR effect already happened once.
         settled_existing = load_latest_pr_evidence(conn, task0.id)
         settled_commit = load_commit_evidence(conn, attempt_id)
         if settled_existing is not None:
@@ -3420,8 +3114,7 @@ def prepare_direct_pr(
             _refuse_legacy_pr_evidence(existing, operation="PR prepare")
         if (existing is not None and existing.attempt_id == attempt.id
                 and existing.head_sha == commit.commit_sha):
-            # A PR already exists for this exact delivered commit: never create
-            # a second one — converge onto the settled/adopted evidence.
+            # A PR already exists for this exact delivered commit: never create a second one — converge onto the settled/adopted evidence.
             outcome = "ready" if existing.ready else "pending_checks"
             return DirectPrResult(
                 outcome=outcome, blocked=False,
@@ -3474,7 +3167,7 @@ def prepare_direct_pr(
     git = _DirectPrGitRunner(run_git or _default_run_git, allocation.branch)
     repo_root = task_repo_root(conn, task)
     try:
-        # ---- effects (outside any transaction): scoped push, then PR ------
+        # Effects (outside any transaction): scoped push, then PR
         _ensure_remote_branch(git, repo_root, commit.commit_sha)
         adopted = github_adapter.find_open_pr(
             gh, repo_root, repo=config["repo"], head=allocation.branch,
@@ -3519,7 +3212,7 @@ def prepare_direct_pr(
         ready = bool(facts.open and facts.mergeable == "MERGEABLE"
                      and _checks_passing(checks))
 
-        # ---- fenced receipt ----
+        # Fenced receipt
         with _tx(conn):
             leader.require_project_lease(conn, lease, task.project_id, clock=clock)
             current_task = domain.get_task(conn, task.id)
@@ -3639,9 +3332,7 @@ def _pr_body(task: domain.Task, attempt: domain.Attempt, commit: CommitEvidence,
                " the exact head/base"})
 
 
-# ---------------------------------------------------------------------------
 # SYNC — refresh head/base/check facts; readiness CAS when facts turn ready
-# ---------------------------------------------------------------------------
 
 
 def sync_direct_pr(
@@ -3654,16 +3345,7 @@ def sync_direct_pr(
     which: Any = None,
     clock: Clock | None = None,
 ) -> DirectPrResult:
-    """Re-read the durable PR's live facts and record a new evidence row.
-
-    Never creates a PR and never merges.  When the recorded Task is still
-    VERIFYING and the fresh facts are ready (open + mergeable + checks
-    passing), this is what CASes VERIFYING → READY_TO_MERGE; when the Task is
-    already READY_TO_MERGE it refreshes the audit trail (and drift becomes
-    visible to :func:`pr_evidence_is_current`).  Any head/base movement, PR
-    close/merge, policy change or Task drift lands as problems, never as a
-    silent pass.
-    """
+    """Re-read the durable PR's live facts and record a new evidence row."""
     if not isinstance(idempotency_key, str) or not idempotency_key.strip() \
             or len(idempotency_key.strip()) > 200:
         raise ValidationError("idempotency_key is required and must be at most 200 characters")
@@ -3779,8 +3461,7 @@ def sync_direct_pr(
                      and facts.number == existing0.pr_number
                      and ready == existing0.ready)
         if live_problems and not ready:
-            # Drift (moved head, closed PR, failing checks) is recorded as an
-            # audit event only: stale facts can never form readiness.
+            # Drift (moved head, closed PR, failing checks) is recorded as an audit event only: stale facts can never form readiness.
             events.append_event(conn, "delivery.pr_drift_observed",
                 project_id=task.project_id, task_id=task.id, attempt_id=attempt_id,
                 payload_json=_canonical_json({
@@ -3860,9 +3541,7 @@ def sync_direct_pr(
         raise
 
 
-# ---------------------------------------------------------------------------
 # APPROVE — explicit human merge decision bound to exactly one PR evidence
-# ---------------------------------------------------------------------------
 
 
 def approve_direct_pr_merge(
@@ -3881,22 +3560,7 @@ def approve_direct_pr_merge(
     which: Any = None,
     clock: Clock | None = None,
 ) -> PrMergeApproval:
-    """Append an idempotent human merge decision for one recorded PR.
-
-    An ``approve`` MUST echo the evidence's exact PR number, head SHA and base
-    — anything else is refused.  Approval does NOT merge and does NOT complete
-    the Task: it only records that a human authorizes exactly this PR/head/base
-    merge, leaving the Task READY_TO_MERGE.  Only :func:`merge_direct_pr`
-    performs the fenced effect, and only the domain completion gate (re-deriving
-    this Approval + verified merge evidence + the intended-base match from
-    durable rows) can move the Task to DONE.
-
-    The live PR must still be open, mergeable, checks-passing, and at the bound
-    head/base at decision time; any drift invalidates this approval
-    opportunity (a fix arrives as a new bounded Attempt with fresh evidence).
-    A ``reject`` records the decision, leaves the Task READY_TO_MERGE, and
-    closes this evidence version for any later decision.
-    """
+    """Append an idempotent human merge decision for one recorded PR."""
     if decision not in ("approve", "reject"):
         raise ValidationError("decision must be approve or reject")
     if (not isinstance(actor, str) or not actor.strip()
@@ -4037,8 +3701,7 @@ def approve_direct_pr_merge(
             "proposed_action": DIRECT_PR_MERGE_ACTION,
             "decision": decision, "actor": actor.strip(),
             "reason": reason.strip(),
-            # A merge approval NEVER completes the Task; DONE only arrives via
-            # verified merge evidence through the domain gate.
+            # A merge approval NEVER completes the Task; DONE only arrives via verified merge evidence through the domain gate.
             "task_status_after": "ready_to_merge",
         }
         digest = _sha256_hex(_canonical_json({
@@ -4095,9 +3758,7 @@ def approve_direct_pr_merge(
         return approval
 
 
-# ---------------------------------------------------------------------------
 # MERGE — fenced execution of an approved merge into the INTENDED base only
-# ---------------------------------------------------------------------------
 
 
 def merge_direct_pr(
@@ -4110,17 +3771,7 @@ def merge_direct_pr(
     which: Any = None,
     clock: Clock | None = None,
 ) -> PrMergeEvidence:
-    """Execute the approved merge of exactly one PR into its intended base.
-
-    Nothing about this call is trusted: the durable Approval must exist and
-    bind this exact PR/head/intended base at the Task's CURRENT version; the
-    live PR must still be open/mergeable/checks-passing at the bound head and
-    base; the merge runs head-guarded (``--match-head-commit``); and DONE is
-    recorded ONLY after an authoritative read-back proves the PR merged into the
-    INTENDED base with a merge commit.  Any mismatch refuses or leaves the
-    effect for :func:`reconcile_pr_merge` — never a blind retry, never a
-    second merge, never DONE on the CLI's own say-so.
-    """
+    """Execute the approved merge of exactly one PR into its intended base."""
     if not isinstance(idempotency_key, str) or not idempotency_key.strip() \
             or len(idempotency_key.strip()) > 200:
         raise ValidationError("idempotency_key is required and must be at most 200 characters")
@@ -4246,8 +3897,7 @@ def merge_direct_pr(
         facts, live_problems = _live_pr_facts(gh, repo_root, repo=pr.repo,
                                               evidence=pr)
         if facts is not None and facts.base_ref != config["base"]:
-            # A base that is not the intended one is the M4-05 headline risk;
-            # classify it precisely, before any generic drift wording.
+            # A base that is not the intended one is the M4-05 headline risk; classify it precisely, before any generic drift wording.
             commands.reconcile_command(
                 conn, command.id, outcome="expired",
                 note=f"merge refused: PR base {facts.base_ref!r} is not the"
@@ -4289,12 +3939,7 @@ def merge_direct_pr(
                 " authoritative read-back still shows it open; reconcile the"
                 " recorded merge Command")
         if after.base_ref != config["base"]:
-            # A merge that landed on the WRONG base is durable truth, but it
-            # NEVER completes delivery: audit it, refuse, leave DONE
-            # unreachable at this Task version, and keep the Command uncertain
-            # for human review.  It is recorded as a dedicated audit kind —
-            # never as merge evidence, which by contract describes only a
-            # merge into the intended base.
+            # A merge that landed on the WRONG base is durable truth, but it NEVER completes delivery.
             with _tx(conn):
                 leader.require_project_lease(conn, lease, task.project_id,
                                             clock=clock)
@@ -4389,9 +4034,7 @@ def merge_direct_pr(
                     "merge_commit_sha": evidence.merge_commit_sha,
                     "method": evidence.method}),
                 clock=clock)
-            # The ONLY path to DONE for direct-PR: the domain gate re-derives
-            # merge evidence + approval binding + intended-base match + pins
-            # from durable rows inside this same transaction before the CAS.
+            # The ONLY path to DONE for direct-PR.
             updated = domain.apply_task_event(
                 conn, task.id, "approved_and_delivered",
                 expected_version=task.version, clock=clock)
@@ -4419,9 +4062,7 @@ def merge_direct_pr(
         raise
 
 
-# ---------------------------------------------------------------------------
 # Reconcile — close interrupted PR effects against observed GitHub facts
-# ---------------------------------------------------------------------------
 
 
 def reconcile_pr_receipt(
@@ -4435,19 +4076,7 @@ def reconcile_pr_receipt(
     run_gh: github_adapter.GitHubRunner | None = None,
     clock: Clock | None = None,
 ) -> dict[str, Any]:
-    """Close an interrupted prepare/sync Command against live GitHub facts.
-
-    * an OPEN PR from the Attempt branch into the intended base at exactly the
-      delivered commit head is ADOPTED as durable evidence
-      (``source=reconciled``) — GitHub proves the effect, so a second PR is
-      never created; readiness CASes VERIFYING → READY_TO_MERGE when the
-      adopted facts are ready;
-    * no matching PR (and no foreign remote head) proves the effect did not
-      happen: the Command expires and a fresh prepare may follow under a new
-      key;
-    * ambiguous scenes — multiple matching PRs, a foreign head, drifted pins,
-      unreadable GitHub — fail closed and leave the Command uncertain.
-    """
+    """Close an interrupted prepare/sync Command against live GitHub facts."""
     if (not isinstance(actor, str) or not actor.strip()
             or len(actor.encode("utf-8")) > MAX_DELIVERY_AUDIT_BYTES):
         raise ValidationError(f"actor is required and must be at most {MAX_DELIVERY_AUDIT_BYTES} bytes")
@@ -4619,17 +4248,7 @@ def reconcile_pr_merge(
     run_gh: github_adapter.GitHubRunner | None = None,
     clock: Clock | None = None,
 ) -> dict[str, Any]:
-    """Close an interrupted merge Command against the authoritative PR facts.
-
-    * merged into the INTENDED base at the approved head: the merge evidence is
-      adopted (``source=reconciled``) and the Task CASes to DONE through the
-      same durable-fact gate an executed merge uses — never twice;
-    * merged into any OTHER base: durable audit records the truth, the Command
-      expires, and DONE stays unreachable at this Task version;
-    * still open/closed unmerged: the merge did not happen — the Command
-      expires and a fresh merge may follow under a new key once the facts are
-      right again.
-    """
+    """Close an interrupted merge Command against the authoritative PR facts."""
     if (not isinstance(actor, str) or not actor.strip()
             or len(actor.encode("utf-8")) > MAX_DELIVERY_AUDIT_BYTES):
         raise ValidationError(f"actor is required and must be at most {MAX_DELIVERY_AUDIT_BYTES} bytes")
@@ -4812,23 +4431,13 @@ def reconcile_pr_merge(
                 "merge_evidence": evidence}
 
 
-# ---------------------------------------------------------------------------
 # Direct-PR currency helpers (head/base/check/policy/Task drift invalidates)
-# ---------------------------------------------------------------------------
 
 
 def _pr_verifier_problems(conn: TeamCraftConnection,
                           evidence: PullRequestEvidence,
                           task: domain.Task) -> list[str]:
-    """Re-prove the verifier snapshot pinned into one PR observation.
-
-    A Worktree Verification is immutable, but its profile configuration is
-    append-only and can later be replaced or disabled.  Direct-PR cleanup
-    therefore rebuilds the exact evidence digest from the Attempt's PASS rows
-    and the *current* required profile snapshot.  This terminal proof avoids
-    :func:`verification.worktree_verification_is_current`, whose normal
-    pre-delivery view intentionally requires a VERIFYING Task.
-    """
+    """Re-prove the verifier snapshot pinned into one PR observation."""
     problems: list[str] = []
     rows = verification.list_worktree_verifications(conn, evidence.attempt_id)
     invalid = [row for row in rows if row.status in ("fail", "error", "stale")]
@@ -4890,14 +4499,7 @@ def pr_evidence_is_current(conn: TeamCraftConnection,
                           run_gh: github_adapter.GitHubRunner | None = None,
                           which: Any = None,
                           after_merge: bool = False) -> DeliveryFreshness:
-    """Whether durable PR evidence still matches live Task/GitHub facts.
-
-    ``after_merge=True`` is the terminal view used once the PR has landed:
-    the Task legitimately sits DONE, one or two versions past the evidence
-    (readiness CAS then merge acceptance), and only the still-current durable
-    pins are required.  A non-DONE Task, or a version outside that exact
-    window, is drift.
-    """
+    """Whether durable PR evidence still matches live Task/GitHub facts."""
     problems: list[str] = []
     if evidence.legacy:
         return DeliveryFreshness(
@@ -4982,14 +4584,7 @@ def pr_merge_approval_is_current(
     run_gh: github_adapter.GitHubRunner | None = None,
     which: Any = None,
 ) -> DeliveryFreshness:
-    """Whether an approved/rejected merge decision still stands against facts.
-
-    An approval is current while its Task sits READY_TO_MERGE at exactly the
-    bound version with the bound PR unchanged; after a verified merge it is
-    current only while the Task is DONE at ``version + 1`` with merge evidence
-    naming this approval and the intended base.  Head/base/check/policy/Task
-    drift shows up here as invalidation, exactly like M4-04 approvals.
-    """
+    """Whether an approved/rejected merge decision still stands against facts."""
     problems: list[str] = []
     if approval.legacy:
         problems.append(
@@ -5059,9 +4654,6 @@ def pr_merge_approval_is_current(
             problems.append(
                 f"status: merged task is {task.status!r} v{task.version},"
                 f" expected done v{approval.task_version + 1}")
-        # The PR evidence may have been formed while VERIFYING (readiness CAS
-        # adds one) or refreshed while READY_TO_MERGE (no further bump before
-        # acceptance).  Anything else is Task drift the terminal check rejects.
         if pr.task_version not in (approval.task_version - 1,
                                    approval.task_version):
             problems.append(
@@ -5074,47 +4666,9 @@ def pr_merge_approval_is_current(
     return DeliveryFreshness(ok=not problems, problems=tuple(problems))
 
 
-# ===========================================================================
-# M4-06 — integration conflict detection + evidence-gated safe cleanup.
-#
-# Bounded questions this slice answers, fail-closed:
-#
-#   "Has the base this Attempt was branched from moved, and does its branch
-#   integrate cleanly?  If integration work is required, where is the ONE
-#   explicit Task that says so?  And which workspace may be released — ONLY
-#   when it is exactly OURS, completely clean, carries no undelivered
-#   commits, and its delivery is DONE with complete current evidence?"
-#
-# Pinned decisions:
-#
-# * NEVER integrate automatically.  Drift and conflicts are DETECTED (live
-#   ``rev-parse``/``merge-base`` and the in-memory ``git merge-tree`` probe
-#   through M4-02/M4-01 plumbing) and surfaced as durable facts; the response
-#   is an explicit integration Task, never a silent merge, rebase, reset, or
-#   overwrite (those verbs stay inside FORBIDDEN_GIT_VERBS / FORBIDDEN_EFFECT_VERBS).
-# * Integration requirement records are idempotent per Attempt: one durable
-#   ``integration_required`` event keys the ONE integration Task
-#   (deterministic Task id).  Re-running detection appends digest-keyed
-#   ``integration_check`` audit rows (identical facts converge, changed facts
-#   land as new observations) but can never create a second Task.
-# * Cleanup (workspace release) is gated on the FULL matrix — CLEANABLE
-#   lifecycle, exact identity claim, clean worktree, terminal Attempt, DONE
-#   delivery Task, current approval/merge facts matching the delivered
-#   Commit, and branch tip == delivered commit (no undelivered commits).  Any
-#   refusal preserves the workspace AND lands a durable
-#   ``worktree_cleanup_refused`` audit fact; the only removal verb is the
-#   narrowly-guarded ``git worktree remove`` (never ``--force``) inside
-#   :func:`teamcraft.worktrees.finalize_cleaned_worktree`, whose crash window
-#   after the effect is adopted by reconcile.  Branches and commits are never
-#   deleted: the delivery record outlives the workspace.
-# ===========================================================================
-
-
 CLEANUP_REFUSED_EVENT_KIND = "worktree_cleanup_refused"
 
-#: Durable integration audit kinds (canonical names live alongside the Git
-#: probes in :mod:`teamcraft.worktrees`; re-exported here for callers of the
-#: delivery-facing surface).
+# Durable integration audit kinds (canonical names live alongside the Git probes in:mod:`teamcraft.worktrees`.
 INTEGRATION_CHECK_EVENT_KIND = worktrees.INTEGRATION_CHECK_EVENT_KIND
 INTEGRATION_REQUIRED_EVENT_KIND = worktrees.INTEGRATION_REQUIRED_EVENT_KIND
 
@@ -5171,11 +4725,7 @@ _INTEGRATION_CHECK_FIELDS = frozenset({
 def load_integration_requirement(
     conn: TeamCraftConnection, attempt_id: str
 ) -> tuple[str, str] | None:
-    """``(integration_task_id, event_id)`` when one was ever required.
-
-    Malformed requirement records fail closed (StorageError) — a corrupt
-    audit trail is never silently ignored.
-    """
+    """``(integration_task_id, event_id)`` when one was ever required."""
     require_entity_id(attempt_id)
     rows = conn.execute(
         "SELECT seq, event_id, payload_json FROM events WHERE kind = ?"
@@ -5210,14 +4760,7 @@ def check_integration_state(
     clock: Clock | None = None,
     audit: bool = True,
 ) -> IntegrationStatus:
-    """Detect base drift + merge conflicts for one Attempt (read-only).
-
-    Issues only ``rev-parse``/``merge-base``/``merge-tree`` plumbing — no
-    worktree, index, ref, or remote moves.  With ``audit`` (default) every
-    pass lands a digest-keyed ``integration_check`` fact: identical
-    observations converge onto one row, changed facts append new ones, so the
-    detection history itself is auditable and replay-safe.
-    """
+    """Detect base drift + merge conflicts for one Attempt (read-only)."""
     runner = _AuditedRunner(run_git or _default_run_git)
     allocation = worktrees.require_allocation(conn, attempt_id)
     task = domain.get_task(conn, allocation.task_id)
@@ -5264,24 +4807,13 @@ def ensure_integration_task(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> tuple[IntegrationStatus, domain.Task | None, bool]:
-    """Detection + the explicit, idempotent integration Task when required.
-
-    Returns ``(status, task, created)``.  When integration is not required no
-    Task is created (``task=None, created=False``) — but if a requirement was
-    EVER recorded it is still returned (the Task stands until a human closes
-    it; detection never auto-cancels).  The requirement event and the Task
-    commit in one transaction: a crash leaves either both or neither, and a
-    retry converges onto the same deterministic Task id.  Conflicts are only
-    ever REPORTED here — nothing merges, rebases, or overwrites.
-    """
+    """Detection + the explicit, idempotent integration Task when required."""
     runner = _AuditedRunner(run_git or _default_run_git)
     status = check_integration_state(conn, attempt_id, run_git=runner,
                                      clock=clock)
     existing = load_integration_requirement(conn, attempt_id)
     if existing is not None:
         # A requirement predates this pass, even if drift has since healed.
-        # The explicit integration Task is human-owned: detection never
-        # auto-cancels or duplicates it.
         return status, domain.get_task(conn, existing[0]), False
     if not status.integration_required:
         return status, None, False
@@ -5350,9 +4882,7 @@ def _allocation_claims(conn: TeamCraftConnection,
     return worktrees.require_allocation(conn, attempt_id).claims
 
 
-# ---------------------------------------------------------------------------
 # Evidence-gated cleanup eligibility + safe release
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -5361,7 +4891,7 @@ class CleanupEligibility:
 
     attempt_id: str
     eligible: bool
-    state: str   # cleaned | eligible | refused
+    state: str  # Cleaned | eligible | refused
     reasons: tuple[str, ...]
     cleaned: worktrees.WorktreeCleanedRecord | None
 
@@ -5370,17 +4900,7 @@ def _current_delivery_facts(
     conn: TeamCraftConnection, task: domain.Task, attempt_id: str, *,
     run_git: GitRunner, live_git: bool = True,
 ) -> tuple[list[str], str | None, str]:
-    """(problems, delivered commit sha, delivery mode) for the DONE gate.
-
-    A DONE ship Task must still stand on a CURRENT evidence chain:
-    ``local_only`` needs the accepted, still-current Approval on exactly the
-    bound Commit; ``direct_pr`` needs merged evidence whose approval chain is
-    current (evaluated without live gh calls so restart has no network
-    dependency); other modes have no cleanup story in this milestone and are
-    refused fail-closed.  ``live_git=False`` (reconcile) keeps every DURABLE
-    pin but skips workspace-bound re-proofs — the workspace is already gone,
-    and the effect-time branch-tip re-proof covers commit integrity.
-    """
+    """(problems, delivered commit sha, delivery mode) for the DONE gate."""
     problems: list[str] = []
     policy = _policy_of(task)
     mode = str(policy.get("delivery") or "")
@@ -5428,17 +4948,7 @@ def evaluate_cleanup_eligibility(
     workspace_expected: bool = True,
     live_git: bool = True,
 ) -> CleanupEligibility:
-    """The full CLEANABLE + DONE + evidence + identity matrix, read-only.
-
-    Nothing is deleted here; every failing check contributes a stable reason
-    tag.  Dirty, unmerged, unknown, unregistered, foreign, moved, still
-    running, undelivered, unapproved, or DONE-but-stale workspaces are all
-    PRESERVED (``eligible=False``).
-
-    ``workspace_expected=False`` (reconcile) admits a MISSING workspace — the
-    crash-after-effect window — and with it ``live_git=False`` keeps only the
-    durable evidence pins; the branch-tip re-proof still runs.
-    """
+    """The full CLEANABLE + DONE + evidence + identity matrix, read-only."""
     runner = _AuditedRunner(run_git or _default_run_git)
     allocation = worktrees.load_allocation(conn, attempt_id)
     if allocation is None:
@@ -5463,10 +4973,7 @@ def evaluate_cleanup_eligibility(
                                   state="refused",
                                   reasons=tuple(reasons), cleaned=None)
     if not os.path.exists(allocation.worktree_path):
-        # The workspace is already gone.  A plain cleanup must NOT fabricate
-        # the fact (something outside our flow removed it); only reconcile
-        # may adopt — and only when every DURABLE fact re-proves and the
-        # branch still pins exactly the delivered Commit.
+        # The workspace is already gone.
         if workspace_expected:
             reasons.append("workspace-missing")
         else:
@@ -5495,9 +5002,7 @@ def evaluate_cleanup_eligibility(
         conn, task, attempt_id, run_git=runner, live_git=live_git)
     reasons.extend(delivery_problems)
     if not reasons:
-        # Identity + cleanliness + no undelivered commits, live.  Cleanup is
-        # an inspection gate here: it must NEVER repair a missing marker (that
-        # would destroy the evidence that the workspace is ambiguous).
+        # Identity + cleanliness + no undelivered commits, live.
         try:
             worktrees.validate_worktree_identity(
                 conn, attempt_id, run_git=runner)
@@ -5559,16 +5064,7 @@ def cleanup_attempt_worktree(
     clock: Clock | None = None,
     reconcile: bool = False,
 ) -> dict[str, Any]:
-    """Release exactly the CLEANABLE workspace when the gate is fully green.
-
-    Order: fence on the project Leader lease → full eligibility matrix →
-    delivered Commit re-derived from durable evidence → guarded removal in
-    :func:`teamcraft.worktrees.finalize_cleaned_worktree` (exact identity +
-    clean + branch-tip re-proof at effect time; ``git worktree remove``
-    without force; deterministic CLEANED fact; crash-after-effect adopted
-    when ``reconcile=True`` — or reported for reconcile otherwise).  Every
-    refusal lands ``worktree_cleanup_refused`` audit and preserves the scene.
-    """
+    """Release exactly the CLEANABLE workspace when the gate is fully green."""
     runner = _AuditedRunner(run_git or _default_run_git)
     attempt_id = require_entity_id(attempt_id)
     allocation = worktrees.require_allocation(conn, attempt_id)
@@ -5610,9 +5106,7 @@ def cleanup_attempt_worktree(
             conn, attempt_id, commit_sha=commit_sha, delivery_mode=mode,
             run_git=runner, clock=clock)
     except (IllegalTransitionError, StorageError) as exc:
-        # The effect did NOT land (git refused / facts moved): preserve the
-        # scene, audit the failure, and re-raise verbatim — the same call
-        # succeeds (or converges onto CLEANED) once the cause is fixed.
+        # The effect did NOT land (git refused / facts moved): preserve the scene, audit the failure, and re-raise verbatim.
         _refuse_cleanup(conn, attempt_id, (f"finalize-failed: {exc}",),
                         clock=clock)
         raise
@@ -5628,14 +5122,7 @@ def reconcile_cleanup_worktree(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> dict[str, Any]:
-    """Recover a cleanup that landed without its fact (crash window).
-
-    Identical gates to :func:`cleanup_attempt_worktree`, plus adoption: when
-    the recorded path is already gone (removed by the interrupted run) and
-    every remaining identity/delivery fact re-proves, the CLEANED record is
-    written from disk truth (``disposition="adopted"``).  Path present but
-    the first cleanup pass failed → same fail-closed refusal as cleanup.
-    """
+    """Recover a cleanup that landed without its fact (crash window)."""
     return cleanup_attempt_worktree(conn, attempt_id, lease=lease,
                                    run_git=run_git, clock=clock,
                                    reconcile=True)

@@ -1,20 +1,4 @@
-"""Project model-prices read/write API (default catalog + safe override file).
-
-Exposes two guarded routes under ``/api/v1``:
-
-* ``GET  /api/v1/projects/{project_id}/model-prices`` — read-only view of
-  default canonical model groups, aliases, project overrides, registered
-  ``PriceSnapshot`` overrides, effective USD/1M rates (stored as integer
-  microunits per million tokens), ``used`` markers, and a stable ``revision``.
-* ``POST /api/v1/projects/{project_id}/model-prices`` — atomic,
-  revision-checked ``set`` / ``reset_default`` / ``clear_adjustment`` writes
-  to ``<projects.repo_path>/.teamcraft/model_prices.json`` only.
-
-Both routes ride the M3-01 ``SecurityMiddleware`` (Bearer auth, Origin, and
-CSRF checks for writes), set ``Cache-Control: no-store``, scrub known session
-secrets, and never echo raw file contents, filesystem paths, or user input in
-error responses.
-"""
+"""Project model-prices read/write API (default catalog + safe override file)."""
 
 from __future__ import annotations
 
@@ -121,9 +105,7 @@ def _registered_by_model(
 def _registered_group_consensus(
     snapshots: list[usage_core.PriceSnapshot],
 ) -> usage_core.PriceSnapshot | None:
-    """Return a representative snapshot iff all registered alias snapshots in a
-    group agree on currency, price_version, and rates; otherwise ``None``.
-    """
+    """Return a representative snapshot iff all registered alias snapshots in a group agree on currency, price_version, and rates; otherwise ``None``."""
 
     if not snapshots:
         return None

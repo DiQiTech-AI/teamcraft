@@ -1,19 +1,4 @@
-"""Audited direct-workspace closure (verifying -> done) for eligible ship/scout Tasks.
-
-Pure-stdlib Core service (no FastAPI/Pydantic).  Provides:
-- ``inspect_direct_acceptance``: strictly read-only preflight inspection.
-- ``record_direct_review``: idempotent, lease-fenced independent review with
-  Git commit verification (for ship), recorded/historical/reverified report
-  handling, and canonical ``evidence_digest``.
-- ``accept_direct_workspace``: idempotent, lease-fenced final approval that
-  records ``direct.approval_recorded``, CAS-transitions ``verifying -> done``
-  via ``domain.apply_task_event(..., DIRECT_WORKSPACE_ACCEPT_EVENT)``, appends
-  ``direct.accepted``, and confirms the ``direct.accept`` Command atomically.
-- ``direct_acceptance_is_current``: live validity check for an accepted record.
-
-Zero schema migrations: all durable state uses the existing ``commands`` and
-``events`` tables.
-"""
+"""Audited direct-workspace closure (verifying -> done) for eligible ship/scout Tasks."""
 
 from __future__ import annotations
 
@@ -236,9 +221,7 @@ class _GitCommitEvidence:
     diff_digest: str
 
 
-# ---------------------------------------------------------------------------
 # Internal helpers
-# ---------------------------------------------------------------------------
 
 
 def _utc_iso(clock: Clock | None) -> str:
@@ -692,9 +675,7 @@ def _validate_verifier_task(
     return vtask, vattempt, vreport_digest, default_reviewer
 
 
-# ---------------------------------------------------------------------------
 # Public API
-# ---------------------------------------------------------------------------
 
 
 def inspect_direct_acceptance(
@@ -887,8 +868,7 @@ def record_direct_review(
     elif report_json is not None:
         raise ValidationError(f"report_json is only accepted when report_source='historical'")
 
-    # Read project & task before write transaction so Git verification runs
-    # strictly OUTSIDE the SQLite write lock.
+    # Read project & task before write transaction so Git verification runs strictly OUTSIDE the SQLite write lock.
     project = domain.get_project(conn, pid)
     pre_task = domain.get_task(conn, tid)
     if pre_task.project_id != pid:
@@ -980,7 +960,7 @@ def record_direct_review(
                 entity_id=task.id, expected=expected_version, found=task.version,
             )
 
-        # D04 & D05
+        # & D05
         occupying = _occupying_or_unknown_attempts(conn, task.id)
         if occupying:
             raise ConflictError(
@@ -1043,7 +1023,7 @@ def record_direct_review(
                 reason_code="DEPENDENCIES_NOT_SATISFIED",
             )
 
-        # D11 Report handling
+        # Report handling
         existing_final = _final_worker_report_row(conn, attempt.id)
         worker_report_digest: str | None = None
         if report_source == "recorded":
@@ -1077,7 +1057,7 @@ def record_direct_review(
                     "historical WorkerReport does not match Task, Attempt, dispatch version, or Brief digest"
                 )
             worker_report_digest = str(parsed_historical["report_digest"])
-        else:  # reverified
+        else:  # Reverified
             if existing_final is not None:
                 if str(existing_final[4]) != "completed":
                     raise ValidationError(
@@ -1091,7 +1071,7 @@ def record_direct_review(
                     "report_source='reverified' requires an explicit independent reviewer_identity or verifier_task_id"
                 )
 
-        # D12 & D13: Independent verification & actor identity
+        # & D13: Independent verification & actor identity
         resolved_recorded_by = _verify_actor_identity(conn, pid, actor_clean, recorded_by)
         target_worker_ids = _worker_identities(conn, task.id, attempt)
 
@@ -1428,7 +1408,7 @@ def accept_direct_workspace(
                 f"bound member {member_row['name']!r} is in phase {member_row['phase']!r}, expected 'completed'"
             )
 
-        # D13: Approver identity must be distinct from target worker.
+        # Approver identity must be distinct from target worker.
         target_worker_ids = _worker_identities(conn, task.id, attempt)
         if _identity_matches_set(resolved_approver, target_worker_ids) or _identity_matches_set(
             actor_clean, target_worker_ids

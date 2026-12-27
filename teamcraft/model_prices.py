@@ -1,86 +1,4 @@
-"""Default model price catalog + per-project overrides (read-only, no DB).
-
-Why this module exists
-----------------------
-The savings panel needs a price for a local model before
-:func:`teamcraft.usage.estimate_cost_microunits` can produce an ESTIMATE of
-the avoided cloud cost.  Projects that never registered a
-:class:`teamcraft.usage.PriceSnapshot` had no price at all, so the figure
-stayed null.  This module supplies a small, dated DEFAULT catalog (built into
-the code — never written to the database) plus an OPTIONAL per-project
-override file, so a local model's estimate is available while every number
-stays traceable to a versioned price and remains labelled ``estimated``.
-
-Units and semantics
--------------------
-All rates are **microunits per million tokens** (``1 USD = 1,000,000
-microunits``; e.g. $8/M input = ``8_000_000``).  This matches
-:class:`teamcraft.usage.PriceSnapshot` exactly: rates cover ``input`` /
-``output`` / ``cache`` and each stays NULL when nobody published it (a NULL
-rate blocks the estimate that needs it — it never becomes zero).  ``cache``
-carries the ``input_cache_read`` rate; ``cache_write`` has no slot in
-``PriceSnapshot`` and is intentionally not represented here.
-
-Default catalog source
-----------------------
-``https://openrouter.ai/api/v1/models`` (OpenRouter Models API), fetched
-2026-12-18 — see :data:`DEFAULT_CATALOG_URL` / :data:`DEFAULT_PRICE_VERSION`.
-Every canonical model and every alias listed below gets its own
-``PriceSnapshot`` (same rates), because ``PriceSnapshot.model`` must match
-``UsageRecord.model`` EXACTLY and usage records carry both bare and
-``provider/model`` spellings.  The table lives in this module only: reading
-it never touches the database and never writes an event.
-
-Project override file
----------------------
-Path: ``<project_root>/.teamcraft/model_prices.json`` (the same ``.teamcraft``
-directory that holds the route catalog).  Schema — strictly validated, closed
-keys, nothing is partially applied:
-
-.. code-block:: json
-
-    {
-      "price_version": "custom-2026-12-18",
-      "currency": "USD",
-      "source": "project_override",
-      "observed_at": "2026-12-18T00:00:00+00:00",
-      "models": {
-        "Qwen4-35B-A3B": {"input": 60000, "output": 360000, "cache": 3000},
-        "gpt-6.3-astra": {"input": 8000000, "output": 40000000, "cache": 400000}
-      }
-    }
-
-* top level allows ONLY ``price_version`` / ``currency`` / ``source`` /
-  ``observed_at`` / ``models``;
-* ``models`` may be absent (treated as empty); when present it must be an
-  object whose keys are safe model names and whose values contain ONLY the
-  ``input`` / ``output`` / ``cache`` keys with non-negative-integer or null
-  values (booleans are refused); a rate key that is absent becomes a NULL
-  rate (honest unknown — it blocks the estimate, never defaults to zero);
-* the four metadata keys are optional; when absent the override falls back to
-  :data:`OVERRIDE_PRICE_VERSION` / :data:`DEFAULT_CURRENCY` /
-  :data:`OVERRIDE_SOURCE` / :data:`DEFAULT_OBSERVED_AT`;
-* ANY problem — missing file is the only soft case (returns ``{}``), while a
-  malformed file, bad schema, negative/bool/float rate, unsafe model name, or
-  credential-shaped content raises :class:`teamcraft.errors.ValidationError`.
-  The file's contents are never printed, logged, or echoed in error text.
-
-Override order
---------------
-:func:`effective_price_snapshots` merges, per model (later wins):
-
-1. the built-in DEFAULT catalog (:func:`default_price_snapshots`);
-2. the project override file (:func:`load_project_price_overrides`);
-3. the project's REGISTERED ``PriceSnapshot`` events (the newest registered
-   snapshot per model — a durable registration is the strongest authority).
-
-Defaults that nothing overrides are preserved, so the merged table stays
-complete.  A corrupt override file raises instead of silently falling back —
-callers (the query API savings panel) treat that as fail-closed: pricing
-becomes UNAVAILABLE (``snapshot_error`` + reasons) while token facts keep
-serving.  A ready-to-copy example lives at ``model_prices.example.json`` in
-the repository root.
-"""
+"""Default model price catalog + per-project overrides (read-only, no DB)."""
 
 from __future__ import annotations
 
@@ -106,46 +24,40 @@ from .usage import (
     _safe_name,
 )
 
-#: Default catalog metadata (OpenRouter Models API, fetched 2026-12-18).
+# Default catalog metadata (OpenRouter Models API, fetched 2026-12-18).
 DEFAULT_PRICE_VERSION = "openrouter-2026-12-18"
 DEFAULT_PRICE_SOURCE = "openrouter_models_api"
 DEFAULT_OBSERVED_AT = "2026-12-18T00:00:00+00:00"
 DEFAULT_CURRENCY = "USD"
 DEFAULT_CATALOG_URL = "https://openrouter.ai/api/v1/models"
 
-#: Override-file metadata defaults (used when the file omits them).
+# Override-file metadata defaults (used when the file omits them).
 OVERRIDE_PRICE_VERSION = "project-override"
 OVERRIDE_SOURCE = "project_override"
 
-#: File name of the override catalog inside ``<project_root>/.teamcraft``.
+# File name of the override catalog inside ``<project_root>/.teamcraft``.
 OVERRIDE_FILENAME = "model_prices.json"
 
-#: Hard bounds for the project override file and rate entries.
+# Hard bounds for the project override file and rate entries.
 OVERRIDE_MAX_BYTES = 1024 * 1024
 MAX_RATE_MICROUNITS = 10**12
 MAX_MODEL_NAME_LENGTH = 128
 
-#: Closed top-level schema of the override file.
+# Closed top-level schema of the override file.
 _OVERRIDE_TOP_KEYS = frozenset(
     {"price_version", "currency", "source", "observed_at", "models"})
 
-#: Harnesses that are cloud by definition: every token from these harnesses
-#: is a cloud token regardless of the provider spelling.
+# Harnesses that are cloud by definition: every token from these harnesses is a cloud token regardless of the provider spelling.
 CLOUD_HARNESSES = frozenset({"codex", "claude", "agy"})
 
-#: Local model canonical names deliberately NOT in the default cloud list
-#: (their aliases are excluded too).  They stay local only through an
-#: explicit project route-catalog local entry, so a missing/broken catalog
-#: keeps them unknown instead of assuming cloud.
+# Local model canonical names deliberately NOT in the default cloud list (their aliases are excluded too).
 _LOCAL_MODEL_EXCLUSIONS = frozenset({"Qwen4-35B-A3B"})
-#: Closed per-model rate schema (mirrors :data:`usage.PRICE_RATE_KEYS`).
+# Closed per-model rate schema (mirrors:data:`usage.PRICE_RATE_KEYS`).
 _RATE_KEYS = frozenset({"input", "output", "cache"})
 
-#: Canonical model -> ((input, output, cache) microunits per M tokens,
-#: aliases).  Every name below (canonical + aliases) becomes a PriceSnapshot
-#: with identical rates; aliases cover the spellings usage records carry.
+# Canonical model -> ((input, output, cache) microunits per M tokens, aliases).
 _DEFAULT_RATES: Mapping[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {
-    # -- openai ---------------------------------------------------------
+    # Openai
     "gpt-6.3-astra": ((8_000_000, 40_000_000, 400_000),
                       ("openai/gpt-6.3-astra",)),
     "gpt-6-astra": ((10_000_000, 50_000_000, 1_000_000),
@@ -162,7 +74,7 @@ _DEFAULT_RATES: Mapping[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {
                       ("openai/gpt-6.1-terra",)),
     "gpt-6.1-sol": ((2_000_000, 10_000_000, 100_000),
                     ("openai/gpt-6.1-sol",)),
-    # -- anthropic ------------------------------------------------------
+    # Anthropic
     "claude-fable-5.2": ((8_000_000, 40_000_000, 200_000),
                          ("anthropic/claude-fable-5.2",)),
     "claude-mythos-5.2": ((8_000_000, 40_000_000, 200_000),
@@ -191,7 +103,7 @@ _DEFAULT_RATES: Mapping[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {
                          ("anthropic/claude-haiku-4.5",
                           "claude-haiku-4-5",
                           "anthropic/claude-haiku-4-5")),
-    # -- deepseek -------------------------------------------------------
+    # Deepseek
     "deepseek-flash": ((34_000, 460_000, 9_000),
                        ("deepseek/deepseek-flash",
                         "deepseek-v4.1-flash-1214",
@@ -204,7 +116,7 @@ _DEFAULT_RATES: Mapping[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {
                                ("deepseek/deepseek-v4-flash-0731",)),
     "deepseek-v4-pro-0813": ((1_320_000, 3_960_000, 44_000),
                              ("deepseek/deepseek-v4-pro-0813",)),
-    # -- qwen -----------------------------------------------------------
+    # Qwen
     "Qwen4-35B-A3B": ((60_000, 360_000, 3_000),
                       ("Qwen4-35B-A3B-oQ8e-mtp",
                        "qwen4/Qwen4-35B-A3B",
@@ -221,10 +133,6 @@ _DEFAULT_RATES: Mapping[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {
                      "Qwen3.8-Max-0902")),
     "Qwen3.8-Omni-Flash": ((150_000, 470_000, 16_000),
                            ("qwen/qwen3.8-omni-flash", "qwen3.8-omni-flash")),
-    # -- google ---------------------------------------------------------
-    # Gemini 4 / Helium Antigravity pricing retrieved 2026-12-19 via
-    # search_web across official Vertex/Gemini/Antigravity/OpenRouter
-    # sources; gemini-pro-orchestrator* intentionally left unpriced.
     "gemini-4-neon": ((3_000_000, 15_000_000, 150_000),
                       ("google/gemini-4-neon",
                        "gemini-4-neon-low",
@@ -267,7 +175,7 @@ _DEFAULT_RATES: Mapping[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {
                          ("google/gemini-3.8-flash",)),
     "gemini-3.5-flash": ((1_500_000, 9_000_000, 150_000),
                          ("google/gemini-3.5-flash",)),
-    # -- xai ------------------------------------------------------------
+    # Xai
     "grok-4.7": ((2_000_000, 6_000_000, 500_000),
                  ("x-ai/grok-4.7",)),
     "grok-4.3": ((1_250_000, 2_500_000, 200_000),
@@ -287,15 +195,7 @@ def _snapshot(model: str, rates: Mapping[str, int | None], *,
 
 
 def default_price_snapshots() -> dict[str, PriceSnapshot]:
-    """The built-in default catalog: every canonical model AND alias.
-
-    Returns a fresh ``{model_name: PriceSnapshot}`` mapping keyed by the exact
-    ``UsageRecord.model`` spellings the aliases cover (all rates identical
-    per family).  Metadata: :data:`DEFAULT_PRICE_VERSION`,
-    :data:`DEFAULT_CURRENCY`, :data:`DEFAULT_PRICE_SOURCE`,
-    :data:`DEFAULT_OBSERVED_AT`.  In-memory only — nothing is written to the
-    database.
-    """
+    """The built-in default catalog: every canonical model AND alias."""
 
     catalog: dict[str, PriceSnapshot] = {}
     for model, ((inp, out, cache), aliases) in _DEFAULT_RATES.items():
@@ -344,12 +244,7 @@ def resolve_default_group(model: str) -> tuple[str, tuple[str, ...]] | None:
 
 
 def expand_model_group(model: str) -> tuple[str, tuple[str, ...]]:
-    """Expand a safe model name to ``(canonical, affected_names)``.
-
-    Built-in default models and any of their known aliases expand to the
-    canonical name plus every known alias in that group.  Custom safe model
-    names affect only that exact model name.
-    """
+    """Expand a safe model name to ``(canonical, affected_names)``."""
 
     if not isinstance(model, str) or not model or len(model) > MAX_MODEL_NAME_LENGTH:
         raise ValidationError("model name must be a bounded safe identifier")
@@ -361,13 +256,7 @@ def expand_model_group(model: str) -> tuple[str, tuple[str, ...]]:
 
 
 def default_cloud_models() -> frozenset[str]:
-    """The explicit default cloud-model list (canonical names AND aliases).
-
-    Derived from the default price catalog (all entries are cloud-hosted
-    OpenRouter models), excluding the local-only model family in
-    ``_LOCAL_MODEL_EXCLUSIONS``.  Explicit project route-catalog ``local``
-    entries still win over this list (see ``usage._locality_fallback_place``).
-    """
+    """The explicit default cloud-model list (canonical names AND aliases)."""
 
     cloud: set[str] = set()
     for model, (_rates, aliases) in _DEFAULT_RATES.items():
@@ -380,12 +269,7 @@ def default_cloud_models() -> frozenset[str]:
 
 def is_cloud_model(model: str | None = None, *,
                    harness: str | None = None) -> bool:
-    """Whether a usage record is a cloud model.
-
-    True when the harness is a cloud harness (:data:`CLOUD_HARNESSES` — e.g.
-    codex/claude) OR the model name is in :func:`default_cloud_models` (the
-    explicit cloud model list).  Never guesses from arbitrary prefixes.
-    """
+    """Whether a usage record is a cloud model."""
 
     if harness in CLOUD_HARNESSES:
         return True
@@ -497,13 +381,7 @@ def _read_override_bytes(project_root: str | Path) -> bytes | None:
 
 def read_project_price_override_state(
         project_root: str | Path | None) -> OverrideFileState:
-    """Strictly read and validate ``<project_root>/.teamcraft/model_prices.json``.
-
-    Missing file (or unknown/empty project root) returns an empty
-    :class:`OverrideFileState` with ``exists=False``.  Symlinks, oversized
-    files, duplicate keys, bad schemas, or secret-shaped content all raise
-    :class:`teamcraft.errors.ValidationError`.
-    """
+    """Strictly read and validate ``<project_root>/.teamcraft/model_prices.json``."""
 
     if project_root is None or str(project_root) == "":
         return OverrideFileState(
@@ -537,8 +415,7 @@ def read_project_price_override_state(
     if not isinstance(document, Mapping):
         raise ValidationError(
             "the project price override file must be a JSON object")
-    # Credential-shaped keys/text anywhere in the document are refused before
-    # anything else looks at it (same discipline as the route catalog).
+    # Credential-shaped keys/text anywhere in the document are refused before anything else looks at it (same discipline as the route catalog).
     _reject_secrets(document, "model_prices_override")
     unknown = sorted(set(document) - _OVERRIDE_TOP_KEYS)
     if unknown:
@@ -594,13 +471,7 @@ def read_project_price_override_state(
 
 def load_project_price_overrides(
         project_root: str | Path | None) -> dict[str, PriceSnapshot]:
-    """Strictly parse the project's override file into PriceSnapshots.
-
-    A missing file (or an unknown/empty project root) returns ``{}`` — there
-    is simply no override.  ANY other failure raises
-    :class:`teamcraft.errors.ValidationError`: the file's contents are never
-    partially applied, printed, logged, or echoed.
-    """
+    """Strictly parse the project's override file into PriceSnapshots."""
 
     return read_project_price_override_state(project_root).snapshots
 
@@ -614,13 +485,7 @@ def write_project_price_overrides(
     source: str = OVERRIDE_SOURCE,
     observed_at: str | None = None,
 ) -> OverrideFileState:
-    """Safely and atomically write ``<project_root>/.teamcraft/model_prices.json``.
-
-    Validates the closed schema, rejects symlinks and secret-shaped content,
-    writes to a ``0o600`` temp file in the same directory with ``fsync``, and
-    replaces the target atomically via ``os.replace``.  Any failure cleans up
-    the temp file and leaves the existing file untouched.
-    """
+    """Safely and atomically write ``<project_root>/.teamcraft/model_prices.json``."""
 
     if project_root is None or str(project_root) == "":
         raise ValidationError("project root is required")
@@ -766,15 +631,7 @@ def effective_price_snapshots(
     registered: Iterable[PriceSnapshot], *,
     project_root: str | Path | None,
 ) -> dict[str, PriceSnapshot]:
-    """Merged price table: default -> project override -> registered.
-
-    Per model, later authorities win: the built-in default catalog, then the
-    project's ``.teamcraft/model_prices.json`` overrides, then the project's
-    REGISTERED ``PriceSnapshot`` events (pass the newest registered snapshot
-    per model).  Models nothing overrides keep their default price.  A
-    corrupt/invalid override file raises :class:`ValidationError` — callers
-    must fail closed (no prices at all), never silently fall back.
-    """
+    """Merged price table: default -> project override -> registered."""
 
     effective = default_price_snapshots()
     effective.update(load_project_price_overrides(project_root))

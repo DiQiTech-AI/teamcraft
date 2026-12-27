@@ -1,55 +1,4 @@
-"""M3-03 Server-Sent Events over the durable SQLite event stream.
-
-Scope pinned by the M0 review (9.3 M3-03 / FR-014 / ADR-001 8.7-5):
-authenticated, read-only SSE with ``after``/``Last-Event-ID`` cursor
-semantics, bounded batched backfill, heartbeats, bounded connection and
-payload behaviour, and an explicit ``snapshot_required`` fallback when a
-sequence gap is detected.
-
-Design invariants (pinned by ``tests/test_api_m303.py``):
-
-* **SQLite is the sole ordering authority.**  Frames are produced by
-  polling the durable ``events.seq`` on a strict ``mode=ro`` connection —
-  the same table and ordering the core read helpers expose.  There is no
-  process-local broadcaster: the only in-memory state is this
-  connection's delivered cursor and a connection-count resource guard,
-  so a reconnecting client converges purely from persisted seq values.
-* **Cursor semantics.**  The resume position comes from the ``after``
-  query parameter or the SSE ``Last-Event-ID`` header (the query wins
-  when both are present).  Malformed cursors fail with the uniform
-  ``422 VALIDATION_FAILED``; a cursor ahead of the durable stream is a
-  lost-events signal and fails before the stream opens with
-  ``409 CONFLICT`` carrying ``action: "snapshot_required"``.
-* **Bounded by construction.**  Concurrent streams are capped by
-  :class:`StreamConnectionLimiter` (a resource guard, never an event
-  source — exceeding it yields ``429 TOO_MANY_REQUESTS``); backfill runs
-  in capped batches under a per-connection budget; every frame is
-  size-capped (an oversized payload degrades to a compact, flagged
-  reference instead of an unbounded write); connections expire after
-  ``max_duration_seconds`` so clients re-sync periodically.  Resource
-  release is guarded at the ASGI lifecycle boundary (see
-  :class:`_GuardedStreamingResponse`): even when the transport fails or the
-  client vanishes before the body generator ever starts, the read
-  connection and the limiter slot are freed via an idempotent cleanup.
-* **Gaps fall back to a snapshot.**  Whenever the next committed seq is
-  not ``cursor + 1``, the stream emits a named ``snapshot_required``
-  event — with no ``id:`` line, because control frames never consume
-  sequence IDs — and closes.  The client refreshes from the REST
-  snapshot/query endpoints and reconnects with a re-established cursor.
-  Backfill overflow and connection expiry use the same explicit signal.
-* **Strict monotonicity.**  Within a connection, event IDs are the
-  durable seq values in strictly increasing order; a row whose seq is
-  not beyond the delivered cursor is dropped (duplicate guard), so a
-  reconnect that overlaps a prior connection never re-emits an ID.
-* **Read-only.**  All reads run on ``mode=ro`` SQLite channels (SQLite
-  physically rejects DML there).  The stream never mutates state, never
-  enqueues a Wake and never dispatches; payload text is secret-redacted
-  exactly like the M3-02 Query surface.
-
-Path note: ``/api/v1/events/stream`` is registered *before* the M3-02
-query router in :func:`teamcraft.api.app.create_app`, otherwise Starlette
-would match it against ``GET /api/v1/events/{event_id}``.
-"""
+"""Server-Sent Events over the durable SQLite event stream."""
 
 from __future__ import annotations
 
@@ -80,25 +29,24 @@ from .errors import (
 )
 from .redaction import redact_value
 
-#: SSE reconnection-state header (lower-casing is part of the SSE spec).
+# SSE reconnection-state header (lower-casing is part of the SSE spec).
 LAST_EVENT_ID_HEADER = "Last-Event-ID"
-#: Named control event telling the client to refetch a REST snapshot.
+# Named control event telling the client to refetch a REST snapshot.
 EVENT_SNAPSHOT_REQUIRED = "snapshot_required"
-#: Explicit machine-readable recovery hints carried in control payloads.
+# Explicit machine-readable recovery hints carried in control payloads.
 ACTION_SNAPSHOT_REQUIRED = "snapshot_required"
 ACTION_REST_BACKFILL = "rest_backfill_required"
-#: Maximum accepted textual length of a Last-Event-ID value.
+# Maximum accepted textual length of a Last-Event-ID value.
 MAX_LAST_EVENT_ID_LENGTH = 20
 
-# Defaults chosen for a local loopback API; tests pass faster values via
-# SseConfig, production wiring uses these conservative ones.
+# Defaults chosen for a local loopback API; tests pass faster values via SseConfig, production wiring uses these conservative ones.
 DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 MIN_POLL_INTERVAL_SECONDS = 0.01
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 10.0
 MIN_HEARTBEAT_INTERVAL_SECONDS = 0.05
 DEFAULT_BACKFILL_BATCH_SIZE = 100
 MIN_BACKFILL_BATCH_SIZE = 1
-#: Hard cap per backfill batch — matches the core event page limit.
+# Hard cap per backfill batch — matches the core event page limit.
 MAX_BACKFILL_BATCH_SIZE = 1000
 DEFAULT_MAX_BACKFILL_EVENTS = 1000
 DEFAULT_MAX_CONNECTIONS = 8
@@ -109,12 +57,12 @@ MIN_MAX_DURATION_SECONDS = 0.05
 DEFAULT_RETRY_MS = 1000
 MIN_RETRY_MS = 1
 MAX_RETRY_MS = 60000
-#: Upper bound for one serialized SSE frame (see :func:`_bounded_dto`).
+# Upper bound for one serialized SSE frame (see:func:`_bounded_dto`).
 DEFAULT_MAX_FRAME_BYTES = 192 * 1024
 MIN_MAX_FRAME_BYTES = 128
 MAX_MAX_FRAME_BYTES = 4 * 1024 * 1024
 
-#: Uniform failure texts (no paths, no identifiers, no driver text).
+# Uniform failure texts (no paths, no identifiers, no driver text).
 _UNAVAILABLE_MESSAGE = "The core event stream is unavailable."
 _NOT_FOUND_MESSAGE = "The requested resource does not exist."
 _INVALID_CURSOR_MESSAGE = "The resume cursor is invalid."
@@ -219,12 +167,7 @@ class SseConfig:
 
 
 class StreamConnectionLimiter:
-    """Counted cap over concurrently open SSE connections.
-
-    This is only a resource guard (review M3-03 risk "slow clients pin
-    resources").  It carries no events and keeps no sequence state, so it
-    can never drift from, let alone replace, the SQLite authority.
-    """
+    """Counted cap over concurrently open SSE connections."""
 
     def __init__(self, max_connections: int) -> None:
         if (
@@ -270,22 +213,13 @@ class StreamConnectionLimiter:
             return True
 
 
-# ---------------------------------------------------------------------------
-# Read channel (strict mode=ro, schema-gated — mirrors QueryService._read
-# locally because the core service keeps its channel private and core files
-# are outside this milestone's ownership).
-# ---------------------------------------------------------------------------
-
-
 def _open_read_connection(service: QueryService) -> sqlite3.Connection:
     path = service.database_path
     if not path.is_file():
         raise ApiError(503, SERVICE_UNAVAILABLE, _UNAVAILABLE_MESSAGE)
     uri = path.as_uri() + "?mode=ro"
     try:
-        # check_same_thread=False: the stream hops threads between the
-        # request handler and run_in_threadpool reads; access is strictly
-        # sequential (every read is awaited) and the channel is ro.
+        # check_same_thread=False: the stream hops threads between the request handler and run_in_threadpool reads.
         conn = sqlite3.connect(uri, uri=True, isolation_level=None,
                               check_same_thread=False)
     except sqlite3.Error as exc:
@@ -329,8 +263,7 @@ def _event_dto(row: Any) -> dict[str, Any]:
         "project_id": None if row[3] is None else str(row[3]),
         "task_id": None if row[4] is None else str(row[4]),
         "attempt_id": None if row[5] is None else str(row[5]),
-        # Payload bytes are bounded to 64 KiB by the event store itself;
-        # the per-frame cap below adds a second, transport-level bound.
+        # Payload bytes are bounded to 64 KiB by the event store itself; the per-frame cap below adds a second, transport-level bound.
         "payload": _parse_payload(row[6]),
         "occurred_at": str(row[7]),
         "progress_class": EVENT_PROGRESS_CLASS.get(kind),
@@ -388,9 +321,7 @@ def _count_after(
     return int(row[0])
 
 
-# ---------------------------------------------------------------------------
 # Frame building
-# ---------------------------------------------------------------------------
 
 
 def _sse_comment(text: str) -> str:
@@ -419,12 +350,7 @@ def _event_frame(dto: dict[str, Any]) -> str:
 def _snapshot_required(
     reason: str, *, resume_after: int, **extra: Any
 ) -> str:
-    """Named control event: refetch a REST snapshot before resuming.
-
-    Control frames deliberately carry no ``id:`` line so they cannot shift
-    the client's Last-Event-ID (comments and control events never consume
-    sequence IDs).
-    """
+    """Named control event: refetch a REST snapshot before resuming."""
 
     data: dict[str, Any] = {
         "reason": reason,
@@ -439,14 +365,7 @@ def _snapshot_required(
 
 
 def _bounded_dto(dto: dict[str, Any], max_frame_bytes: int) -> dict[str, Any]:
-    """Cap one serialized frame; oversized payloads degrade to references.
-
-    The event store already bounds ``payload_json`` to 64 KiB, but JSON
-    re-escaping can still inflate the frame, so the transport applies a
-    second hard bound.  A compact reference keeps the seq (ordering and
-    dedup keep working) and flags the payload as omitted rather than
-    letting an unbounded frame through.
-    """
+    """Cap one serialized frame; oversized payloads degrade to references."""
 
     if len(_event_frame(dto).encode("utf-8")) <= max_frame_bytes:
         return dto
@@ -476,9 +395,7 @@ def _bounded_dto(dto: dict[str, Any], max_frame_bytes: int) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
 # Batch rendering
-# ---------------------------------------------------------------------------
 
 
 def _emit_batch(
@@ -490,30 +407,15 @@ def _emit_batch(
     secrets: tuple[str, ...],
     max_frame_bytes: int,
 ) -> tuple[str, int, str | None]:
-    """Render one batch; on a durable gap return the fallback frame.
-
-    Returns ``(frames_text, new_cursor, snapshot_required_or_None)``.
-    Rows at or behind the cursor are dropped (duplicate guard).  On the
-    global stream the first row strictly ahead of ``cursor + 1`` proves
-    those seq values never committed (or were pruned), which triggers the
-    explicit ``snapshot_required`` fallback described inline below.
-    """
+    """Render one batch; on a durable gap return the fallback frame."""
 
     chunks: list[str] = []
     for dto in batch:
         seq = int(dto["seq"])
         if seq <= cursor:
-            continue  # never re-emit or move the cursor backwards
+            continue  # Never re-emit or move the cursor backwards
         if seq != cursor + 1 and project_id is None:
-            # Global stream only: ``seq`` is dense store-wide, so a jump
-            # past ``cursor + 1`` proves those seq values never committed
-            # (or were pruned) — the M1-05 contract says a consumer must
-            # not guess a gap's cause, so the stream hands control back to
-            # the client with an explicit snapshot requirement instead of
-            # skipping silently.  Scoped streams see only their project's
-            # slice of the dense seq space; foreign rows occupy the
-            # intervening ids, which is not a durability gap, so the
-            # cursor simply advances with the delivered scoped event.
+            # Global stream only: ``seq`` is dense store-wide, so a jump past ``cursor + 1`` proves those seq values never committed (or were pruned).
             gap_frame = _snapshot_required(
                 "sequence_gap",
                 resume_after=cursor,
@@ -529,18 +431,11 @@ def _emit_batch(
     return "".join(chunks), cursor, None
 
 
-# ---------------------------------------------------------------------------
 # Cursor resolution
-# ---------------------------------------------------------------------------
 
 
 def _resolve_cursor(request: Request, after: int | None) -> int:
-    """Resolve the resume position from ``after`` / ``Last-Event-ID``.
-
-    Precedence: an explicit ``after`` query parameter wins over the
-    header.  Anything malformed raises the uniform 422; being ahead of
-    the durable stream is checked by the caller (it needs the seq).
-    """
+    """Resolve the resume position from ``after`` / ``Last-Event-ID``."""
 
     if after is not None:
         if isinstance(after, bool) or not isinstance(after, int) or after < 0:
@@ -555,9 +450,7 @@ def _resolve_cursor(request: Request, after: int | None) -> int:
     if raw is None:
         return 0
     text = raw.strip()
-    # Digits only (ASCII): signs, spaces, UUIDs and non-ASCII digits are
-    # all malformed for this stream — the client must restart from 0 or
-    # take a snapshot instead of guessing.
+    # Digits only (ASCII): signs, spaces, UUIDs and non-ASCII digits are all malformed for this stream.
     if (
         not text
         or len(text) > MAX_LAST_EVENT_ID_LENGTH
@@ -572,28 +465,11 @@ def _resolve_cursor(request: Request, after: int | None) -> int:
     return int(text)
 
 
-# ---------------------------------------------------------------------------
 # Router
-# ---------------------------------------------------------------------------
 
 
 class _GuardedStreamingResponse(StreamingResponse):
-    """StreamingResponse whose cleanup survives a never-started body.
-
-    Starlette drives the body generator only once the response task gets to
-    stream: ``http.response.start`` leaves first, and if the ASGI ``send``
-    then raises (client vanished / transport failure) — or the task is
-    cancelled before the first chunk — the async generator may never start,
-    so *its* ``finally`` never runs and any resources it was holding (the
-    read connection, the limiter slot) would leak.  Wrapping ``__call__`` in
-    a ``finally`` guarantees the shared idempotent cleanup on every exit
-    path: normal completion, send failure, disconnect, or cancellation.
-
-    Normal streaming is untouched — on the happy path this is exactly a
-    ``StreamingResponse`` plus one redundant (no-op) cleanup call, because
-    ``cleanup`` is the same idempotent closure the generator's ``finally``
-    uses.
-    """
+    """StreamingResponse whose cleanup survives a never-started body."""
 
     def __init__(self, content, *, cleanup: Callable[[], None], **kwargs: Any) -> None:
         super().__init__(content, **kwargs)
@@ -613,15 +489,7 @@ def build_events_router(
     config: SseConfig | None = None,
     limiter: StreamConnectionLimiter | None = None,
 ) -> APIRouter:
-    """Create the authenticated read-only SSE router (M3-03).
-
-    Args:
-        service: the Query Service whose database path the stream polls
-            (the router itself never uses more than read access).
-        secret_provider: current secret values redacted from payloads.
-        config: transport bounds; :class:`SseConfig` defaults when omitted.
-        limiter: shared connection guard; a fresh one is created otherwise.
-    """
+    """Create the authenticated read-only SSE router."""
 
     cfg = (config or SseConfig()).validate()
     connection_limiter = limiter or StreamConnectionLimiter(cfg.max_connections)
@@ -644,9 +512,7 @@ def build_events_router(
         cursor = _resolve_cursor(request, after)
 
         if project_id is not None:
-            # Existence + id-shape validation through the Query Service,
-            # before any header is written, so failures keep the uniform
-            # JSON error shape.
+            # Existence + id-shape validation through the Query Service, before any header is written, so failures keep the uniform JSON error shape.
             try:
                 service.get_project(project_id)
             except NotFoundError:
@@ -680,8 +546,7 @@ def build_events_router(
             conn = _open_read_connection(service)
             durable = _durable_seq(conn, project_id)
             if cursor > durable:
-                # The client claims to have seen a seq this store never
-                # committed: its history is lost — demand a snapshot.
+                # The client claims to have seen a seq this store never committed: its history is lost — demand a snapshot.
                 details: dict[str, Any] = {
                     "reason": "cursor_ahead",
                     "action": ACTION_SNAPSHOT_REQUIRED,
@@ -757,23 +622,12 @@ def build_events_router(
             cleanup=cleanup_once,
             media_type="text/event-stream; charset=utf-8",
             headers={
-                # Streams must never be cached or buffered by intermediaries
-                # (review risk: "proxy buffering").
+                # Streams must never be cached or buffered by intermediaries (review risk: "proxy buffering").
                 "Cache-Control": "no-store",
                 "X-Accel-Buffering": "no",
             },
         )
-        # NOTE: no ``response.background`` cleanup task on purpose.  With
-        # BaseHTTPMiddleware in the chain (request-id + security), Starlette
-        # runs response background tasks right after the headers leave, not
-        # after the body finishes — the slot would be released while the
-        # stream is still open.  Coverage instead comes from two idempotent
-        # hooks: the generator's ``finally`` (normal end, gap, expiry, client
-        # disconnect via ``is_disconnected`` polling) and the guard response's
-        # ``__call__`` finally, which also covers the case where the body
-        # generator never starts at all (transport failure before the first
-        # chunk).  Errors before the response exists are released in the
-        # handler's except paths.
+        # NOTE: no ``response.background`` cleanup task on purpose.
         return response
 
     return router
@@ -789,14 +643,7 @@ async def _stream_frames(
     secrets: Callable[[], tuple[str, ...]],
     cleanup: Callable[[], None],
 ) -> AsyncIterator[str]:
-    """Async generator: bounded backfill, then live tail with heartbeats.
-
-    The loop never holds writable state anywhere except the local cursor;
-    every ``id`` it emits is re-read from SQLite at that moment.  Resource
-    release goes through the shared idempotent ``cleanup`` (also used by
-    :class:`_GuardedStreamingResponse`, which covers the path where this
-    generator never starts).
-    """
+    """Async generator: bounded backfill, then live tail with heartbeats."""
 
     started = time.monotonic()
     heartbeat_polls = max(
@@ -804,12 +651,11 @@ async def _stream_frames(
     )
     closing: str | None = None
     try:
-        # Opening handshake: reconnect advice + watermark comment.  Neither
-        # carries an id, so neither consumes sequence space.
+        # Opening handshake: reconnect advice + watermark comment.
         yield _sse_retry(cfg.retry_ms)
         yield _sse_comment(f"stream-open durable_seq={durable} cursor={cursor}")
 
-        # -- bounded batched backfill ------------------------------------------
+        # Bounded batched backfill
         budget = cfg.max_backfill_events
         while budget > 0:
             want = min(cfg.backfill_batch_size, budget)
@@ -833,7 +679,7 @@ async def _stream_frames(
                 closing = gap
                 break
             if len(batch) < want:
-                break  # tail reached
+                break  # Tail reached
             if budget <= 0:
                 more = await run_in_threadpool(
                     _fetch_batch, conn, cursor, project_id, 1
@@ -853,7 +699,7 @@ async def _stream_frames(
             yield closing
             return
 
-        # -- live tail ----------------------------------------------------------
+        # Live tail
         idle_polls = 0
         while True:
             if await request.is_disconnected():
@@ -886,20 +732,15 @@ async def _stream_frames(
             else:
                 idle_polls += 1
                 if idle_polls >= heartbeat_polls:
-                    # A comment keeps proxies and clients warm without ever
-                    # touching id/event/data lines: no ID is consumed.
+                    # A comment keeps proxies and clients warm without ever touching id/event/data lines: no ID is consumed.
                     yield _sse_comment(f"heartbeat cursor={cursor}")
                     idle_polls = 0
             await asyncio.sleep(cfg.poll_interval_seconds)
     except sqlite3.Error:
-        # The read channel died mid-stream (store replaced/unmounted): the
-        # client cannot trust its cursor any more — demand a snapshot.
+        # The read channel died mid-stream (store replaced/unmounted): the client cannot trust its cursor any more — demand a snapshot.
         yield _snapshot_required(
             "stream_unavailable",
             resume_after=cursor,
         )
     finally:
-        # Idempotent: the guard response's ``__call__`` finally may have
-        # already released everything (send failure / cancellation), and on
-        # the happy path whichever hook runs second is a no-op.
         cleanup()

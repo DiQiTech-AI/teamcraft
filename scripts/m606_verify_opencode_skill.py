@@ -1,56 +1,5 @@
 #!/usr/bin/env python3
-"""M6-06 / PG-9 — bounded re-verification that OpenCode loads the CEO Skill.
-
-What this script does
----------------------
-It produces a repeatable, honest answer to one narrow question:
-
-    Does a real, model-driven ``opencode run`` observe the ``teamcraft-ceo``
-    Skill and report its pinned protocol identity (``1.1.0`` and the canonical
-    SHA-256)?
-
-The default mode is **offline and inert**.  It prints the exact command that
-*would* be run, the provider/model it would use, the protocol identity read from
-the repository manifest, and the pass/pending/fail rules.  It performs no
-network call, starts no ``opencode`` process, and reads no credential material.
-
-``--live`` performs exactly one bounded, non-interactive ``opencode run`` in the
-repository root.  A timeout, ``provider.no-route``, or any non-zero exit is
-reported as **pending** with the original output preserved.  A zero exit whose
-output lacks the pinned version or SHA-256 is reported as **fail** — never as a
-pass.  A pass requires *both* tokens, and the probe prompt deliberately contains
-neither value, so they can only be produced by reading the Skill/reference files.
-
-The live command includes ``--archived`` (keeps the run out of session lists on
-versions that support it), and ``--auto`` (so a permission question cannot
-block the one-shot probe).  Current ``opencode run`` no longer supports
-``--standalone``, so it is not passed.  ``--auto`` is why live mode is
-explicit: the hard timeout bounds the run, and the prompt forbids writes or
-publication, but the operator still chooses to allow the model to act for that
-single bounded call.
-
-Protocol source of truth
-------------------------
-The expected values are read from the repository's actual manifest
-(``.agents/skills/teamcraft-ceo/references/protocol.manifest.json``) and its
-``CEO_PROTOCOL.md`` bytes are verified through the canonical
-``teamcraft.ceo_protocol.verify_protocol`` helper.  The M6-06 pin constants below
-are a **cross-check**, not the only source: a manifest that is internally
-consistent but has drifted to another protocol identity is rejected, so a
-mutated manifest cannot silently redefine success.
-
-Output
-------
-``--json`` emits a machine-readable object with at least ``status`` (one of
-``pending``, ``pass``, ``fail``), ``command``, ``exit_code`` (the opencode
-process exit code, or null), and ``reason``.  The default text format prints the
-same facts.  Process exit codes are ``0`` for pass/dry-run, ``1`` for fail, and
-``2`` for pending.
-
-This module never opens OpenCode's credential store, never reads API-key
-environment variables, and never prints them.  It only inherits the environment
-for the child process, exactly as a normal shell invocation would.
-"""
+"""/ PG-9 — bounded re-verification that OpenCode loads the CEO Skill."""
 
 from __future__ import annotations
 
@@ -78,11 +27,6 @@ except Exception as exc:  # noqa: BLE001 - pragma: no cover - defensive only
 else:
     _IMPORT_ERROR = None
 
-# ---------------------------------------------------------------------------
-# M6-06 pins (canonical; the manifest remains the authoritative source read at
-# run time, these constants only prevent a locally-drifted manifest from
-# silently changing what "pass" means).
-# ---------------------------------------------------------------------------
 
 PINNED_PROTOCOL_VERSION = "1.1.0"
 PINNED_PROTOCOL_SHA256 = (
@@ -137,17 +81,11 @@ class ProtocolProbeError(RuntimeError):
     """The repository's protocol/Skill artifact cannot establish an expectation."""
 
 
-# ---------------------------------------------------------------------------
 # Command construction and protocol loading
-# ---------------------------------------------------------------------------
 
 
 def build_command(model: str, agent: str, prompt: str = PROBE_PROMPT) -> list[str]:
-    """Return the exact bounded, non-interactive opencode invocation.
-
-    Current OpenCode no longer supports ``--standalone``, so it is not passed.
-    ``--archived`` is retained for compatibility with versions that support it.
-    """
+    """Return the exact bounded, non-interactive opencode invocation."""
     return [
         "opencode", "run",
         "--model", model,
@@ -173,11 +111,7 @@ def _validate_model(model: str) -> str | None:
 
 
 def load_protocol(protocol_dir: str | Path = DEFAULT_PROTOCOL_DIR) -> dict[str, Any]:
-    """Read and verify the actual manifest, then cross-check the M6-06 pin.
-
-    The manifest is authoritative for the bytes on disk; the pin constants make
-    a drifted manifest an explicit failure instead of a moving target.
-    """
+    """Read and verify the actual manifest, then cross-check the M6-06 pin."""
     if _IMPORT_ERROR is not None:  # pragma: no cover - defensive only
         raise ProtocolProbeError(
             f"cannot import teamcraft.ceo_protocol: {_IMPORT_ERROR}")
@@ -214,9 +148,7 @@ def load_protocol(protocol_dir: str | Path = DEFAULT_PROTOCOL_DIR) -> dict[str, 
     }
 
 
-# ---------------------------------------------------------------------------
 # Parsing
-# ---------------------------------------------------------------------------
 
 _LABELED_VERSION = re.compile(
     r"protocol_version\s*[\"']?\s*[:=]\s*[\"']?([0-9]+\.[0-9]+\.[0-9]+)",
@@ -250,9 +182,7 @@ def _hash_present(text: str, expected: str) -> bool:
         text, re.IGNORECASE) is not None
 
 
-# ---------------------------------------------------------------------------
 # Default runner
-# ---------------------------------------------------------------------------
 
 
 def _as_text(value: object) -> str:
@@ -292,9 +222,7 @@ def subprocess_runner(command: list[str], *, timeout: float,
         return ProbeOutcome(None, "", f"{type(exc).__name__}: {exc}")
 
 
-# ---------------------------------------------------------------------------
 # Verification
-# ---------------------------------------------------------------------------
 
 
 def _bounded(text: str) -> tuple[str, bool]:
@@ -352,11 +280,7 @@ def run_verification(*, live: bool = False, model: str = DEFAULT_MODEL,
                      cwd: str | Path = REPO_ROOT,
                      runner: Runner | None = None,
                      which: Which | None = None) -> dict[str, Any]:
-    """Build, optionally execute, and classify the PG-9 probe.
-
-    ``runner`` and ``which`` are injection seams for offline tests.  Unless
-    ``live`` is true this function performs no process launch and no PATH probe.
-    """
+    """Build, optionally execute, and classify the PG-9 probe."""
     cwd_path = Path(cwd)
     command = build_command(model, agent)
     result = _base_result(
@@ -462,9 +386,7 @@ def run_verification(*, live: bool = False, model: str = DEFAULT_MODEL,
     return _finish(result)
 
 
-# ---------------------------------------------------------------------------
 # Rendering / CLI
-# ---------------------------------------------------------------------------
 
 
 def render_text(result: dict[str, Any]) -> str:

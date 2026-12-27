@@ -1,8 +1,4 @@
-"""Small, offline-testable boundary for the Herdr CLI contract.
-
-The adapter owns transport normalization and response shapes. Business policy,
-identity checks, and durable side-effect claims remain in the caller.
-"""
+"""Small, offline-testable boundary for the Herdr CLI contract."""
 from __future__ import annotations
 
 import json
@@ -23,14 +19,11 @@ class HerdrError(RuntimeError):
 
 Runner = Callable[[Sequence[str], float, tuple[int, ...]], tuple[str, str, int]]
 
-# A failed command is still diagnosable without replaying its raw output. The
-# excerpt is redacted first and only then hard-clipped, so truncation can never
-# slice a credential down to a shorter prefix that escapes redaction.
+# A failed command is still diagnosable without replaying its raw output.
 _FAILURE_EXCERPT_BYTES = 200
 _REDACTED = "[REDACTED]"
 
-# Authorization schemes are handled before generic key/value scrubbing so that
-# ``Authorization: Bearer <token>`` never leaves the token behind uncovered.
+# Authorization schemes are handled before generic key/value scrubbing so that ``Authorization.
 _BEARER_RE = re.compile(r"(?i)\b(bearer)(\s+)([^\s,;\"']+)")
 _URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@")
 _SECRET_ASSIGNMENT_RE = re.compile(
@@ -77,9 +70,7 @@ def subprocess_runner(argv: Sequence[str], timeout: float, accepted: tuple[int, 
     except subprocess.TimeoutExpired as exc:
         raise HerdrError("timeout", f"command timed out after {timeout:g}s: {' '.join(argv[:3])}", argv=argv) from exc
     if result.returncode not in accepted:
-        # A failing command must not raise a secondary Unicode error: decode
-        # leniently so the caller still gets a stable ``command_failed`` code
-        # whose bounded, redacted summary remains human-readable.
+        # A failing command must not raise a secondary Unicode error.
         err = (result.stderr or b"").decode("utf-8", "replace")
         out = (result.stdout or b"").decode("utf-8", "replace")
         raise HerdrError(
@@ -139,8 +130,7 @@ class HerdrAdapter:
         if not isinstance(value, dict): raise HerdrError("invalid_shape", "Herdr returned invalid agent data")
         return value
 
-    # Capability surface includes operations not yet used by teamctl. Their
-    # argv is deliberately centralized so a future lifecycle can opt in.
+    # Capability surface includes operations not yet used by teamctl.
     def split_pane(self, pane_id: str, direction: str, cwd: str, *, extra: Sequence[str] = ()) -> dict[str, Any]:
         return self.pane(self.request(["pane", "split", "--pane", pane_id, "--direction", direction, "--cwd", cwd, "--no-focus", *extra]))
 
@@ -161,15 +151,7 @@ class HerdrAdapter:
         return self.pane(self.request(["pane", "current", *selector]))
     def get_pane(self, pane_id: str) -> dict[str, Any]: return self.pane(self.request(["pane", "get", pane_id]))
     def rename_pane(self, pane_id: str, label: str) -> dict[str, Any]:
-        """Rename a pane and return Herdr's parsed response payload.
-
-        ``label`` is passed as a single argv element so a multi-word label
-        (e.g. "developer · M4-06 文档同步") reaches Herdr as one argument.
-        The returned mapping is the normalized ``request`` payload (an
-        "equivalent structure" to the parsed pane info, typically
-        ``{"result": {"pane": {...}}}``); callers that need only the pane
-        record can pass it through :meth:`pane`.
-        """
+        """Rename a pane and return Herdr's parsed response payload."""
         return self.request(["pane", "rename", pane_id, label])
     def layout(self, pane_id: str) -> dict[str, Any]: return self.request(["pane", "layout", "--pane", pane_id])
     def process_info(self, pane_id: str) -> dict[str, Any]: return self.request(["pane", "process-info", "--pane", pane_id])

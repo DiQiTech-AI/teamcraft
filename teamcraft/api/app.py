@@ -1,27 +1,4 @@
-"""FastAPI application factory for the M3-01 security shell.
-
-``create_app`` wires, in order (outermost first):
-
-1. ``RequestIdMiddleware`` – correlation id on every response;
-2. ``SecurityMiddleware``  – bearer-token auth + Origin/CSRF for writes;
-
-plus the uniform error-model handlers, the public health surface, an optional
-confined static mount, and log redaction bound to the session token.
-When ``static_root`` points at the bundled M3-05 console
-(``teamcraft/api/web/``, served by default from ``serve``), the minimal web
-UI is reachable at ``/static/index.html`` through the exact same
-path-confinement as every other static asset; the console itself holds no
-data — it calls only the Query/SSE/Command routes below and keeps the
-session token in browser sessionStorage.
-
-The two ``/api/v1/ping`` / ``/api/v1/_probe`` routes are transport scaffolds
-used to exercise the guards end-to-end; M3-02/M3-04 replace them with real
-Query/Command routes mounted on this same app so they inherit the guards.
-When a ``query_service`` is supplied, the M3-02 Query routes and the M3-03
-read-only SSE stream (``GET /api/v1/events/stream``, durable-seq backed) are
-mounted on this same app and inherit every guard; the SSE router is declared
-first so ``/events/stream`` is not shadowed by ``/events/{event_id}``.
-"""
+"""FastAPI application factory for the M3-01 security shell."""
 
 from __future__ import annotations
 
@@ -68,7 +45,7 @@ from .stream import SseConfig, StreamConnectionLimiter, build_events_router
 
 logger = logging.getLogger("teamcraft.api")
 
-#: Generic text for unmapped HTTP failures; never echoes library internals.
+# Generic text for unmapped HTTP failures; never echoes library internals.
 _GENERIC_HTTP_MESSAGES = {
     400: "The request could not be understood.",
     401: "Authentication is required.",
@@ -120,29 +97,7 @@ def create_app(
     command_service: CommandService | None = None,
     instance_id: str | None = None,
 ) -> FastAPI:
-    """Build the guarded API application.
-
-    Args:
-        token_store: session token source; an in-memory random token is issued
-            when omitted (nothing is written to disk in that case).
-        config: transport/security config; loopback defaults apply otherwise.
-        health_registry: dependency probes; the health surface still answers
-            with an empty registry (``dependencies`` = ``{}``).
-        static_root: optional directory exposed under ``/static`` with the
-            confinement rules from :mod:`teamcraft.api.static`.
-        query_service: when provided, the M3-02 read-only Query routes and the
-            M3-03 read-only SSE stream are mounted on this same app so they
-            inherit the security guards; omitted, the app stays the M3-01
-            security shell unchanged.
-        event_stream_config: transport bounds for the M3-03 SSE stream
-            (poll cadence, heartbeats, backfill/connection/frame caps); the
-            :class:`~teamcraft.api.stream.SseConfig` defaults apply otherwise.
-        command_service: when provided, the M3-04 controlled Command routes
-            are mounted on this same app (inheriting every guard) so writes
-            enforce ``Idempotency-Key`` + Task/evidence versions and execute
-            only through existing Core services (never a direct prompt,
-            dispatch, Wake delivery, or Leader touch).
-    """
+    """Build the guarded API application."""
 
     resolved_config = (config or ApiConfig()).validate()
     store = token_store or SessionTokenStore()
@@ -150,8 +105,7 @@ def create_app(
 
     app = FastAPI(
         title="TeamCraft API",
-        # Single source of truth (P1.5): same resolved constant as
-        # storage.APP_VERSION / diagnostics / teamcraft.APP_VERSION.
+        # Single source of truth: same resolved constant as storage.APP_VERSION / diagnostics / teamcraft.APP_VERSION.
         version=APP_VERSION,
         docs_url=None,
         redoc_url=None,
@@ -162,8 +116,6 @@ def create_app(
     app.state.health_registry = registry
 
     # Correlation id first so even authentication failures carry it.
-    # (Starlette's add_middleware inserts at position 0: last added runs
-    # outermost, hence Security here and RequestId after it.)
     app.add_middleware(SecurityMiddleware, token_store=store, config=resolved_config)
     app.add_middleware(RequestIdMiddleware)
 
@@ -203,12 +155,10 @@ def create_app(
     model_catalog_service: ModelCatalogService | None = None
 
     if query_service is not None:
-        # M3-02 Query routes ride the same guards (auth/CSRF/request-id) by
-        # being mounted on this app; responses additionally scrub every known
-        # secret (current token plus rotated predecessors the filter holds).
+        # Query routes ride the same guards (auth/CSRF/request-id) by being mounted on this app.
         app.state.query_service = query_service
 
-        # M3-03 read-only SSE (durable events.seq, snapshot-required gaps).
+        # Read-only SSE (durable events.seq, snapshot-required gaps).
         resolved_stream_config = (event_stream_config or SseConfig()).validate()
         sse_limiter = StreamConnectionLimiter(
             resolved_stream_config.max_connections
@@ -219,9 +169,7 @@ def create_app(
         def _stream_secrets() -> tuple[str, ...]:
             return tuple(redactor.secrets | {store.ensure()})
 
-        # Registration order matters: Starlette matches routes in declared
-        # order, so the SSE path must precede the Query router's
-        # GET /api/v1/events/{event_id} pattern (M3-03 path note).
+        # Registration order matters.
         app.include_router(
             build_events_router(
                 query_service,
@@ -260,10 +208,7 @@ def create_app(
         )
 
     if command_service is not None:
-        # M3-04 Command routes ride the same guards (auth/CSRF/Origin/
-        # request-id) by being mounted on this app; every write additionally
-        # requires Idempotency-Key and executes only through existing Core
-        # services (see teamcraft/api/command.py for the operation map).
+        # Command routes ride the same guards (auth/CSRF/Origin/ request-id) by being mounted on this app.
         app.state.command_service = command_service
         app.include_router(
             build_command_router(
@@ -289,8 +234,7 @@ def create_app(
     @app.exception_handler(ApiError)
     async def _handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
         if exc.status_code >= 500:
-            # Readiness refusals are an expected operational state, not a bug:
-            # log them at WARNING so they do not flood error channels.
+            # Readiness refusals are an expected operational state, not a bug: log them at WARNING so they do not flood error channels.
             level = (
                 logging.WARNING
                 if exc.code == SERVICE_UNAVAILABLE
@@ -355,11 +299,7 @@ def create_app(
 
     @app.post("/api/v1/_probe")
     async def probe(request: Request, payload: ProbeRequest | None = None) -> dict[str, Any]:
-        """Write-path probe exercising Origin/CSRF (security-shell scaffold).
-
-        It performs no state change; M3-04 replaces it with real Command routes
-        that require Idempotency-Key and versioned evidence.
-        """
+        """Write-path probe exercising Origin/CSRF (security-shell scaffold)."""
 
         return {
             "accepted": True,

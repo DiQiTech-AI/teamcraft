@@ -1,10 +1,4 @@
-"""Project-local lifecycle control for the TeamCraft console service.
-
-The supervisor owns a small, human-readable runtime record.  It starts the
-existing local API in a detached process, while the API remains the sole
-owner of HTTP, SQLite access, and the browser event stream.  This deliberately
-does not turn the supervisor into another state store or a second scheduler.
-"""
+"""Project-local lifecycle control for the TeamCraft console service."""
 
 from __future__ import annotations
 
@@ -78,10 +72,7 @@ def _process_identity(pid: int) -> str | None:
         return None
     except PermissionError:
         return None
-    # P0.4: pin LC_ALL=C so the ``lstart`` layout (English weekday/month
-    # abbreviations, fixed 24-character field) is locale-independent; the
-    # identity slice below assumes exactly that spelling, and a daemon
-    # inherited with a non-English locale must not change it.
+    # Pin LC_ALL=C so the ``lstart`` layout (English weekday/month abbreviations, fixed 24-character field) is locale-independent.
     result = subprocess.run(
         ["ps", "-o", "lstart=,command=", "-p", str(pid)],
         check=False,
@@ -92,9 +83,7 @@ def _process_identity(pid: int) -> str | None:
     identity = result.stdout.strip()
     if not identity:
         return None
-    # macOS resolves a virtualenv's Python symlink after exec.  Retain the
-    # process start time and module arguments, dropping only that executable
-    # spelling so the identity remains stable across the exec boundary.
+    # MacOS resolves a virtualenv's Python symlink after exec.
     marker = identity.find(" -m ")
     return (identity[:24] + identity[marker:]) if marker >= 0 else identity
 

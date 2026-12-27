@@ -1,21 +1,4 @@
-"""HTTP security middleware (M3-01).
-
-Two responsibilities, kept as separate middlewares so ordering is explicit:
-
-``RequestIdMiddleware``
-    Assigns (or accepts a sanitized inbound) correlation id and stamps it on
-    every response.
-
-``SecurityMiddleware``
-    * every non-public route requires the session token as an
-      ``Authorization: Bearer`` header — the local address alone is *never*
-      trusted (PLAN §9.2-2);
-    * writes (anything that is not GET/HEAD/OPTIONS/TRACE) additionally must
-      pass an Origin check and the CSRF token check.
-
-Failures short-circuit with the uniform error model; secret values are only
-ever compared, never logged.
-"""
+"""HTTP security middleware."""
 
 from __future__ import annotations
 
@@ -42,12 +25,10 @@ CSRF_HEADER = "X-CSRF-Token"
 AUTHORIZATION_HEADER = "Authorization"
 BEARER_PREFIX = "bearer "
 
-# Methods that must not require CSRF treatment.  TRACE is deliberately NOT
-# safe here: it can be abused for credential reflection.
+# Methods that must not require CSRF treatment.
 CSRF_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-#: Paths reachable without a session token.  They expose no secrets and no
-#: state changes: liveness/readiness statuses and confined static assets.
+# Paths reachable without a session token.
 PUBLIC_PATHS = frozenset(
     {
         "/api/v1/health",

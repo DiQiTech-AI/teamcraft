@@ -1,60 +1,4 @@
-"""Harness session-ledger usage collection (Lane A1; M5-04 collector seam).
-
-The codex CLI keeps its own durable session ledger at
-``~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl``.  For a cloud Attempt that
-ledger is the AUTHORITATIVE token source (see
-:data:`teamcraft.usage.HARNESS_SESSION_LEDGER_SOURCE`): the harness — not the
-worker's self-report — attests what was actually spent.  This module reads
-that ledger and projects it onto the M5-04 :class:`teamcraft.usage.UsageRecord`
-dimensions without ever inventing, merging or double-counting a quantity.
-
-Empirical contract this collector is built on (measured over the 71-file /
-5935-response corpus; pinned by ``tests/test_harness_usage.py``):
-
-* every response carries a ``token_usage_record`` entry whose ``payload.usage``
-  holds ``input_tokens`` / ``cached_input_tokens`` /
-  ``cache_write_input_tokens`` / ``output_tokens`` / ``reasoning_output_tokens``
-  (plus ``total_tokens``);
-* ``cached_input_tokens`` is a SUBSET of ``input_tokens`` and
-  ``reasoning_output_tokens`` a subset of ``output_tokens`` — they are
-  decompositions of the reported parts, never extra tokens to add;
-* ``total = input + output`` (5935/5935 measured) — the aggregate total is
-  cross-checked against the parts and never corrected silently;
-* per-response usage is additive, and the sum matches the ledger's own
-  ``thread_token_usage`` in 37/38 observed cases.  The one exception is a
-  FORKED session, whose ``thread_token_usage`` may name different facts: a
-  mismatch is therefore reported as a cross-check note and the two sources are
-  NEVER merged — the per-response sum stays the recorded figure;
-* ``event_msg`` entries with ``payload.type == "token_count"`` are
-  cross-check references only; they never enter a token dimension;
-* ``compacted`` entries carry ``payload.latest_token_usage_record`` — a REPLAY
-  of a usage record already counted.  Summing them would double-count, so they
-  are excluded from every token dimension (counted only as a note).
-
-Discipline (mirrors :mod:`teamcraft.usage`):
-
-* unknown is never zero: a ledger that cannot be parsed, is missing required
-  usage fields, exceeds the bounded read limits, or carries no usage
-  observation degrades to ``precision="unavailable"`` with every quantity
-  NULL — never to a fabricated 0;
-* bounded and read-only: the collector only ever opens the exact path it is
-  given, within hard byte/line/line-length limits, and never writes anything;
-* no credentials: paths whose basename is a known credential file (``auth.json``
-  etc.) are refused before any open, and credential-shaped content (API keys,
-  bearer tokens) is rejected on every fact this module could persist; the
-  module never reads ``auth.json`` or any other credential store;
-* idempotent binding: :func:`emit_session_binding` keys its event on
-  ``(attempt_id, ledger digest)``, so replaying the same collection is a
-  no-op while the same key naming different facts (project, task, native
-  session, harness, path, digest) fails loudly;
-* append-only supersession: :func:`reconcile_terminal_usage` re-collects a
-  terminal Attempt whose ``usage.collection_finalized`` marker sealed
-  ``unavailable`` WITHOUT mutating or deleting any event — on success it
-  durably records the real ledger record and binding, then appends a
-  validated ``usage.collection_reconciled`` marker that supersedes the
-  finalized marker; a ledger that is still unavailable yields the honest
-  reason and nothing else (never a fabricated quantity).
-"""
+"""Harness session-ledger usage collection."""
 
 from __future__ import annotations
 
@@ -75,45 +19,34 @@ from .clock import Clock, SystemClock
 from .errors import ConflictError, NotFoundError, StorageError, ValidationError
 from .ids import require_entity_id
 
-#: Harness names this module may bind and read ledgers for (Lane B P2).
+# Harness names this module may bind and read ledgers for.
 HARNESS_CODEX = "codex"
 HARNESS_OPENCODE = "opencode"
 HARNESS_CLAUDE = "claude"
 HARNESS_AGY = "agy"
 
-#: The complete harness set allowed at the binding/reader boundaries.
+# The complete harness set allowed at the binding/reader boundaries.
 SUPPORTED_HARNESSES = frozenset(
     {HARNESS_CODEX, HARNESS_OPENCODE, HARNESS_CLAUDE, HARNESS_AGY})
 
-#: Event kind of the session-binding record: ties one Attempt to one native
-#: harness session and one consumed ledger digest.
+# Event kind of the session-binding record: ties one Attempt to one native harness session and one consumed ledger digest.
 SESSION_BINDING_EVENT = "usage.session_binding"
 
-#: Event kind of the validated SUPERSEDING reconciliation marker: one
-#: append-only correction for a terminal Attempt whose original
-#: ``usage.collection_finalized`` marker sealed ``unavailable``.  The
-#: original marker is never mutated or deleted; a well-formed reconciled
-#: marker — whose binding/usage/ledger digests verify against the durable
-#: events — is the strict projection's authority for that Attempt.
+# Event kind of the validated SUPERSEDING reconciliation marker.
 COLLECTION_RECONCILED_EVENT = "usage.collection_reconciled"
 
-#: Hard read limits for one rollout file.  The observed corpus tops out at
-#: ~36.5 MB / ~16.5k lines / ~1.1 MB per line; the defaults leave generous
-#: headroom while keeping every read bounded.  Exceeding any limit degrades to
-#: ``unavailable`` (fail closed) — a PARTIAL sum is never presented as whole.
+# Hard read limits for one rollout file.
 DEFAULT_MAX_ROLLOUT_BYTES = 128 * 1024 * 1024
 DEFAULT_MAX_ROLLOUT_LINES = 200_000
 DEFAULT_MAX_LINE_BYTES = 8 * 1024 * 1024
 
-#: Basenames this collector refuses to open even when asked to parse them:
-#: the collector reads rollout ledgers, never credential stores.
+# Basenames this collector refuses to open even when asked to parse them: the collector reads rollout ledgers, never credential stores.
 REFUSED_CREDENTIAL_BASENAMES = frozenset({
     "auth.json", "credentials.json", ".credentials.json", "tokens.json",
     "token.json", "id_token", ".env", "id_rsa", "id_ed25519",
 })
 
-#: The five usage fields every response record must report (the empirical
-#: contract).  ``total_tokens`` is optional per record and cross-checked.
+# The five usage fields every response record must report (the empirical contract).
 _USAGE_REQUIRED_FIELDS = (
     "input_tokens", "cached_input_tokens", "cache_write_input_tokens",
     "output_tokens", "reasoning_output_tokens",
@@ -122,8 +55,7 @@ _USAGE_REQUIRED_FIELDS = (
 _SECRET_TEXT = re.compile(
     r"\bBearer\s+\S+|\bbearer[-_][A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{8,}",
     re.I)
-# Whole-word credential markers only: ledger payloads legitimately carry
-# ``input_tokens``-style keys, which are quantities, not credentials.
+# Whole-word credential markers only: ledger payloads legitimately carry ``input_tokens``-style keys, which are quantities, not credentials.
 _SECRET_KEY = re.compile(
     r"\b(?:api[_-]?key|apikey|authorization|bearer|password|secret|token)\b",
     re.I)
@@ -131,8 +63,7 @@ _SECRET_KEY = re.compile(
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
 _MAX_TEXT_FIELD = 4096
 
-# Known entry types.  Unknown types are ignored; known types must carry a
-# mapping payload (anything else is a malformed ledger and fails closed).
+# Known entry types.
 _KNOWN_ENTRY_TYPES = frozenset({
     "session_meta", "turn_context", "token_usage_record", "event_msg",
     "compacted",
@@ -172,12 +103,7 @@ def _iso(value: datetime) -> str:
 
 
 def _normalize_ledger_timestamp(value: Any, *, require_zone: bool = False) -> str | None:
-    """Normalize a rollout ``timestamp`` to UTC ISO-8601, or None if unusable.
-
-    Rollout timestamps are UTC with a trailing ``Z``; a naive timestamp is
-    read as UTC (the ledger only ever writes UTC).  Unparseable values are
-    ignored — a missing timestamp must never fabricate one.
-    """
+    """Normalize a rollout ``timestamp`` to UTC ISO-8601, or None if unusable."""
 
     if not isinstance(value, str) or not value.strip():
         return None
@@ -228,7 +154,7 @@ def _require_digest(value: Any, name: str) -> str:
 
 
 def _require_harness(value: Any) -> str:
-    """Only the registered harnesses may bind or read ledgers (Lane B P2)."""
+    """Only the registered harnesses may bind or read ledgers."""
 
     if not isinstance(value, str) or value not in SUPPORTED_HARNESSES:
         raise ValidationError(
@@ -243,11 +169,7 @@ def _validate_bound(name: str, value: Any) -> int:
 
 
 def _safe_optional_name(value: Any) -> str | None:
-    """Descriptive labels (provider/model) degrade to NULL, never to junk.
-
-    A malformed or unsafe label must not poison an otherwise sound record:
-    the quantity facts stand, the description stays unknown.
-    """
+    """Descriptive labels (provider/model) degrade to NULL, never to junk."""
 
     if not isinstance(value, str) or not value.strip():
         return None
@@ -261,22 +183,11 @@ def _valid_quantity(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-# ---------------------------------------------------------------------------
 # Rollout parsing
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class RolloutUsage:
-    """One parsed codex rollout ledger, projected onto M5-04 dimensions.
-
-    ``available`` is True only when the WHOLE file was consumed within the
-    bounded limits and it carried at least one well-formed usage observation.
-    Otherwise every quantity is NULL (``precision="unavailable"`` when
-    projected): unknown stays unknown, never zero.
-
-    ``thread_token_usage`` / ``token_count_totals`` are CROSS-CHECK references
-    only — they are never merged into the recorded figures.
-    """
+    """One parsed codex rollout ledger, projected onto M5-04 dimensions."""
 
     path: str
     available: bool
@@ -298,8 +209,7 @@ class RolloutUsage:
     thread_token_usage: Mapping[str, Any] | None
     token_count_totals: Mapping[str, Any] | None
     cross_check_notes: tuple[str, ...]
-    # These are deliberately trailing, optional facts.  They support the
-    # provider-attestation probe and do not change the usage projection.
+    # These are deliberately trailing, optional facts.
     attested_model: str | None = None
     attested_response_at: str | None = None
 
@@ -307,16 +217,7 @@ class RolloutUsage:
                   attempt_id: str | None = None,
                   recorded_at: str | None = None,
                   harness: str = HARNESS_CODEX) -> usage.UsageRecord:
-        """Project onto the M5-04 record shape (source = harness ledger).
-
-        An unavailable ledger projects an ``unavailable`` record with every
-        quantity NULL.  ``recorded_at`` defaults to the ledger's own last
-        timestamp (keeping the projection deterministic); when the ledger
-        carries none, the caller must pass one explicitly — the collector
-        never invents a clock of its own.  ``harness`` names the harness
-        whose ledger was parsed and is carried onto BOTH the exact and the
-        unavailable projection (default ``codex``).
-        """
+        """Project onto the M5-04 record shape (source = harness ledger)."""
 
         effective = recorded_at if recorded_at is not None else self.recorded_at
         if not effective:
@@ -340,8 +241,7 @@ class RolloutUsage:
             locality=None,
             input_tokens=self.input_tokens, output_tokens=self.output_tokens,
             total_tokens=self.total_tokens,
-            # cached_input_tokens IS the cache dimension: it is a subset of
-            # the reported input tokens, never an addition to them.
+            # cached_input_tokens IS the cache dimension: it is a subset of the reported input tokens, never an addition to them.
             cache_tokens=self.cached_input_tokens,
             response_count=self.response_count, wake_count=None,
             elapsed_ms=None, cost_microunits=None, currency=None,
@@ -367,16 +267,7 @@ def parse_codex_rollout(path: str | os.PathLike[str], *,
                         max_lines: int = DEFAULT_MAX_ROLLOUT_LINES,
                         max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
                         ) -> RolloutUsage:
-    """Parse ONE codex rollout ledger; pure, read-only, bounded.
-
-    The file is only ever OPENED for reading, within the hard limits above;
-    nothing is written anywhere.  Structural failures (missing file, broken
-    JSON, a usage record missing any required field, exceeding a limit, no
-    usage observation) degrade to an ``unavailable`` result — NULL, never 0.
-    Credential-shaped paths are refused before any open, and credential-shaped
-    ledger facts (session id, model, provider) fail closed with
-    :class:`ValidationError`.
-    """
+    """Parse ONE codex rollout ledger; pure, read-only, bounded."""
 
     max_bytes = _validate_bound("max_bytes", max_bytes)
     max_lines = _validate_bound("max_lines", max_lines)
@@ -406,8 +297,7 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
     responses = 0
     line_no = 0
     consumed = 0
-    # Incremental digest of the EXACT bytes consumed (never re-read after the
-    # fact: the consumed bytes are the ledger identity, TOCTOU-safe).
+    # Incremental digest of the EXACT bytes consumed (never re-read after the fact: the consumed bytes are the ledger identity, TOCTOU-safe).
     ledger_hash = hashlib.sha256()
     session_id: str | None = None
     forked_from_id: str | None = None
@@ -461,7 +351,7 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
         if stamp is not None:
             recorded_at = stamp
         if failure is not None:
-            return  # already failed: stop interpreting, keep the first reason
+            return
         if kind == "token_usage_record":
             _consume_usage_record(payload, line_no)
             response = _normalize_ledger_timestamp(entry.get("timestamp"), require_zone=True)
@@ -473,11 +363,7 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
                     attestation_valid = False
                 last_response = instant
         elif kind == "session_meta":
-            # The FIRST session_meta describes this file's OWN session (its id
-            # matches the rollout filename); later session_meta entries are
-            # fork/resume lineage (parent threads) and never override it —
-            # corpus-verified: in every multi-meta rollout the first id is the
-            # file's own session and the last one is not.
+            # The FIRST session_meta describes this file's OWN session (its id matches the rollout filename).
             if not session_meta_seen:
                 session_meta_seen = True
                 candidate = payload.get("id")
@@ -509,8 +395,7 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
                 attestation_valid = False
             attested_model = label
         elif kind == "event_msg":
-            # token_count events are CROSS-CHECK references only: they never
-            # enter a token dimension (the per-response usage records do).
+            # token_count events are CROSS-CHECK references only: they never enter a token dimension (the per-response usage records do).
             if payload.get("type") == "token_count":
                 info = payload.get("info")
                 if isinstance(info, dict):
@@ -519,9 +404,7 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
                         token_count_totals = dict(reference)
                         token_count_seen = True
         elif kind == "compacted":
-            # latest_token_usage_record is a REPLAY of an already-counted
-            # usage record: summing it would double-count, so it is excluded
-            # from every token dimension and merely noted.
+            # latest_token_usage_record is a REPLAY of an already-counted usage record.
             compacted_seen += 1
 
     def _consume_usage_record(payload: Mapping[str, Any], number: int) -> None:
@@ -590,10 +473,7 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
             path_text, "ledger carries no usage observations",
             bytes_consumed=consumed)
 
-    # Only facts this module could PERSIST are screened for credential shape;
-    # conversation content inside the ledger is never persisted, so it is
-    # never screened (screening it would reject legitimate rollouts that
-    # merely quote keys).
+    # Only facts this module could PERSIST are screened for credential shape.
     _reject_secrets({"session_id": session_id, "forked_from_id": forked_from_id,
                      "model": model, "provider": provider})
 
@@ -650,8 +530,7 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
         model=model, provider=provider,
         input_tokens=totals["input_tokens"],
         output_tokens=totals["output_tokens"],
-        # total stays NULL unless EVERY usage record declared it: the
-        # collector never derives a total out of thin air.
+        # Total stays NULL unless EVERY usage record declared it: the collector never derives a total out of thin air.
         total_tokens=total_sum if total_seen == responses and total_sum is not None else None,
         cached_input_tokens=totals["cached_input_tokens"],
         cache_write_input_tokens=totals["cache_write_input_tokens"],
@@ -664,9 +543,7 @@ def _parse_handle(handle, path_text, max_bytes, max_lines, max_line_bytes, *, st
         attested_response_at=_iso(last_response) if last_response else None)
 
 
-# ---------------------------------------------------------------------------
-# Harness-aware ledger reading (Lane B P2 parameterization)
-# ---------------------------------------------------------------------------
+# Harness-aware ledger reading
 
 _UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 _ROLLOUT = re.compile(r"rollout-.+-(" + _UUID + r")\.jsonl")
@@ -736,8 +613,7 @@ def _regular(info):
     return info.st_size, info.st_mtime_ns, info.st_ino
 
 
-# A4 Phase-1 real-format reader for Claude provider-attestation probes only.
-# Grants no worker accounting authority, token billing, or native CLI gate.
+# Phase-1 real-format reader for Claude provider-attestation probes only.
 _CLAUDE_MAX_BYTES = DEFAULT_MAX_ROLLOUT_BYTES
 _CLAUDE_MAX_LINES = DEFAULT_MAX_ROLLOUT_LINES
 _CLAUDE_MAX_LINE_BYTES = DEFAULT_MAX_LINE_BYTES
@@ -864,11 +740,7 @@ def _is_legacy_claude_ledger_path(path_text: str) -> bool:
 
 
 def _claude_usage_digest(counts: dict[str, Any]) -> str:
-    """Return a fixed-length SHA-256 digest of a bounded usage mapping.
-
-    Uses iterative traversal to enforce depth/node bounds without risking
-    Python recursion, and bounds serialized UTF-8 byte length.
-    """
+    """Return a fixed-length SHA-256 digest of a bounded usage mapping."""
     stack: list[tuple[Any, int]] = [(counts, 0)]
     nodes = 0
     while stack:
@@ -1276,37 +1148,14 @@ def read_session_ledger(harness: str, path: str | os.PathLike[str], *,
         raise ValidationError("ledger_refused") from exc
 
 
-# ---------------------------------------------------------------------------
 # Session binding (Attempt <-> native session <-> consumed ledger digest)
-# ---------------------------------------------------------------------------
 
 def emit_session_binding(conn, project_id: str, *, attempt_id: str,
                          native_session_id: str, ledger_path: str,
                          ledger_digest: str, harness: str = HARNESS_CODEX,
                          task_id: str | None = None,
                          clock: Clock | None = None) -> events.Event:
-    """Append the ``usage.session_binding`` event for one collected ledger.
-
-    Payload: ``{attempt_id, harness, native_session_id, ledger_ref{path,
-    digest}, collected_at}`` (``schema_version=1``).  ``payload.harness`` is
-    the caller's ``harness`` argument (one of codex/opencode/claude/agy; anything
-    else is a :class:`ValidationError`); the event-id algorithm and the
-    IDEMPOTENCY KEY are unchanged: ``(attempt_id, consumed ledger digest)``.
-    Replaying the same collection returns the original event (``collected_at``
-    stays the first-write provenance even under a later clock), while the same
-    key naming different facts — project, task, native session, harness, path
-    or digest — fails loudly with :class:`ConflictError`.  An unavailable
-    ledger has no digest and therefore cannot be bound.
-
-    The Attempt -> Task -> Project chain is validated BEFORE anything is
-    written (replays included): an unknown Attempt or Task is a
-    :class:`NotFoundError`, an Attempt outside ``project_id`` is not found in
-    the project, and an explicit ``task_id`` that is not the Attempt's own
-    Task is rejected.  When ``task_id`` is omitted the binding takes the
-    Attempt's REAL Task; legacy bindings whose envelope ``task_id`` is NULL
-    still replay as long as the reverse lookup resolves to that same Task,
-    but a stored envelope naming a DIFFERENT task is a different fact.
-    """
+    """Append the ``usage.session_binding`` event for one collected ledger."""
 
     project_id = require_entity_id(project_id)
     attempt_id = require_entity_id(attempt_id)
@@ -1318,8 +1167,7 @@ def emit_session_binding(conn, project_id: str, *, attempt_id: str,
         task_id = require_entity_id(task_id)
     _refuse_credential_path(ledger_path)
 
-    # Attempt -> Task -> Project, verified before any write or replay: the
-    # binding may only attach to an Attempt that really lives in this project.
+    # Attempt -> Task -> Project, verified before any write or replay.
     attempt = domain.get_attempt(conn, attempt_id)
     task = domain.get_task(conn, attempt.task_id)
     if task.project_id != project_id:
@@ -1351,9 +1199,7 @@ def emit_session_binding(conn, project_id: str, *, attempt_id: str,
             raise ConflictError(
                 "session binding idempotency key (attempt_id, ledger digest) "
                 "already names different facts")
-        # A legacy envelope may carry a NULL task_id: the reverse lookup above
-        # resolves the Attempt's REAL Task, so NULL replays.  A stored
-        # envelope naming a DIFFERENT task is a different fact.
+        # A legacy envelope may carry a NULL task_id: the reverse lookup above resolves the Attempt's REAL Task, so NULL replays.
         if existing.task_id is not None and existing.task_id != bound_task_id:
             raise ConflictError(
                 "session binding idempotency key (attempt_id, ledger digest) "
@@ -1391,22 +1237,12 @@ def emit_session_binding(conn, project_id: str, *, attempt_id: str,
     return event
 
 
-# ---------------------------------------------------------------------------
 # Strict / advisory split (collector-authoritative dedup policy)
-# ---------------------------------------------------------------------------
 
 def split_strict_advisory(
         records: tuple[usage.UsageRecord, ...] | list[usage.UsageRecord],
         ) -> tuple[tuple[usage.UsageRecord, ...], tuple[usage.UsageRecord, ...]]:
-    """Split records into (strict, advisory) by the M5-04 dedup policy.
-
-    Records whose source is in :data:`teamcraft.usage.ADVISORY_USAGE_SOURCES`
-    (worker self-reports) are ADVISORY: for an Attempt whose collector is
-    authoritative they must never enter a strict total.  Every other source
-    (session ledger, billing, durable ledgers) stays strict.  Pure function:
-    nothing is filtered out silently — advisory records are returned, only
-    demoted out of the strict accounting.
-    """
+    """Split records into (strict, advisory) by the M5-04 dedup policy."""
 
     if isinstance(records, usage.UsageRecord) or not isinstance(records, (list, tuple)):
         raise ValidationError("split_strict_advisory expects a list or tuple of UsageRecord")
@@ -1477,17 +1313,7 @@ def _opencode_worker_ledger(identity, root):
 
 
 def _agy_model_from_args(args_value: list[str]) -> str | None:
-    """Derive a safe non-routed Antigravity model from explicit launch args.
-
-    Accepted forms (no duplicate, conflicting, or unknown flags):
-    - ``[]`` or ``["--no-server"]`` (returns ``None``)
-    - ``["--model", "<safe-agy-model>"]`` with optional ``--no-server``
-    - ``["--model=<safe-agy-model>"]`` with optional ``--no-server``
-
-    Any other argument shape — duplicate/conflicting flags, unknown flags,
-    session resume/continue flags, permission flags, or non-``gemini-*``
-    model names — raises ``ValueError``.
-    """
+    """Derive a safe non-routed Antigravity model from explicit launch args."""
     if not args_value:
         return None
     from .agy_usage import is_agy_model
@@ -1528,17 +1354,7 @@ def _agy_worker_ledger(identity, _root):
 
 
 def _claude_model_from_args(args_value: list[str]) -> str | None:
-    """Derive a safe non-routed Claude model from explicit launch args.
-
-    Accepted forms (no duplicate, conflicting, or unknown flags):
-    - ``[]`` (returns ``None``)
-    - ``["--model", "<safe-claude-model>"]``
-    - ``["--model=<safe-claude-model>"]``
-
-    Any other argument shape — session resume/continue/fork/print flags,
-    duplicate/conflicting flags, unknown flags, or non-``claude-*`` model
-    names — raises ``ValueError``.
-    """
+    """Derive a safe non-routed Claude model from explicit launch args."""
     if not args_value:
         return None
     model: str | None = None
@@ -1563,8 +1379,7 @@ def _claude_model_from_args(args_value: list[str]) -> str | None:
 
 
 def _claude_worker_ledger(identity, _root):
-    # Ignore the Codex sessions_root passed by the collector; resolve the
-    # Claude projects root dynamically so tests can monkeypatch it safely.
+    # Ignore the Codex sessions_root passed by the collector; resolve the Claude projects root dynamically so tests can monkeypatch it safely.
     logical_path = _claude_logical_ledger_ref(identity.native)
     root = default_claude_sessions_root()
     path = _discover_claude_rollout(root, identity.native)
@@ -1583,8 +1398,7 @@ def _claude_worker_ledger(identity, _root):
                 or (expected_model is not None and ledger.model != expected_model)):
             return _unavailable(
                 logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
-    # M2-1: Working directory attribution (every assistant cwd must fall under
-    # the trusted project_root or this Attempt's bound worktree_path).
+    # M2-1: Working directory attribution (every assistant cwd must fall under the trusted project_root or this Attempt's bound worktree_path).
     trusted_root = _normalize_trusted_dir(identity.project_root)
     if trusted_root is None:
         return _unavailable(
@@ -1606,8 +1420,7 @@ def _claude_worker_ledger(identity, _root):
                 resolved_cwd.is_relative_to(allowed) for allowed in allowed_roots):
             return _unavailable(
                 logical_path, "ambiguous_session", bytes_consumed=ledger.bytes_consumed)
-    # M2-2: Attempt time-window attribution (first/last assistant responses
-    # must fall within [started_at - skew, finished_at + skew]).
+    # M2-2: Attempt time-window attribution (first/last assistant responses must fall within [started_at - skew, finished_at + skew]).
     start_iso = _normalize_ledger_timestamp(identity.started_at, require_zone=True)
     finish_iso = _normalize_ledger_timestamp(identity.finished_at, require_zone=True)
     first_dt = attribution.get("first_response_at")
@@ -2009,8 +1822,7 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
         "FROM commands c LEFT JOIN prompt_deliveries p ON p.command_id=c.id "
         "WHERE c.state='confirmed' AND c.kind IN ('agent.start','agent.prompt') "
         "AND json_extract(c.evidence_json,'$.attempt_id')=?", (attempt.id,))
-    # A post-submit native id is usable only when the durable event verifies
-    # it.  The mutable member JSON remains a conflict detector below.
+    # A post-submit native id is usable only when the durable event verifies it.
     if evidence_state == "pending":
         return _Identity(harness, reason="native_pending")
     if evidence_state == "missing":
@@ -2059,7 +1871,6 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
             return ambiguous
         ids.add(evidence_native)
     # Managed post-submit Harnesses have no historical confirmed-only route.
-    # A verified Herdr observation is their sole native-session proof.
     if kind in _POST_SUBMIT_NATIVE_HARNESSES and evidence_state != "verified":
         return missing
     if not ids:
@@ -2078,8 +1889,7 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
             selection = _worker_binding(conn, project_id, attempt).selection
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError, NotFoundError):
             return ambiguous
-        # An unrouted local worker may have no frozen route selection.  When
-        # present, the reader treats it as an equality constraint.
+        # An unrouted local worker may have no frozen route selection.
         if selection is not None and not isinstance(selection, Mapping):
             return ambiguous
         try:
@@ -2087,8 +1897,7 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
         except (TypeError, json.JSONDecodeError):
             return ambiguous
         if kind == HARNESS_OPENCODE:
-            # Current launches record --auto; --standalone is accepted only
-            # as a legacy form in historical records.
+            # Current launches record --auto; --standalone is accepted only as a legacy form in historical records.
             if (not isinstance(native_args, list)
                     or not all(isinstance(x, str) for x in native_args)
                     or any(x not in ("--auto", "--standalone") for x in native_args)):
@@ -2324,35 +2133,7 @@ def drain_terminal_usage(conn: storage.TeamCraftConnection, project_id: str, *,
     return tuple(finalized)
 
 
-# ---------------------------------------------------------------------------
-# Safe re-collection / reconciliation of finalized-unavailable Attempts
-#
-# A terminal Attempt whose collection finalized ``unavailable`` (the ledger
-# was unreadable when the collector ran) keeps that immutable marker forever:
-# events are append-only and the marker is the Attempt's sealed history.  The
-# ONLY sanctioned correction is a SUPERSEDING ``usage.collection_reconciled``
-# marker appended after the real facts are durably recorded:
-#
-# * preconditions (fail closed): the Attempt is TERMINAL, its canonical
-#   ``usage.collection_requested`` is intact, and exactly one
-#   ``usage.collection_finalized`` marker exists for it with
-#   ``status == "unavailable"`` — an exact or not_applicable seal is never
-#   superseded, and a missing marker is never invented;
-# * success path (one transaction, nothing invented): re-observe the ledger
-#   through the SAME identity/observation pipeline as collection; on an
-#   available ledger emit the idempotent session binding, durably record the
-#   real :class:`teamcraft.usage.UsageRecord` via ``usage.record_usage``,
-#   then append the reconciled marker carrying the exact
-#   status/binding/usage/ledger/record digests and the operator audit;
-# * idempotency: the marker's event id is derived from
-#   ``(attempt_id, ledger digest)``, and an already-valid reconciled marker
-#   is re-verified against the durable events and replayed — a second run
-#   never appends a second marker; a conflicting one fails closed;
-# * still unavailable: the honest reason is returned and NOTHING is written
-#   — no zero, no fabricated tokens, no fake success.
-# ---------------------------------------------------------------------------
-
-#: Identity fields a reconciled marker must carry to be replayable.
+# Identity fields a reconciled marker must carry to be replayable.
 _RECONCILE_ID_FIELDS = ("harness", "native_session_id", "binding_event_id",
                         "ledger_digest", "usage_id", "record_digest")
 
@@ -2383,12 +2164,7 @@ def _unavailable_result(attempt_id: str, reason_code: str) -> dict[str, Any]:
 
 def _finalized_marker(conn: storage.TeamCraftConnection, project_id: str,
                       attempt: domain.Attempt) -> tuple[str, dict] | None:
-    """The one ``usage.collection_finalized`` marker of an Attempt, or None.
-
-    Fail closed: duplicate markers or malformed payloads raise
-    :class:`ConflictError`; a marker is returned only after its scope
-    (task/attempt envelope and payload identity) verifies.
-    """
+    """The one ``usage.collection_finalized`` marker of an Attempt, or None."""
 
     rows = conn.execute(
         "SELECT event_id,task_id,payload_json FROM events "
@@ -2411,14 +2187,7 @@ def _finalized_marker(conn: storage.TeamCraftConnection, project_id: str,
 
 def _reconcilable_attempt(conn: storage.TeamCraftConnection, project_id: str,
                           attempt_id: str) -> tuple[domain.Attempt, tuple[str, dict]]:
-    """Validate the reconcile preconditions; return ``(attempt, marker)``.
-
-    * the Attempt exists in the project and is TERMINAL (its canonical
-      ``usage.collection_requested`` must be intact — :func:`_request`);
-    * exactly one ``usage.collection_finalized`` marker exists and it sealed
-      ``unavailable``: reconciliation never rewrites an exact or
-      not_applicable seal, and never invents a collection that never ran.
-    """
+    """Validate the reconcile preconditions; return ``(attempt, marker)``."""
 
     attempt = _request(conn, project_id, attempt_id)
     marker = _finalized_marker(conn, project_id, attempt)
@@ -2434,12 +2203,7 @@ def _reconcilable_attempt(conn: storage.TeamCraftConnection, project_id: str,
 
 def _reconciled_marker(conn: storage.TeamCraftConnection, project_id: str,
                        attempt: domain.Attempt) -> tuple[str, dict] | None:
-    """The one ``usage.collection_reconciled`` marker of an Attempt, or None.
-
-    Strictly validated: malformed payloads, duplicates, or scope errors raise
-    :class:`ConflictError` — a damaged supersession fact is never replayed
-    as success.
-    """
+    """The one ``usage.collection_reconciled`` marker of an Attempt, or None."""
 
     rows = conn.execute(
         "SELECT event_id,task_id,payload_json FROM events "
@@ -2464,14 +2228,7 @@ def _reconciled_marker(conn: storage.TeamCraftConnection, project_id: str,
 def _resolve_reconciled(conn: storage.TeamCraftConnection, project_id: str,
                         attempt: domain.Attempt, marker_event_id: str,
                         marker: dict, finalized_event_id: str) -> dict[str, Any]:
-    """Re-verify a stored reconciled marker against the durable events.
-
-    Returns the projected result (``replayed=True``) only when the marker
-    still supersedes ``finalized_event_id`` and its binding/usage/ledger
-    digests resolve to the very same facts; ANY mismatch raises
-    :class:`ConflictError` — a supersession that no longer verifies is
-    never served as success.
-    """
+    """Re-verify a stored reconciled marker against the durable events."""
 
     def conflict() -> ConflictError:
         return ConflictError("conflicting usage.collection_reconciled marker")
@@ -2545,20 +2302,7 @@ def reconcile_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
                              attempt_id: str, *, sessions_root: Path,
                              actor: str, reason: str,
                              clock: Clock | None = None) -> dict[str, Any]:
-    """Safely re-collect usage for one terminal Attempt finalized unavailable.
-
-    Append-only by construction: the existing ``usage.collection_finalized``
-    marker is never updated or deleted.  On success the real ledger record
-    is durably stored (:func:`teamcraft.usage.record_usage`), the session
-    binding is emitted idempotently (:func:`emit_session_binding`), and a
-    validated ``usage.collection_reconciled`` marker is appended carrying
-    the exact status/binding/usage/ledger/record digests plus the operator
-    audit.  Replaying a completed reconcile re-verifies and returns the
-    stored marker (``replayed=True``) without appending; a conflicting or
-    malformed marker fails closed.  While the ledger is still unavailable
-    the honest reason is returned and NOTHING is written — unknown stays
-    unknown, never zero.
-    """
+    """Safely re-collect usage for one terminal Attempt finalized unavailable."""
 
     if conn.in_transaction:
         raise ValidationError("reconcile requires committed state")
@@ -2568,8 +2312,7 @@ def reconcile_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
     attempt, (finalized_event_id, finalized) = _reconcilable_attempt(
         conn, project_id, attempt_id)
 
-    # An existing validated reconciled marker IS the idempotent replay:
-    # re-verify it against the durable events and report it, never append.
+    # An existing validated reconciled marker IS the idempotent replay: re-verify it against the durable events and report it, never append.
     existing = _reconciled_marker(conn, project_id, attempt)
     if existing is not None:
         return _resolve_reconciled(conn, project_id, attempt, existing[0],
@@ -2590,8 +2333,7 @@ def reconcile_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
         except ValidationError:
             unavailable = "ledger_invalid"
     if record is None or unavailable:
-        # Still unavailable: report the honest reason.  Nothing is appended
-        # and no quantity is invented — an unavailable ledger stays NULL.
+        # Still unavailable: report the honest reason.
         return _unavailable_result(attempt_id, unavailable or "ledger_invalid")
 
     with storage.transaction(conn):
@@ -2605,8 +2347,7 @@ def reconcile_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
         if current.reason == "native_pending":
             raise CollectionPending("worker native identity is still being observed")
         if current.reason or current != identity:
-            # The identity drifted under the observation: refuse without
-            # writing rather than seal facts for a session that moved.
+            # The identity drifted under the observation: refuse without writing rather than seal facts for a session that moved.
             return _unavailable_result(attempt_id,
                                        current.reason or "ambiguous_session")
         if _binding_conflict(conn, project_id, attempt, current, ledger):
@@ -2666,12 +2407,7 @@ def reconcile_terminal_usage(conn: storage.TeamCraftConnection, project_id: str,
 
 def _unreconciled_unavailable_attempts(conn: storage.TeamCraftConnection,
                                        project_id: str) -> list[str]:
-    """Terminal Attempts finalized unavailable and not yet reconciled.
-
-    Deterministic order (Attempt id); an Attempt with a reconciled marker
-    has already left this candidate set, which is what makes the
-    project-scoped replay idempotent.
-    """
+    """Terminal Attempts finalized unavailable and not yet reconciled."""
 
     placeholders = ",".join("?" for _ in domain.TERMINAL_ATTEMPT_STATUSES)
     rows = conn.execute(
@@ -2692,13 +2428,7 @@ def reconcile_unavailable_attempts(conn: storage.TeamCraftConnection,
                                    actor: str, reason: str,
                                    clock: Clock | None = None,
                                    limit: int = 32) -> tuple[dict[str, Any], ...]:
-    """Project-scoped reconcile over every finalized-unavailable Attempt.
-
-    Deterministic idempotent replay: already-reconciled Attempts are not
-    candidates, and re-running the driver appends nothing new.  A still-open
-    native observation window is reported as ``pending`` and skipped, never
-    forced; other refusals propagate.
-    """
+    """Project-scoped reconcile over every finalized-unavailable Attempt."""
 
     if conn.in_transaction:
         raise ValidationError("reconcile requires committed state")

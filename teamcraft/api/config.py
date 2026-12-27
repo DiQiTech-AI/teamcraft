@@ -1,13 +1,4 @@
-"""API server configuration boundaries (M3-01).
-
-The security-relevant defaults live here so every entry point agrees on them:
-
-* the server binds ``127.0.0.1`` unless a non-loopback bind is *explicitly*
-  requested AND explicitly acknowledged (PLAN §9.2-1: localhost is not a
-  trust boundary, external exposure needs deliberate opt-in);
-* the session token file lives inside the project-local ``.teamcraft`` runtime
-  directory with owner-only permissions.
-"""
+"""API server configuration boundaries."""
 
 from __future__ import annotations
 
@@ -44,12 +35,7 @@ class ApiConfig:
     static_root: Path | None = None
 
     def validate(self) -> ApiConfig:
-        """Return self when every value is inside its allowed range.
-
-        Raises:
-            ConfigurationError: host/port invalid, or a non-loopback bind is
-                requested without ``allow_non_loopback``.
-        """
+        """Return self when every value is inside its allowed range."""
 
         host = (self.host or "").strip()
         if not host:
@@ -77,12 +63,7 @@ class ApiConfig:
 
 
 def is_loopback_host(host: str) -> bool:
-    """True for addresses that only ever reach this machine.
-
-    ``localhost`` is accepted as the canonical name; every other name or IP is
-    treated as *not* loopback so a bind to a outward-facing interface must go
-    through the explicit acknowledgement path.
-    """
+    """True for addresses that only ever reach this machine."""
 
     candidate = (host or "").strip().lower()
     if not candidate:
@@ -122,12 +103,7 @@ def load_api_config(
     extra_origins: tuple[str, ...] = (),
     static_root: str | os.PathLike[str] | None = None,
 ) -> ApiConfig:
-    """Resolve API config with explicit argument > environment > default.
-
-    The host default is loopback; ``TEAMCRAFT_API_HOST`` can point elsewhere
-    but still needs ``allow_non_loopback`` (or ``TEAMCRAFT_API_ALLOW_NON_LOOPBACK``)
-    to actually take effect.
-    """
+    """Resolve API config with explicit argument > environment > default."""
 
     environment = os.environ if environ is None else environ
     resolved_host = host or environment.get(API_HOST_ENV) or DEFAULT_HOST

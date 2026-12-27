@@ -1,162 +1,4 @@
-"""M3-04 controlled Command API (mounted on the M3-01 guarded app).
-
-Roadmap mapping (doc/TEAMCRAFT_2_0_M0_REVIEW.md §9.3 M3-04): every operation
-below is an adapter over an EXISTING Core interface — this module adds no new
-state machine, table, or transition anywhere; it only translates HTTP into the
-approved Core calls and back:
-
-==========================================  ==========================================
-M3-04 operation                            Core interface used
-==========================================  ==========================================
-Task create                                ``domain.create_task``
-Task edit (title/description/risk)        ``domain.update_task``
-Task priority update                       ``domain.update_task(priority=...)``
-Task query                                 M3-02 ``QueryService`` (same app)
-DAG dependency add / remove               ``domain.add_dependency`` /
-                                         ``domain.remove_dependency``
-Task cancel, attempt-free                 ``domain.apply_task_event(user_cancel)``
-Task cancel with occupying Attempt,       ``recovery.request_action``
-wait, reconcile                          (durable ``recovery.*`` Commands)
-Task pause / resume                       ``domain.pause_task`` /
-                                         ``domain.resume_task`` (durable
-                                         ``tasks.paused`` dispatch gate)
-Execution-policy update                   ``domain.set_execution_policy``
-                                         (delivery/router/verifier/timeout/
-                                         max_attempts persisted under CAS)
-Scheduler pause / resume                  ``scheduler.pause_schedule`` /
-                                         ``scheduler.resume_schedule``
-                                         (durable control row consulted by
-                                         every planning snapshot)
-Retry approval                            ``recovery.approve_retry`` under a
-                                         short API-held lease
-Legacy missing-report disposition         ``recovery.disposition_legacy_missing_report``
-                                         under a short API-held lease; never
-                                         completes or rewrites the Attempt
-Approval decision (accept/reject)        ``verification.decide_approval``
-                                         under a short API-held lease
-Manual CEO Wake request                   ``wake.request_ceo_attention``
-                                         (durable intent only: Command +
-                                         ``ceo.wake_requested`` Event)
-Command status read                        ``commands.get_command``
-Scheduler pause-state read                 ``scheduler.scheduler_state``
-==========================================  ==========================================
-
-Three execution tiers, all durable through the M1-05 Command Service
-(:mod:`teamcraft.commands` — the ONLY place commands are written):
-
-* **Synchronous local transitions** (create/edit/dependency/pause/resume/
-  policy/cancel-attempt-free/scheduler pause-resume): the whole unit —
-  command ``submit -> claim`` + the Core state transition + ``confirm`` —
-  runs inside ONE :func:`teamcraft.storage.transaction`, so a refused effect
-  (version conflict, cycle, illegal transition) rolls the command row back
-  with it: refusals leave NOTHING behind, accepted writes leave Command +
-  domain rows + linked events as one atomic audit unit (the same envelope
-  :func:`teamcraft.verification.configure_verifier` uses).  Success returns
-  200/201 with ``execution: applied``.
-
-* **Lease-fenced approvals** (retry approval, verification approval): the
-  adapter acquires the project Leader lease through the normal
-  :func:`teamcraft.leader.acquire_or_renew` protocol under holder
-  ``teamcraft-api``, applies ``recovery.approve_retry`` /
-  ``verification.decide_approval``, and releases — participating in fencing
-  rather than bypassing it.  While another holder (e.g. the runtime
-  scheduler) holds the lease these routes fail 409 ``LEADER_BUSY`` and
-  write nothing; Core keeps every invariant (live-lease validation,
-  occupying-attempt and attempt-cap checks, latest-Verification binding,
-  scout-only acceptance, per-verification decision dedupe).
-
-* **Recorded async intents** (cancel/wait/reconcile of a live Attempt via
-  ``recovery.request_action``; CEO Wake request via
-  ``wake.request_ceo_attention``): the API persists the durable Command
-  (state ``pending``; the Wake request additionally its linked Event) and
-  returns ``202``.  Stopping an occupied process and sending prompts belong
-  to the fenced scheduler/runtime executor (M2-02/M2-08/M2-09); this
-  surface never calls ``wake.admit_pending_wake``, ``wake.ingest_events``,
-  ``domain.create_attempt`` or ``verification.run_verification``, so it
-  physically cannot deliver a prompt, reserve an attempt, or bypass the
-  Leader.  Recorded intents cannot stay invisible forever: ``Scheduler.tick``
-  runs ``commands.sweep_stale_commands`` so every due/invalidated PENDING
-  Command transitions to EXPIRED with its own audit event, and every
-  returned command id stays readable at ``GET /commands/{command_id}``.
-  The manual CEO Wake request deliberately only QUEUES: the
-  ``ceo.wake_requested`` Event kind is not on the wake-ingestion ignore
-  list, so the next fenced scheduler tick folds it into an ordinary merged
-  Wake candidate — the only path to a prompt, gated by CEO initialization
-  and lease fencing exactly like every automated Wake.
-
-M4-04 (phase C) adds the local-only Commit/Diff delivery tier on top of the
-same guards, adapters over :mod:`teamcraft.delivery` — again NO new state
-machine here, HTTP translates to exactly these Core calls:
-
-==========================================  ==========================================
-M4-04 operation                            Core interface used
-==========================================  ==========================================
-Fenced idempotent Commit creation          ``delivery.create_local_commit``
-(durable Command BEFORE any Git effect,     (lease-fenced; Git effect is
-full Diff Gate + identity proof first)     Core-built plumbing only)
-Commit receipt reconciliation              ``delivery.reconcile_commit_receipt``
-(adopts an existing commit Git proves,     (settles running/unknown
-or expires it when Git shows nothing)      ``delivery.local_commit`` Commands)
-Ship-evidence recording                    ``delivery.record_ship_evidence``
-(complete base→Commit diff digest +        (verifier/config currency pinned)
-artifact, verifier bindings, policy)
-Exact Commit/branch local-only             ``delivery.approve_local_delivery``
-accept/reject (accept must echo the        (CAS verifying→done through the
-bound commit_sha AND branch; DONE)        durable-fact domain gate)
-Current evidence reads                     see ``teamcraft.api.query``
-(commit/ship/approval + bounded           (ro channel over the same store)
-complete diff artifact)
-==========================================  ==========================================
-
-M4-04 hard rules, mirroring the M3-04 envelope: every write still requires
-``Idempotency-Key`` (delivery keys are additionally capped at Core's 200-char
-bound so a refusal never lands mid-flow) and, where the operation binds Task
-evidence, ``expected_task_version``; fresh submissions gate against the live
-Task version BEFORE any effect and replays/settled evidence keep converging
-after the world moved on (nothing new is written).  API clients can NEVER
-provide arbitrary Git argv, a repository/worktree path, an artifact root, or a
-shell: the request models are ``extra="forbid"`` and every request field is an
-opaque id/digest/plain-text within fixed caps.  M4-04 local-only delivery uses
-Core's audited runner (``FORBIDDEN_GIT_VERBS``), so push/merge/reset/clean and
-friends never appear in that flow.  The M4-05 direct-PR routes below use the
-separate bounded GitHub adapter: they may push only the registered Attempt
-branch and refuse protected head branches such as ``main`` and ``master``.
-Commit-scoped reconcile is anchored to the Command
-row's own state machine (an already-settled Command replays its resolution),
-and the three delivery Command kinds plus their durable evidence events make
-every effect traceable via ``GET /commands/{command_id}``.  The pre-existing
-``POST /verifications/{id}/approvals`` (report-only/scout approval) is
-retained unchanged; local-only acceptance is a SEPARATE exact-echo route.
-Direct-PR prepare/sync/approval/merge/reconcile are exposed separately by the
-M4-05 routes below; M4-04 ship evidence remains ``local_only``-only.
-
-Hard rules pinned here (M0 review M3-04 row; PLAN §8.5):
-
-* every write requires the ``Idempotency-Key`` header (uniform 422 refusal
-  when missing/blank/oversized) and, where the operation binds a Task, an
-  ``expected_version``;
-* retries under the same key + identical request replay the stored Command
-  (same ids, ``X-Idempotent-Replay: true``) and write nothing new; the same
-  key with any different content raises through
-  :class:`teamcraft.errors.IdempotencyConflictError` -> 409 with the existing
-  command id;
-* stale Task/evidence versions -> 409 (Core ``VersionConflictError`` or the
-  claim-time evidence re-check ``EVIDENCE_STALE``); a Task version bump
-  atomically expires PENDING commands bound to the older version
-  (``domain._cas_task`` -> ``invalidate_stale_commands_for_task``), so
-  critical edits either run against current evidence or leave queued
-  side-effects dead — old evidence can never fire;
-* dependency cycles -> 409 with the concrete closed ``cycle`` path
-  (:class:`teamcraft.errors.DependencyCycleError`);
-* errors keep the uniform M3-01 shape ``{code,message,details,request_id}``
-  and never echo raw core/SQL text; responses run through redaction;
-* the ``leader_lease`` table is touched ONLY through :mod:`teamcraft.leader`
-  primitives, and only for the approval tier (short-lived acquire + release
-  under the API's own holder id): no route can steal, renew, or release
-  another holder's live lease, and lease contention surfaces as 409
-  ``LEADER_BUSY`` instead of an unfenced write (pinned by
-  ``tests/test_api_m304.py``).
-"""
+"""Controlled Command API."""
 
 from __future__ import annotations
 
@@ -209,9 +51,9 @@ from .query import (
 )
 from .redaction import redact_value
 
-#: Header mandated for every write (PLAN §8.5).
+# Header mandated for every write.
 IDEMPOTENCY_HEADER = "Idempotency-Key"
-#: Replayed responses carry this so clients can distinguish a reuse.
+# Replayed responses carry this so clients can distinguish a reuse.
 REPLAY_HEADER = "X-Idempotent-Replay"
 
 MAX_IDEMPOTENCY_KEY_LENGTH = commands_core.MAX_IDEMPOTENCY_KEY_LENGTH  # 256
@@ -222,22 +64,10 @@ MAX_ITEM_BYTES = 512
 MAX_ACTOR_BYTES = 1024
 MAX_REASON_BYTES = 1024
 MAX_LIST_ITEMS = 64
-#: Bounded outer HTTP body cap for milestone plan import/preview (~2.1 MiB):
-#: ensures a valid 1 MiB UTF-8 ``raw_json`` wrapped and escaped inside
-#: ``{"raw_json":"...","sync_status":false}`` is never rejected spuriously,
-#: while oversized payloads are aborted during streaming before full buffering.
-#: Decoded ``raw_json`` is still checked against the exact 1_048_576-byte cap
-#: by ``milestone_sync.parse_milestone_plan_text``.
+# Bounded outer HTTP body cap for milestone plan import/preview (~2.1 MiB).
 _MAX_MILESTONE_IMPORT_BODY_BYTES = 2_200_000
 
-#: Canonical command kinds owned by this surface.  ``recovery.retry_approved``
-#: and ``verification.approval`` are the exact kinds :mod:`teamcraft.recovery`
-#: / :mod:`teamcraft.verification` write when the API applies the Core
-#: transition under its own short lease.  ``task.*``/``scheduler.*`` submission
-#: events are ignored by ``wake`` ingestion, so command traffic can never fan
-#: out into a Wake storm; ``ceo.wake_requested`` is deliberately NOT ignored —
-#: it is the only path that turns a manual CEO request into a Wake candidate
-#: on the next fenced tick.
+# Canonical command kinds owned by this surface.
 KIND_TASK_CREATE = "task.create"
 KIND_TASK_UPDATE = "task.update"
 KIND_TASK_DEPENDENCY_ADD = "task.dependency_add"
@@ -257,39 +87,32 @@ KIND_MILESTONE_ASSIGN = "project.milestone.assign"
 KIND_MILESTONE_UNASSIGN = "project.milestone.unassign"
 KIND_MILESTONE_IMPORT = "project.milestone.import"
 
-#: Holder id for the short-lived lease the approval-tier routes acquire
-#: through the normal Leader protocol (never steals a live lease).
+# Holder id for the short-lived lease the approval-tier routes acquire through the normal Leader protocol (never steals a live lease).
 API_LEASE_HOLDER = "teamcraft-api"
 API_LEASE_TTL_SECONDS = 10
 
-#: Actions accepted by POST /tasks/{task_id}/commands.
+# Actions accepted by POST /tasks/{task_id}/commands.
 TASK_COMMAND_ACTIONS = frozenset(
     {"pause", "resume", "cancel", "retry", "wait", "reconcile",
      "legacy_incomplete", "human_reconcile"}
 )
-#: Actions recorded through ``recovery.request_action`` (attempt-scoped).
+# Actions recorded through ``recovery.request_action`` (attempt-scoped).
 _RECOVERY_PASSTHROUGH_ACTIONS = frozenset({"cancel", "wait", "reconcile"})
 
 APPROVAL_DECISIONS = frozenset({"accept", "reject"})
 CEO_ACTIONS = frozenset({"request_processing"})
 TASK_STATUSES_TERMINAL = domain.TERMINAL_TASK_STATUSES
 
-#: M4-04: :mod:`teamcraft.delivery` enforces a tighter idempotency-key bound
-#: than the generic M3-04 header rule; refuse oversized keys at the edge so
-#: the request never dies mid-flow inside Core.
+# :mod:`teamcraft.delivery` enforces a tighter idempotency-key bound than the generic M3-04 header rule.
 MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH = 200
-#: Commit-message cap at the API edge (Core additionally enforces its own cap
-#: and refuses blank text; the edge check just keeps the failure uniform).
+# Commit-message cap at the API edge (Core additionally enforces its own cap and refuses blank text.
 MAX_COMMIT_MESSAGE_BYTES = 1024
-#: Approval echo shape: exactly a lowercase Git commit digest (SHA-1/SHA-256).
-#: The authoritative check is the equality against the bound evidence commit
-#: inside Core; this is only the well-formedness gate.
+# Approval echo shape: exactly a lowercase Git commit digest (SHA-1/SHA-256).
 _COMMIT_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
-#: Branch echo cap (no whitespace; Core re-pins the exact bound branch).
+# Branch echo cap (no whitespace; Core re-pins the exact bound branch).
 MAX_BRANCH_BYTES = 256
 
-#: Generic, uniform failure texts (identical across all routes; identifiers
-#: ride only in structured ``details``).
+# Generic, uniform failure texts (identical across all routes; identifiers ride only in structured ``details``).
 _NOT_FOUND_MESSAGE = "The requested resource does not exist."
 _INVALID_COMMAND_MESSAGE = "The command parameters are invalid."
 _IDEMPOTENCY_REQUIRED_MESSAGE = (
@@ -313,8 +136,7 @@ def _loads(raw: str | None) -> Any:
     try:
         return json.loads(raw)
     except (TypeError, ValueError):
-        # A stored payload is durable Core data; an unparseable value is
-        # reported as opaque rather than echoed.
+        # A stored payload is durable Core data; an unparseable value is reported as opaque rather than echoed.
         return {"unavailable": True}
 
 
@@ -385,7 +207,7 @@ def _idempotency_key(request: Request) -> str:
 
 
 def _delivery_idempotency_key(request: Request) -> str:
-    """M4-04 writes: uniform key rule tightened to Core's 200-char bound."""
+    """Writes: uniform key rule tightened to Core's 200-char bound."""
 
     key = _idempotency_key(request)
     if len(key) > MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH:
@@ -413,9 +235,7 @@ def _version(expected_version: int) -> int:
     return expected_version
 
 
-# ---------------------------------------------------------------------------
 # DTO builders (compact mirrors of the query surface for write echoes)
-# ---------------------------------------------------------------------------
 
 
 def _task_dto(task: domain.Task) -> dict[str, Any]:
@@ -447,7 +267,7 @@ def _task_dto(task: domain.Task) -> dict[str, Any]:
         "version": task.version,
         "created_at": task.created_at,
         "updated_at": task.updated_at,
-        # M3-04: durable pause gate + persisted execution policy.
+        # Durable pause gate + persisted execution policy.
         "paused": bool(task.paused),
         "execution_policy": _policy(task.execution_policy_json),
     }
@@ -494,13 +314,6 @@ def _approval_dto(approval: verification.Approval) -> dict[str, Any]:
         "created_at": approval.created_at,
         "current": bool(approval.current),
     }
-
-
-# ---------------------------------------------------------------------------
-# Request models (extra=forbid: unknown fields fail 422 uniformly, which is
-# how critical-but-unsupported edits such as ownership/max_attempts are
-# refused BEFORE any Core call — the adapter never silently drops a field)
-# ---------------------------------------------------------------------------
 
 
 class TaskCreateRequest(BaseModel):
@@ -617,17 +430,7 @@ def _milestone_import_payload_too_large() -> ApiError:
 async def _read_bounded_milestone_import_request(
     request: Request,
 ) -> MilestoneImportRequest:
-    """Stream and validate a milestone import/preview JSON body with a hard cap.
-
-    Rejects oversized requests before FastAPI buffers the full body in memory:
-    1. Rejects immediately when ``Content-Length > _MAX_MILESTONE_IMPORT_BODY_BYTES``
-       without reading any body chunk.
-    2. Streams chunks via ``request.stream()`` and aborts immediately once the
-       cumulative byte count exceeds ``_MAX_MILESTONE_IMPORT_BODY_BYTES``.
-    3. Strictly decodes UTF-8, parses a JSON object, and validates against
-       :class:`MilestoneImportRequest` (``extra="forbid"``), raising sanitized
-       422 errors without echoing raw input.
-    """
+    """Stream and validate a milestone import/preview JSON body with a hard cap."""
 
     raw_length = request.headers.get("content-length")
     if raw_length is not None:
@@ -669,15 +472,6 @@ class ApprovalDecisionRequest(BaseModel):
     actor: str = Field(min_length=1, max_length=1024)
     reason: str = Field(min_length=1, max_length=1024)
     expected_task_version: int = Field(ge=0)
-
-
-# ---------------------------------------------------------------------------
-# M4-04 delivery request models.  ``extra="forbid"`` is the injection gate:
-# there is NO field through which a client could name a Git argv verb, a
-# repository/worktree path, an artifact root, or a shell fragment — every
-# accepted field is an opaque id, a digest echo, a version pin, or bounded
-# plain text, and Core builds (and audits) every Git argv itself.
-# ---------------------------------------------------------------------------
 
 
 class DeliveryCommitRequest(BaseModel):
@@ -738,22 +532,11 @@ class DirectPrReconcileRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=1024)
 
 
-# ---------------------------------------------------------------------------
 # Command service: the only writable boundary this API uses
-# ---------------------------------------------------------------------------
 
 
 class CommandService:
-    """Durable write service behind the M3-04 Command routes.
-
-    Every mutation opens one fresh writable :class:`TeamCraftConnection` and
-    runs inside :func:`teamcraft.storage.transaction` (BEGIN IMMEDIATE +
-    schema re-check under the write lock).  A missing database file is refused
-    with a uniform 503 BEFORE connecting, so the API never creates an empty
-    store as a side effect.  No method here can touch ``leader_lease``,
-    dispatch an attempt, admit/send a Wake, or run a verifier: only the Core
-    functions named in the module docstring are called.
-    """
+    """Durable write service behind the M3-04 Command routes."""
 
     def __init__(self, database_path: str | Path) -> None:
         self._db_path = Path(database_path)
@@ -767,7 +550,7 @@ class CommandService:
     def database_path(self) -> Path:
         return self._db_path
 
-    # -- connection boundaries -------------------------------------------------
+    # Connection boundaries
 
     @contextlib.contextmanager
     def _write(self) -> Iterator[TeamCraftConnection]:
@@ -821,7 +604,7 @@ class CommandService:
         finally:
             conn.close()
 
-    # -- shared runners ----------------------------------------------------------
+    # Shared runners
 
     @staticmethod
     def _submit(
@@ -879,15 +662,7 @@ class CommandService:
     def _lease(
         self, conn: TeamCraftConnection, project_id: str
     ) -> Iterator[leader.Lease]:
-        """Short-lived API lease taken through the normal Leader protocol.
-
-        ``acquire_or_renew`` is the SAME admission primitive the runtime
-        scheduler uses: while another holder has a live lease this raises
-        :class:`teamcraft.leader.LeaderBusyError` (mapped to 409
-        ``LEADER_BUSY``) and nothing is applied.  The lease is released on
-        exit, handing authority back for the next scheduler tick; it never
-        renews or releases anyone else's lease.
-        """
+        """Short-lived API lease taken through the normal Leader protocol."""
 
         lease = scheduler.acquire_or_renew(
             conn, project_id, API_LEASE_HOLDER,
@@ -950,13 +725,7 @@ class CommandService:
     @staticmethod
     def _require_dependency_target_live(conn: TeamCraftConnection,
                                        depends_on_id: str) -> None:
-        """Existence + liveness of the upstream Task (Core re-checks both).
-
-        ``domain.add_dependency`` refuses a cancelled/failed upstream with a
-        Core ``ValidationError``; surfacing it as 409 (state conflict, not
-        malformed input) keeps the conflict semantics honest without adding
-        any new rule.
-        """
+        """Existence + liveness of the upstream Task (Core re-checks both)."""
 
         target = domain.get_task(conn, depends_on_id)  # 404 first
         if target.status in ("cancelled", "failed"):
@@ -968,7 +737,7 @@ class CommandService:
                 reason_code="DEPENDENCY_TARGET_TERMINAL",
             )
 
-    # -- synchronous local transitions ---------------------------------------------
+    # Synchronous local transitions
 
     def create_task(self, payload: TaskCreateRequest, key: str) -> tuple[int, dict[str, Any], bool]:
         project_id = _entity_id(payload.project_id, "project_id")
@@ -1017,9 +786,6 @@ class CommandService:
                     "ownership": list(payload.ownership),
                     "dependencies": list(dependencies),
                 },
-                # M3-04: create commands carry a project stamp so submitted/
-                # claimed/confirmed events are project-traceable from the
-                # first moment (the Task row may not exist yet at submit).
                 evidence={"project_id": project_id},
             )
             command, stored, replayed = self._replay_or_reuse(submission)
@@ -1128,9 +894,7 @@ class CommandService:
                 return 200, body, True
             self._require_version(task, expected_version)
             commands_core.claim_command(conn, command.id)
-            # CAS bump inside update_task IS the new evidence version; the
-            # same transaction expires PENDING commands bound to older
-            # versions (domain._cas_task -> invalidate_stale_commands_for_task).
+            # CAS bump inside update_task IS the new evidence version.
             updated = domain.update_task(
                 conn, task_id, expected_version=expected_version, **fields
             )
@@ -1346,10 +1110,7 @@ class CommandService:
                         body["task"] = _task_dto(live)
                         body["paused"] = bool(live.paused)
                     return 200, body, True
-                # Guards run only for FRESH submissions (a replay of an
-                # already-applied pause must keep succeeding even though the
-                # world moved on): optimistic version + lifecycle gate, then
-                # the enforced domain transition in the same transaction.
+                # Guards run only for FRESH submissions (a replay of an already-applied pause must keep succeeding even though the world moved on).
                 self._require_version(task, expected_version)
                 self._require_non_terminal(task, action)
                 commands_core.claim_command(conn, command.id)
@@ -1384,17 +1145,10 @@ class CommandService:
                 return 200, result, False
 
             if action == "retry":
-                # Retry is APPLIED through Core's own approval transition
-                # (recovery.approve_retry) under a short-lived API lease:
-                # occupying-attempt, attempt-cap and prior-attempt-state
-                # invariants and the retry_approved/human_reconciled task
-                # event all belong to Core; the durable Command
-                # (kind recovery.retry_approved) is written by Core under
-                # the caller's idempotency key.
+                # Retry is APPLIED through Core's own approval transition (recovery.approve_retry) under a short-lived API lease.
                 existing = self._command_by_key(conn, key)
                 if existing is None:
-                    # Version gate for FRESH submissions only (a confirmed
-                    # replay must keep succeeding).
+                    # Version gate for FRESH submissions only (a confirmed replay must keep succeeding).
                     self._require_version(task, expected_version)
                 if attempt_id is not None:
                     attempt = domain.get_attempt(conn, attempt_id)
@@ -1474,9 +1228,7 @@ class CommandService:
                 if occupying is not None and occupying.task_id != task_id:
                     raise ConflictError("cancel attempt does not belong to the task")
                 if occupying is None:
-                    # No live execution exists: cancellation is a purely local
-                    # domain transition (Core still refuses if a slot holder
-                    # appeared under the lock).
+                    # No live execution exists: cancellation is a purely local domain transition (Core still refuses if a slot holder appeared under the lock).
                     submission = self._submit(
                         conn,
                         kind=KIND_TASK_CANCEL_APPLIED,
@@ -1520,16 +1272,14 @@ class CommandService:
                         "replayed": False,
                     }
                     return 200, result, False
-                # A live attempt exists: stopping that process is external —
-                # record the durable recovery command; a fenced executor must
-                # carry it out (confirm_cancellation / resolve_unknown).
+                # A live attempt exists: stopping that process is external — record the durable recovery command.
                 return self._recovery_request(
                     conn, task, task_id, action="cancel", actor=actor,
                     reason=reason, key=key, expected_version=expected_version,
                     attempt_id=occupying.id,
                 )
 
-            # wait / reconcile: attempt-scoped recovery requests through Core.
+            # Wait / reconcile: attempt-scoped recovery requests through Core.
             return self._recovery_request(
                 conn, task, task_id, action=action, actor=actor, reason=reason,
                 key=key, expected_version=expected_version, attempt_id=attempt_id,
@@ -1548,13 +1298,7 @@ class CommandService:
         expected_version: int,
         attempt_id: str | None,
     ) -> tuple[int, dict[str, Any], bool]:
-        """Idempotent pass-through to ``recovery.request_action``.
-
-        The pre-probe exists only to label a genuine replay: the durable
-        dedupe and content-conflict checks are ``request_action``'s own
-        (same key + different content raises through Core, nothing is
-        written). The version gate applies only to FRESH submissions.
-        """
+        """Idempotent pass-through to ``recovery.request_action``."""
 
         probe = conn.execute(
             "SELECT id FROM commands WHERE idempotency_key = ?", (key,)
@@ -1629,9 +1373,7 @@ class CommandService:
                     body["task"] = _task_dto(live)
                     body["policy"] = live_execution_policy(live)
                 return 200, body, True
-            # A policy change is a critical edit: version-guard first, then
-            # the CAS persists it and (via the version bump) expires any
-            # PENDING commands bound to the older evidence.
+            # A policy change is a critical edit.
             self._require_version(task, expected_version)
             commands_core.claim_command(conn, command.id)
             updated = domain.set_execution_policy(
@@ -1658,22 +1400,12 @@ class CommandService:
             }
             return 200, result, False
 
-    # -- async intents (recorded; consumed by the fenced executor) --------------
+    # Async intents (recorded; consumed by the fenced executor)
 
     def ceo_command(
         self, payload: CeoCommandRequest, key: str
     ) -> tuple[int, dict[str, Any], bool]:
-        """Queue a durable manual CEO request; NEVER send a prompt (roadmap 3).
-
-        Writes exactly one ``ceo.wake_request`` Command (bounded TTL so the
-        intent cannot stay pending forever) plus one linked
-        ``ceo.wake_requested`` Event via
-        :func:`teamcraft.wake.request_ceo_attention`.  The Event kind is not
-        on the wake-ingestion ignore list, so the next fenced scheduler tick
-        folds it into an ordinary merged Wake candidate — admission, CEO
-        initialization and lease fencing gate delivery exactly like every
-        automated Wake.  Nothing here admits, sends, or resumes.
-        """
+        """Queue a durable manual CEO request; NEVER send a prompt."""
 
         action = payload.action.strip().lower()
         if action not in CEO_ACTIONS:
@@ -1716,9 +1448,6 @@ class CommandService:
                     raise ConflictError(
                         "CEO request task does not belong to this project"
                     )
-                # The version gate applies only to FRESH submissions (a
-                # genuine replay of an already-queued request keeps
-                # succeeding even though the Task may have moved on since).
                 if self._command_by_key(conn, key) is None:
                     self._require_version(task, bound_version)
             command, replayed = wake.request_ceo_attention(
@@ -1740,16 +1469,7 @@ class CommandService:
     def scheduler_control(
         self, action: str, payload: SchedulerControlRequest, key: str
     ) -> tuple[int, dict[str, Any], bool]:
-        """Apply a durable dispatch pause/resume through the Scheduler plane.
-
-        One transaction writes Command + control row + linked event via
-        :func:`teamcraft.scheduler.pause_schedule` / :func:`resume_schedule`;
-        every planning/dispatch snapshot afterwards consults the control row
-        and defers READY tasks with reason ``scheduler_paused`` until the
-        resume lands.  The ``leader_lease`` table is neither read nor
-        written: pausing never steals, releases, or bypasses a live Leader's
-        fencing rights — it only withholds NEW dispatch decisions.
-        """
+        """Apply a durable dispatch pause/resume through the Scheduler plane."""
 
         if action not in ("pause", "resume"):  # pragma: no cover - route-guarded
             raise ApiError(
@@ -1779,7 +1499,7 @@ class CommandService:
             }, replayed
 
     def get_scheduler_state(self, project_id: str) -> dict[str, Any]:
-        """Observable pause state (roadmap 4): lease-free read of the plane."""
+        """Observable pause state: lease-free read of the plane."""
 
         project_id = _entity_id(project_id, "project_id")
         with self._read() as conn:
@@ -1793,15 +1513,7 @@ class CommandService:
     def approval_decision(
         self, verification_id: str, payload: ApprovalDecisionRequest, key: str
     ) -> tuple[int, dict[str, Any], bool]:
-        """Apply an approval decision through ``verification.decide_approval``.
-
-        Runs under the API's own short Leader lease; Core re-validates every
-        safety invariant (live lease, latest-Verification binding, evidence
-        freshness, pass-only acceptance, scout-only acceptance, and
-        per-verification dedupe where a second, different decision under the
-        same key conflicts 409).  Contention with the runtime Leader fails
-        409 ``LEADER_BUSY`` with nothing written.
-        """
+        """Apply an approval decision through ``verification.decide_approval``."""
 
         verification_id = _entity_id(verification_id, "verification_id")
         decision = payload.decision.strip().lower()
@@ -1822,8 +1534,7 @@ class CommandService:
                 (record.id,),
             ).fetchone() is not None
             if not has_decision:
-                # Fresh decision: the caller must bind the current Task
-                # evidence; an already-recorded decision keeps replaying.
+                # Fresh decision: the caller must bind the current Task evidence; an already-recorded decision keeps replaying.
                 self._require_version(task, payload.expected_task_version)
             with self._lease(conn, task.project_id) as lease:
                 approval = verification.decide_approval(
@@ -1838,18 +1549,12 @@ class CommandService:
                 "replayed": replayed,
             }, replayed
 
-    # -- M4-04 local-only delivery (Commit/Diff evidence + exact acceptance) ------
+    # Local-only delivery (Commit/Diff evidence + exact acceptance)
 
     @staticmethod
     def _delivery_key_replay(conn: TeamCraftConnection, event_kind: str,
                              command_kind: str, key: str) -> bool:
-        """Whether ``key`` already owns the durable record of this effect.
-
-        Same probe shape Core uses for its own replay short-circuit
-        (evidence event joined to the Command it was formed under): only the
-        three delivery command kinds and their evidence event kinds are
-        consulted, read-only, inside the caller's transaction.
-        """
+        """Whether ``key`` already owns the durable record of this effect."""
 
         row = conn.execute(
             "SELECT 1 FROM events e JOIN commands c"
@@ -1862,8 +1567,7 @@ class CommandService:
     @staticmethod
     def _delivery_settled(conn: TeamCraftConnection, event_kind: str,
                          attempt_id: str) -> bool:
-        """Whether this Attempt's evidence of ``event_kind`` is already final
-        (one durable record per Attempt — any later call converges onto it)."""
+        """Whether this Attempt's evidence of ``event_kind`` is already final (one durable record per Attempt — any later call converges onto it)."""
 
         row = conn.execute(
             "SELECT 1 FROM events WHERE kind = ? AND attempt_id = ?",
@@ -1874,17 +1578,7 @@ class CommandService:
     def delivery_commit(
         self, attempt_id: str, payload: DeliveryCommitRequest, key: str
     ) -> tuple[int, dict[str, Any], bool]:
-        """Fenced, idempotent local Commit creation via Core.
-
-        Order belongs to :func:`teamcraft.delivery.create_local_commit`:
-        durable ``delivery.local_commit`` Command BEFORE any Git effect, full
-        Diff Gate + identity proof BEFORE staging, post-effect proof, fenced
-        receipt.  This adapter adds the API tier only: optimistic Task-version
-        gate for FRESH submissions (replays/settled evidence converge), the
-        API's short Leader lease, and the uniform replay labeling.  Nothing in
-        the request can influence Git: the message is bounded plain text and
-        every argv is Core-built and audited.
-        """
+        """Fenced, idempotent local Commit creation via Core."""
 
         attempt_id = _entity_id(attempt_id, "attempt_id")
         expected_version = _version(payload.expected_task_version)
@@ -1921,15 +1615,7 @@ class CommandService:
     def delivery_ship(
         self, attempt_id: str, payload: DeliveryShipRequest, key: str
     ) -> tuple[int, dict[str, Any], bool]:
-        """Record the immutable ship evidence for a ``local_only`` Attempt.
-
-        Core pins the COMPLETE base→Commit diff (digest + artifact), the
-        passing current verifier profile/config bindings, and the canonical
-        policy digest, and PROPOSES ``accept_local_commit`` — it never DONEs
-        anything (that takes the exact-echo Approval below).  Missing commit
-        evidence surfaces honestly as 404; verifier/mode refusals as 409
-        ``DELIVERY_REFUSED`` with the stable refusal kind.
-        """
+        """Record the immutable ship evidence for a ``local_only`` Attempt."""
 
         attempt_id = _entity_id(attempt_id, "attempt_id")
         expected_version = _version(payload.expected_task_version)
@@ -1959,18 +1645,7 @@ class CommandService:
     def delivery_reconcile(
         self, command_id: str, payload: DeliveryReconcileRequest, key: str
     ) -> tuple[int, dict[str, Any], bool]:
-        """Settle an interrupted Commit Command against observed Git facts.
-
-        Idempotency here is anchored to the Command row itself (Core's
-        ``reconcile_command`` only moves ``running``/``unknown`` and an
-        already-settled Command replays its resolution — replay never repeats
-        an effect): ``adopted`` when Git proves exactly one owned commit on
-        the verified base in this Attempt's identity-clean worktree,
-        ``expired`` when HEAD still equals the base, and fail-closed refusal
-        (nothing settled) for ambiguous/dirty/foreign scenes.  The
-        ``Idempotency-Key`` header stays required for uniformity with every
-        other write route.
-        """
+        """Settle an interrupted Commit Command against observed Git facts."""
 
         command_id = _entity_id(command_id, "command_id")
         actor = _text(payload.actor, "actor", required=True,
@@ -2019,17 +1694,7 @@ class CommandService:
     def delivery_approval(
         self, ship_evidence_id: str, payload: DeliveryApprovalRequest, key: str
     ) -> tuple[int, dict[str, Any], bool]:
-        """Accept/reject EXACTLY the bound Commit/branch of one ship evidence.
-
-        Acceptance must echo the evidence's own ``commit_sha`` and ``branch``
-        (a wrong or missing echo is refused; Core re-pins equality against
-        the durable evidence and re-verifies the live workspace/diff/verifier/
-        policy chain before CASing VERIFYING -> DONE through the domain
-        durable-fact gate).  A reject records the decision, leaves the Task
-        VERIFYING, and closes this evidence version — fixes arrive as a new
-        bounded Attempt.  This route never touches report-only/scout
-        approvals: those stay on ``POST /verifications/{id}/approvals``.
-        """
+        """Accept/reject EXACTLY the bound Commit/branch of one ship evidence."""
 
         ship_evidence_id = _entity_id(ship_evidence_id, "ship_evidence_id")
         decision = payload.decision.strip().lower()
@@ -2098,7 +1763,7 @@ class CommandService:
                 "replayed": replayed,
             }, replayed
 
-    # -- M4-05 direct-PR delivery ---------------------------------------------
+    # Direct-PR delivery
 
     def direct_pr_prepare(
         self, attempt_id: str, payload: DirectPrPrepareRequest, key: str
@@ -2206,7 +1871,7 @@ class CommandService:
     def direct_pr_reconcile(
         self, command_id: str, payload: DirectPrReconcileRequest, key: str
     ) -> tuple[int, dict[str, Any], bool]:
-        del key  # required uniformly at the HTTP boundary; Command is identity.
+        del key
         command_id = _entity_id(command_id, "command_id")
         actor = _text(payload.actor, "actor", required=True,
                       max_bytes=MAX_ACTOR_BYTES)
@@ -2242,7 +1907,7 @@ class CommandService:
                          "replayed": replayed})
             return 200, body, replayed
 
-    # -- reads ------------------------------------------------------------------------
+    # Reads
 
     def get_command(self, command_id: str) -> dict[str, Any]:
         command_id = _entity_id(command_id, "command_id")
@@ -2250,7 +1915,7 @@ class CommandService:
             command = commands_core.get_command(conn, command_id)
         return {"command": _command_dto(command)}
 
-    # -- Project milestones -------------------------------------------------------
+    # Project milestones
 
     def create_milestone(self, project_id: str, payload: MilestoneCreateRequest,
                          key: str) -> tuple[int, dict[str, Any], bool]:
@@ -2440,9 +2105,7 @@ class CommandService:
         return 200, body, bool(result["replayed"])
 
 
-# ---------------------------------------------------------------------------
 # Router
-# ---------------------------------------------------------------------------
 
 
 def build_command_router(
@@ -2450,29 +2113,7 @@ def build_command_router(
     *,
     secret_provider: Callable[[], Iterable[str]] = tuple,
 ) -> APIRouter:
-    """Authenticated M3-04 Command routes, mounted on the guarded M3-01 app.
-
-    Uniform failure mapping (identical body shape on every route):
-
-    * missing/blank/oversized ``Idempotency-Key``    -> 422 VALIDATION_FAILED
-    * malformed input                                 -> 422 VALIDATION_FAILED
-    * unknown entity                                 -> 404 NOT_FOUND
-    * stale Task/evidence version                   -> 409 CONFLICT
-      (details carry ``reason_code``/expected/found)
-    * idempotency key reused with different content -> 409 CONFLICT
-      (details carry ``existing_command_id``)
-    * dependency cycle                              -> 409 CONFLICT
-      (details carry the closed ``cycle`` path)
-    * illegal transition / occupied slot            -> 409 CONFLICT
-    * approval tier while the runtime holds the lease -> 409 CONFLICT
-      (details carry ``reason_code: LEADER_BUSY``)
-    * M4-04 fail-closed delivery refusal (identity/drift/unowned/empty/size/
-      verifier/policy/mode/...) -> 409 CONFLICT (details carry
-      ``reason_code: DELIVERY_REFUSED`` plus the stable ``refusal_kind``)
-    * store missing/too-new/unusable                -> 503 SERVICE_UNAVAILABLE
-
-    Responses are redacted; raw Core/SQL text never echoes back.
-    """
+    """Authenticated M3-04 Command routes, mounted on the guarded M3-01 app."""
 
     router = APIRouter(prefix="/api/v1")
 
@@ -2591,8 +2232,7 @@ def build_command_router(
                 },
             ) from None
         except leader.LeaderBusyError as exc:
-            # The runtime Leader holds the project lease: the API refuses to
-            # write rather than bypassing fencing (approval-tier routes).
+            # The runtime Leader holds the project lease: the API refuses to write rather than bypassing fencing (approval-tier routes).
             raise ApiError(
                 409, CONFLICT, _CONFLICT_MESSAGE,
                 details={
@@ -2614,13 +2254,7 @@ def build_command_router(
                 details={"reason_code": "CONFLICT"},
             ) from None
         except delivery_core.DeliveryRefusal as exc:
-            # M4-04: Core refused a local-delivery step fail-closed (nothing
-            # written, no Git effect).  That is a state conflict — not
-            # malformed input — surfaced with the stable machine tag
-            # ``refusal_kind`` (identity/unowned/dirty/empty/drift/
-            # main-branch/size/verifier/ambiguous/policy/stale/settled/mode);
-            # the raw Core message (which can name workspace paths) stays
-            # server-side.
+            # Core refused a local-delivery step fail-closed (nothing written, no Git effect).
             raise ApiError(
                 409, CONFLICT, _CONFLICT_MESSAGE,
                 details={"reason_code": "DELIVERY_REFUSED",
@@ -2647,7 +2281,7 @@ def build_command_router(
             response.headers[REPLAY_HEADER] = "true"
         return response
 
-    # -- Tasks -------------------------------------------------------------------
+    # Tasks
 
     @router.post("/tasks")
     def create_task(request: Request, payload: TaskCreateRequest) -> Any:
@@ -2692,7 +2326,7 @@ def build_command_router(
         key = _idempotency_key(request)
         return _respond(lambda: service.update_policy(task_id, payload, key))
 
-    # -- Project milestones ---------------------------------------------------
+    # Project milestones
 
     @router.post("/projects/{project_id}/milestones")
     def create_milestone(project_id: str, request: Request, payload: MilestoneCreateRequest) -> Any:
@@ -2728,7 +2362,7 @@ def build_command_router(
             )
         )
 
-    # -- CEO / scheduler / approvals ----------------------------------------------
+    # CEO / scheduler / approvals
 
     @router.post("/ceo/commands")
     def ceo_command(request: Request, payload: CeoCommandRequest) -> Any:
@@ -2760,15 +2394,6 @@ def build_command_router(
             lambda: service.approval_decision(verification_id, payload, key)
         )
 
-    # -- M4-04 local-only delivery (Commit/Diff evidence + exact acceptance) ----
-    #
-    # ``report_only`` keeps its existing approval home above
-    # (``/verifications/{id}/approvals`` unchanged); these routes add ONLY
-    # the local-only Commit/Diff chain.  Core still forms this ship evidence
-    # exclusively for ``delivery=local_only``.  The separate M4-05 routes
-    # below own direct-PR prepare/sync/approval/merge/reconcile; their bounded
-    # push targets only the registered Attempt branch and refuses protected
-    # head branches such as ``main`` and ``master``.
 
     @router.post("/attempts/{attempt_id}/delivery/commit")
     def delivery_commit(
@@ -2800,7 +2425,7 @@ def build_command_router(
         return _respond(
             lambda: service.delivery_approval(ship_evidence_id, payload, key))
 
-    # -- M4-05 direct-PR delivery -----------------------------------------------
+    # Direct-PR delivery
 
     @router.post("/attempts/{attempt_id}/delivery/pr")
     def direct_pr_prepare(
@@ -2839,7 +2464,7 @@ def build_command_router(
         return _respond(
             lambda: service.direct_pr_reconcile(command_id, payload, key))
 
-    # -- Command status ------------------------------------------------------------
+    # Command status
 
     @router.get("/commands/{command_id}")
     def get_command(command_id: str) -> Any:

@@ -1,33 +1,4 @@
-"""M1-07 minimal single-machine Leader lease/fencing over SQLite.
-
-Accepted M0 Review requires that runtime admission and stale-leader write
-rejection do NOT rest on ``claim_command`` alone: a command claim orders one
-command's execution, but it does not make its holder a unique Leader whose
-later writes may be trusted.  This module provides the missing piece as a
-purely local, transactional lease on the same ``teamcraft.db``:
-
-* ``leader_lease`` (schema v4) holds at most one live holder per scope with a
-  monotonically increasing ``epoch`` (never reused, even across process
-  crashes and rollbacks; a released lease leaves its row behind permanently —
-  release is a state transition, never history deletion);
-* admission is transactional (``BEGIN IMMEDIATE``): exactly one concurrent
-  acquirer wins; a live unexpired lease held by another holder is refused;
-* stale-leader write rejection: every guarded mutation re-verifies
-  ``(scope, holder, epoch, not expired)`` INSIDE its own write transaction.
-  An old leader whose lease expired or was re-acquired by someone else can
-  therefore never commit a success write;
-* an expired lease is NOT authority: reacquisition bumps the epoch, so any
-  in-flight work from the previous epoch fails its guard at commit time.
-  That is exactly the "external call returns after the lease was lost" case:
-  the caller must not commit success and instead records the command as
-  UNKNOWN requiring reconciliation (see ``runtime_adapter``).
-
-Deliberate scope limits (CEO M1-07 gate D): single machine, local SQLite only,
-NO background service, no clock synchronized across hosts.  Clock source is
-injectable for tests.  Leases guard AUTHORITATIVE commits; the flock-style
-operation locks in ``teamctl`` remain only as cheap entry serialization and
-are not a source of truth.
-"""
+"""Minimal single-machine Leader lease/fencing over SQLite."""
 
 from __future__ import annotations
 
@@ -43,14 +14,7 @@ from .storage import TeamCraftConnection, transaction
 
 @contextlib.contextmanager
 def _tx(conn: TeamCraftConnection) -> Iterator[TeamCraftConnection]:
-    """Durability gate composed with any outer open transaction.
-
-    Mirrors :func:`teamcraft.domain._tx`: when the caller already holds a
-    transaction (e.g. :class:`teamcraft.runtime_adapter.RuntimeCore` bundling
-    lease checks with state writes), this joins it instead of nesting a
-    ``BEGIN`` SQLite forbids; standalone calls open their own IMMEDIATE
-    transaction exactly as before.
-    """
+    """Durability gate composed with any outer open transaction."""
 
     if conn.in_transaction:
         yield conn
@@ -131,7 +95,7 @@ def _parse_iso(value: str) -> datetime:
 def _is_expired(expires_at: str, now: str) -> bool:
     try:
         return _parse_iso(expires_at) <= _parse_iso(now)
-    except ValueError as exc:  # unparsable lease row is corrupt: fail closed
+    except ValueError as exc:  # Unparsable lease row is corrupt: fail closed
         raise ValidationError(f"leader lease carries unparsable expiry: {exc}") from exc
 
 
@@ -151,16 +115,7 @@ def acquire_or_renew(
     ttl_seconds: int,
     clock: Clock | None = None,
 ) -> Lease:
-    """Admission for ``scope``: take a new lease or renew our own.
-
-    New acquisition (no row, a permanently retained ``released`` row, an
-    expired held row, or our own expired row) bumps ``epoch`` by one —
-    epochs are monotonic and never reused, because released rows are
-    retained forever, so a zombie from any previous epoch can always be
-    detected.  Renewal by the same holder of a live unexpired lease keeps
-    the epoch and extends the deadline.  A live unexpired held row owned by
-    another holder raises :class:`LeaderBusyError`.
-    """
+    """Admission for ``scope``: take a new lease or renew our own."""
 
     if not scope.strip():
         raise ValidationError("lease scope must not be empty")
@@ -215,15 +170,7 @@ def acquire_or_renew(
 def release(conn: TeamCraftConnection, scope: str, holder_id: str,
             *, epoch: int | None = None,
             clock: Clock | None = None) -> bool:
-    """Release our own lease (matching holder, and epoch when given).
-
-    The row is RETAINED (``state='released'``): epoch history is durable and
-    the next acquisition of this scope therefore continues the monotonic
-    sequence instead of restarting at 1.  Releasing a lease that is already
-    released is an idempotent ``True``; releasing a lease held by someone
-    else (or at a stale epoch) is a ``False`` no-op that never touches the
-    live lease.
-    """
+    """Release our own lease (matching holder, and epoch when given)."""
 
     with _tx(conn):
         row = _read_row(conn, scope)
@@ -267,13 +214,7 @@ def lease_is_current(conn: TeamCraftConnection, lease: Lease,
 
 def require_lease(conn: TeamCraftConnection, lease: Lease,
                   *, clock: Clock | None = None) -> None:
-    """Guard for authoritative writes; MUST run inside the write transaction.
-
-    Raises :class:`StaleLeaderError` when the lease row no longer matches this
-    holder/epoch, has been released, or has expired — the caller's
-    transaction must then be aborted (or converted into an UNKNOWN
-    recording).
-    """
+    """Guard for authoritative writes; MUST run inside the write transaction."""
 
     now = _now_iso(clock)
     row = _read_row(conn, lease.scope)

@@ -1,76 +1,4 @@
-"""M4-02 Worktree lifecycle (M0 review §9.4 M4-02).
-
-Bounded question this module answers, fail-closed:
-
-    "For one writable Attempt, where is ITS isolated Git workspace — which
-    branch, at which path, against which verified base — and is that identity
-    still exactly the one we recorded? When (and only when) may the lifecycle
-    advance ALLOCATED -> CLEANABLE without ever risking a dirty, unmerged, or
-    foreign workspace?"
-
-Design decisions pinned here:
-
-* **Namespaced resources.** Every writable Attempt gets its own directory
-  ``<repo>/.teamcraft/worktrees/<attempt-id>`` and its own branch
-  ``tc/<task-id>/<attempt-id>`` (roadmap naming).  Two Attempts therefore can
-  never share a path or a branch, and the ``.teamcraft/`` namespace keeps the
-  project repository's own status clean (it is the runtime directory the
-  project's ``.gitignore`` already excludes).
-* **Durable identity BEFORE the effect.** The allocation is persisted as an
-  immutable ``events`` row (kind ``worktree_allocated``, deterministic
-  ``event_id`` = SHA-256 of the Attempt ID, so the v1 ``events.event_id``
-  UNIQUE constraint caps each Attempt at exactly ONE allocation record at the
-  database level).  The lifecycle marker ``worktree_cleanable`` is the same
-  one-slot-per-Attempt pattern.  No new table and no schema bump: the v3
-  append-only triggers make both records permanent, and M4-01's evidence
-  plumbing supplies the verified base SHA.  Deliberate consequence: a failure
-  AFTER allocation (git effect, marker write, or process crash) leaves the
-  durable record and any on-disk workspace exactly as they were — nothing here
-  ever deletes or rolls back a workspace.
-* **Exact-identity restart adoption.**  :func:`claim_worktree` adopts a
-  workspace ONLY when every recorded coordinate matches live Git: the path is
-  a registered worktree of the recorded repository, ``HEAD`` is the recorded
-  branch, and the worktree-scoped markers
-  (``teamcraft.allocationId/attemptId/taskId``) equal the recorded IDs.
-  A missing marker set is repaired only when everything else matches (our own
-  workspace with a lost config); ANY mismatch — foreign marker values, a
-  different branch, an unregistered/occupied path, a different repository —
-  raises :class:`WorktreeIdentityError` and the foreign state is preserved.
-* **Safe ALLOCATED -> CLEANABLE.**  The transition requires: the Attempt is
-  terminal (execution ended), the identity claim above passes, and the
-  workspace is COMPLETELY clean per the M4-01 collection
-  (:func:`teamcraft.workspaces.collect_workspace_state` — staged, unstaged,
-  untracked, deleted, rename endpoints).  Dirty, unmerged (``GitStateError``),
-  foreign/ambiguous, or still-running workspaces are refused and are NEVER
-  treated as cleanable.  CLEANABLE is a durable marker only: this milestone
-  deletes nothing (cleanup/deletion is M4-06).
-* **Read-only policy.**  An Attempt whose Task claims no ownership has no
-  writable territory, so it gets no worktree: allocation is refused here and
-  the routing layer (``runtime_adapter.route_member_workspace``) keeps such
-  members on the project root.
-
-Out of scope (intentionally absent): M4-03 verifier, M4-04 commit evidence,
-M4-05 GitHub PR.
-
-M4-06 (this build) consumes the CLEANABLE marker with the pieces appended at
-the bottom of this module:
-
-* :func:`detect_base_drift` compares the recorded base with the LIVE base of
-  the repository (read-only plumbing; ``merge``/``rebase`` verbs are never
-  issued anywhere in this module);
-* :func:`check_merge_conflicts` proves via ``git merge-tree`` (a purely
-  in-memory integration probe — it never touches any worktree, index or ref)
-  whether the Attempt branch integrates into the live base cleanly, conflicts,
-  fast-forwards, or is already contained;
-* :func:`finalize_cleaned_worktree` performs the ONLY deletion this package
-  ever performs: ``git worktree remove`` (never ``--force``) of the EXACT
-  recorded workspace, gated by the caller (``teamcraft.delivery``) on the
-  full CLEANABLE + delivery-DONE + evidence-complete eligibility matrix, and
-  lands a deterministic, append-only ``worktree_cleaned`` fact.  The branch
-  and every commit on it are PRESERVED (the delivery record outlives the
-  workspace); a crash between removal and the fact is adopted by reconcile,
-  so retries converge instead of repeating or lying about the effect.
-"""
+"""Worktree lifecycle."""
 
 from __future__ import annotations
 
@@ -142,25 +70,20 @@ __all__ = [
     "worktree_path_for",
 ]
 
-#: Bumped when the persisted allocation/cleanable payload semantics change
-#: incompatibly (same role as WORKSPACES_CONTRACT_VERSION plays for M4-01).
+# Bumped when the persisted allocation/cleanable payload semantics change incompatibly.
 WORKTREES_CONTRACT_VERSION = 1
 
-#: Immutable lifecycle records ride the append-only ``events`` stream.
+# Immutable lifecycle records ride the append-only ``events`` stream.
 ALLOCATED_EVENT_KIND = "worktree_allocated"
 CLEANABLE_EVENT_KIND = "worktree_cleanable"
 
-#: M4-06 durable cleanup fact (one per Attempt; deterministic event id, so
-#: replays converge onto the single record and can never duplicate it).
+# Durable cleanup fact (one per Attempt; deterministic event id, so replays converge onto the single record and can never duplicate it).
 CLEANED_EVENT_KIND = "worktree_cleaned"
 
-#: Resource namespace inside the project repository (already gitignored).
+# Resource namespace inside the project repository (already gitignored).
 WORKTREE_NAMESPACE_DIR = ".teamcraft/worktrees"
 
-#: Attempt/Task IDs are opaque entity strings by contract, but a resource
-#: name must survive filesystem paths and Git ref names.  IDs that cannot be
-#: used safely for naming are refused at THIS boundary (naming), not by the
-#: general entity-ID contract.
+# Attempt/Task IDs are opaque entity strings by contract, but a resource name must survive filesystem paths and Git ref names.
 _SAFE_NAME_RE_OK = set(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
 )
@@ -181,15 +104,7 @@ _CLEAN_PAYLOAD_FIELDS = (
 
 
 class WorktreeIdentityError(StorageError):
-    """A workspace could not be adopted as exactly the recorded identity.
-
-    ``kind`` is a stable machine tag: ``missing`` (recorded path absent),
-    ``unregistered`` (path is not a worktree of the recorded repository),
-    ``occupied`` (path holds unknown content), ``foreign`` (the workspace
-    carries identity markers for someone else), ``drift`` (branch/repo moved
-    off the recorded identity).  The refusal is fail-closed: the workspace and
-    its content are left untouched.
-    """
+    """A workspace could not be adopted as exactly the recorded identity."""
 
     def __init__(self, kind: str, message: str) -> None:
         super().__init__(message)
@@ -227,9 +142,7 @@ class WorktreeStatus:
     change_count: int | None
 
 
-# ---------------------------------------------------------------------------
 # Naming (pure)
-# ---------------------------------------------------------------------------
 
 
 def _naming_safe(entity: str, value: str) -> str:
@@ -279,9 +192,7 @@ def _cleanable_event_id(attempt_id: str) -> str:
     return "evt-wtc-" + _sha256_hex(f"worktree-cleanable|{attempt_id}")[:40]
 
 
-# ---------------------------------------------------------------------------
 # Git plumbing helpers (all fail closed via GitStateError unless stated)
-# ---------------------------------------------------------------------------
 
 
 def _git(runner: GitRunner, args: list[str], cwd: str) -> str:
@@ -315,7 +226,7 @@ def _registered_worktrees(runner: GitRunner, root: str) -> set[str]:
 def _common_dir(runner: GitRunner, cwd: str) -> str:
     out = _git(runner, ["rev-parse", "--path-format=absolute",
                         "--git-common-dir"], cwd)
-    if not os.path.isabs(out):  # defensive on ancient plumbing
+    if not os.path.isabs(out):  # Defensive on ancient plumbing
         out = os.path.join(cwd, out)
     return os.path.realpath(out)
 
@@ -325,9 +236,7 @@ def _read_marker(runner: GitRunner, path: str, key: str) -> str | None:
 
 
 def _write_markers(runner: GitRunner, path: str, allocation: "WorktreeAllocation") -> None:
-    # git requires the worktreeConfig extension before --worktree writes are
-    # allowed in a multi-worktree repository; enable it lazily (a repo without
-    # any config.worktree files behaves exactly as before).
+    # Git requires the worktreeConfig extension before --worktree writes are allowed in a multi-worktree repository.
     _git(runner, ["config", "extensions.worktreeConfig", "true"], path)
     for key, value in ((_MARKER_ALLOCATION, allocation.allocation_id),
                       (_MARKER_ATTEMPT, allocation.attempt_id),
@@ -335,9 +244,7 @@ def _write_markers(runner: GitRunner, path: str, allocation: "WorktreeAllocation
         _git(runner, ["config", "--worktree", key, value], path)
 
 
-# ---------------------------------------------------------------------------
 # Payload canonicalization / strict load
-# ---------------------------------------------------------------------------
 
 
 def _claims_payload(claims: Iterable[str]) -> tuple[list[str], str]:
@@ -405,9 +312,7 @@ def _alloc_from_row(conn: TeamCraftConnection, seq: int, event_id: str,
         raise StorageError(f"worktree allocation claims are unsafe (seq={seq}): {exc}") from exc
     if canonical != claims or payload.get("claims_digest") != digest:
         raise StorageError(f"worktree allocation claims digest mismatch (seq={seq})")
-    # Identity pinning: the recorded resource coordinates must be exactly what
-    # THIS ids-and-namespace naming derives today.  A payload that names any
-    # other branch/path/base was tampered with or predates the contract.
+    # Identity pinning: the recorded resource coordinates must be exactly what THIS ids-and-namespace naming derives today.
     if payload["branch"] != worktree_branch(payload["task_id"], payload["attempt_id"]):
         raise StorageError(f"worktree allocation branch is not the derived identity (seq={seq})")
     if payload["worktree_path"] != worktree_path_for(payload["repo_root"], payload["attempt_id"]):
@@ -440,17 +345,11 @@ def _event_row(conn: TeamCraftConnection, kind: str, attempt_id: str) -> Any:
     return rows[0] if rows else None
 
 
-# ---------------------------------------------------------------------------
 # Reads: durable lifecycle state
-# ---------------------------------------------------------------------------
 
 
 def load_allocation(conn: TeamCraftConnection, attempt_id: str) -> WorktreeAllocation | None:
-    """The durable ALLOCATED record for one Attempt, or ``None``.
-
-    Malformed/tampered payloads and duplicated records fail closed
-    (:class:`StorageError`) — never a silent pick.
-    """
+    """The durable ALLOCATED record for one Attempt, or ``None``."""
 
     require_entity_id(attempt_id)
     row = _event_row(conn, ALLOCATED_EVENT_KIND, attempt_id)
@@ -499,9 +398,7 @@ def discover_allocations(
     return out
 
 
-# ---------------------------------------------------------------------------
 # Live identity verification
-# ---------------------------------------------------------------------------
 
 
 def _verify_identity(conn: TeamCraftConnection, allocation: WorktreeAllocation,
@@ -563,8 +460,7 @@ def _verify_identity(conn: TeamCraftConnection, allocation: WorktreeAllocation,
             "never adopted, never cleanable")
     missing = tuple(sorted(set(expected) - set(present)))
     if missing and not present and repair:
-        # Everything else matches exactly (path, repo, registration, branch):
-        # our own workspace whose worktree-scoped config was lost.  Re-pin it.
+        # Everything else matches exactly (path, repo, registration, branch): our own workspace whose worktree-scoped config was lost.
         _write_markers(runner, path, allocation)
     elif missing:
         raise WorktreeIdentityError(
@@ -580,12 +476,7 @@ def validate_worktree_identity(
     *,
     run_git: GitRunner | None = None,
 ) -> WorktreeAllocation:
-    """Validate the exact recorded identity without repairing any marker.
-
-    This is the inspection-only counterpart to :func:`claim_worktree`.
-    Missing, partial, foreign, or mismatched markers are reported as identity
-    errors and no Git config, event, or database state is written.
-    """
+    """Validate the exact recorded identity without repairing any marker."""
 
     runner = run_git or _default_run_git
     allocation = require_allocation(conn, attempt_id)
@@ -596,13 +487,7 @@ def validate_worktree_identity(
 
 def claim_worktree(conn: TeamCraftConnection, attempt_id: str, *,
                    run_git: GitRunner | None = None) -> WorktreeAllocation:
-    """Restart/retry adoption of the EXACT recorded worktree identity.
-
-    Only the recorded path/branch/repo/markers are adopted; a lost marker set
-    on an otherwise exact match is repaired.  Any mismatch raises
-    :class:`WorktreeIdentityError` fail-closed, leaving the foreign state and
-    the durable record untouched.
-    """
+    """Restart/retry adoption of the EXACT recorded worktree identity."""
 
     runner = run_git or _default_run_git
     allocation = require_allocation(conn, attempt_id)
@@ -640,7 +525,7 @@ def inspect_worktree(conn: TeamCraftConnection, attempt_id: str, *,
                 workspace = collect_workspace_state(allocation.worktree_path,
                                                   run_git=runner)
             except GitStateError as exc:
-                # unmerged / unreadable git state: fail closed, never cleanable.
+                # Unmerged / unreadable git state: fail closed, never cleanable.
                 problems.append(f"git:{exc}")
             else:
                 change_count = len(workspace.changes)
@@ -650,9 +535,7 @@ def inspect_worktree(conn: TeamCraftConnection, attempt_id: str, *,
                          change_count=change_count)
 
 
-# ---------------------------------------------------------------------------
 # ALLOCATE
-# ---------------------------------------------------------------------------
 
 
 def allocate_attempt_worktree(
@@ -664,25 +547,7 @@ def allocate_attempt_worktree(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> tuple[WorktreeAllocation, bool]:
-    """Deliver the isolated worktree + branch for one writable Attempt.
-
-    Returns ``(allocation, created)``.  Re-allocation of the same Attempt
-    normally re-adopts the exact recorded identity (``created=False``).  If
-    the prior Git effect provably created no path, branch, or registration,
-    re-allocation may materialise that exact durable identity
-    (``created=True``).  The durable allocation event is committed BEFORE the
-    Git effect, so a failure after allocation preserves the durable record —
-    and any workspace already on disk — for restart discovery; this function
-    never deletes anything.
-
-    Refusals (nothing written, nothing deleted):
-    * attempt/task binding or terminal attempt -> ValidationError/Illegal;
-    * Task claims no territory (read-only Attempt) -> ValidationError
-      ``READ_ONLY_ATTEMPT_NO_WORKTREE``;
-    * M4-01 base evidence recorded and the live base moved -> ConflictError;
-    * target path registered/occupied without our record, or branch exists at
-      a different SHA -> WorktreeIdentityError/ConflictError.
-    """
+    """Deliver the isolated worktree + branch for one writable Attempt."""
 
     runner = run_git or _default_run_git
     task_id = require_entity_id(task_id)
@@ -700,8 +565,7 @@ def allocate_attempt_worktree(
             f"({attempt.status})", entity="attempt", current=attempt.status,
             event="allocate_worktree", reason_code="ATTEMPT_TERMINAL")
 
-    # Read-only policy: an Attempt with no owned territory gets no writable
-    # workspace (routing keeps such members on the project root).
+    # Read-only policy: an Attempt with no owned territory gets no writable workspace (routing keeps such members on the project root).
     evidence = load_base_evidence(conn, attempt_id)
     if evidence is not None:
         claims: tuple[str, ...] = evidence.claims
@@ -728,10 +592,6 @@ def allocate_attempt_worktree(
     existing = load_allocation(conn, attempt_id)
     if existing is not None:
         # Restart/retry normally adopts only the exact materialised identity.
-        # There is one narrower recovery shape: the durable allocation won,
-        # but ``git worktree add`` produced no branch, path, or registration.
-        # Re-run that exact effect only after proving every resource is absent
-        # and the recorded base/repository/claims still match current facts.
         if os.path.exists(existing.worktree_path):
             _verify_identity(conn, existing, runner, repair=True)
             _sync_attempt_resources(conn, attempt, existing)
@@ -833,18 +693,14 @@ def allocate_attempt_worktree(
         task_id=task_id, attempt_id=attempt_id, payload_json=payload,
         event_id=_allocation_event_id(attempt_id), clock=clock)
     if not inserted:
-        # Concurrent allocation won: adopt the winner only if it is byte-identical
-        # (append_event_idempotent already failed closed on different content),
-        # then verify the winner's workspace identity exactly.
+        # Concurrent allocation won.
         winner = _alloc_from_row(conn, event.seq, event.event_id, payload)
         _verify_identity(conn, winner, runner, repair=True)
         _sync_attempt_resources(conn, attempt, winner)
         return winner, False
 
     allocation = _alloc_from_row(conn, event.seq, event.event_id, payload)
-    # Durable record is committed.  Everything below is the Git effect: any
-    # failure from here on PRESERVES both the record and any partial workspace
-    # (never deleted, never silently retried into a different identity).
+    # Durable record is committed.
     try:
         if branch_tip is None:
             _git(runner, ["worktree", "add", path, "-b", branch, base_sha], root)
@@ -871,9 +727,7 @@ def _sync_attempt_resources(conn: TeamCraftConnection, attempt: domain.Attempt,
                                 branch=allocation.branch)
 
 
-# ---------------------------------------------------------------------------
-# ALLOCATED -> CLEANABLE (safe, durable marker; deletion is M4-06)
-# ---------------------------------------------------------------------------
+# ALLOCATED -> CLEANABLE
 
 
 def mark_worktree_cleanable(
@@ -883,21 +737,7 @@ def mark_worktree_cleanable(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> WorktreeAllocation:
-    """Safely transition one ALLOCATED worktree to CLEANABLE.
-
-    Refusals (fail-closed, nothing marked, workspace content preserved):
-    * no allocation -> NotFoundError;
-    * attempt not terminal -> IllegalTransitionError ``ATTEMPT_NOT_TERMINAL``
-      (a possibly-still-writing worker must never free its workspace);
-    * identity not exactly the recorded one -> WorktreeIdentityError
-      (foreign/ambiguous workspaces are never cleanable);
-    * ANY uncommitted change (staged/unstaged/untracked/deleted/rename
-      endpoints) -> IllegalTransitionError ``WORKTREE_DIRTY``;
-    * unmerged or unreadable git state -> GitStateError.
-
-    Already-CLEANABLE replays idempotently.  There is NO transition back and
-    NOTHING is deleted: cleanup is M4-06 and consumes this marker only.
-    """
+    """Safely transition one ALLOCATED worktree to CLEANABLE."""
 
     runner = run_git or _default_run_git
     allocation = require_allocation(conn, attempt_id)
@@ -921,8 +761,7 @@ def mark_worktree_cleanable(
                 " allocation; storage invariant broken")
         return allocation
 
-    # Exact identity first: dirty-but-foreign must report foreign, dirty-but-
-    # ours reports dirty, unmerged reports unmerged — all refusals.
+    # Exact identity first: dirty-but-foreign must report foreign, dirty-but- ours reports dirty, unmerged reports unmerged — all refusals.
     _verify_identity(conn, allocation, runner, repair=True)
     try:
         workspace = collect_workspace_state(allocation.worktree_path,
@@ -955,25 +794,21 @@ def mark_worktree_cleanable(
     return allocation
 
 
-# ---------------------------------------------------------------------------
-# M4-06 — base drift + merge-conflict detection (read-only Git probes)
-# ---------------------------------------------------------------------------
+# Base drift + merge-conflict detection (read-only Git probes)
 
-#: Merge-check statuses (stable machine vocabulary).
-MERGE_STATUS_CLEAN = "clean"              # merges without conflict (divergent)
-MERGE_STATUS_FAST_FORWARD = "fast_forward"  # branch strictly ahead of base
-MERGE_STATUS_ANCESTOR = "ancestor"      # branch content already in base
-MERGE_STATUS_EMPTY = "empty"            # branch == base; nothing to integrate
-MERGE_STATUS_CONFLICT = "conflict"      # proven conflicting (never auto-merged)
-MERGE_STATUS_UNKNOWN = "unknown"        # undecidable -> fail closed, not clean
+# Merge-check statuses (stable machine vocabulary).
+MERGE_STATUS_CLEAN = "clean"  # Merges without conflict (divergent)
+MERGE_STATUS_FAST_FORWARD = "fast_forward"  # Branch strictly ahead of base
+MERGE_STATUS_ANCESTOR = "ancestor"  # Branch content already in base
+MERGE_STATUS_EMPTY = "empty"  # Branch == base; nothing to integrate
+MERGE_STATUS_CONFLICT = "conflict"  # Proven conflicting (never auto-merged)
+MERGE_STATUS_UNKNOWN = "unknown"  # Undecidable -> fail closed, not clean
 
-#: Integration requirement event kinds (append-only audit stream).
+# Integration requirement event kinds (append-only audit stream).
 INTEGRATION_CHECK_EVENT_KIND = "integration_check"
 INTEGRATION_REQUIRED_EVENT_KIND = "integration_required"
 
-#: Git verbs the M4-06 surface may NEVER issue (same posture as M4-04: no
-#: push/merge/rebase/history rewrite; cleanup's only effect verb is the
-#: narrowly-guarded ``worktree remove`` below).
+# Git verbs the M4-06 surface may NEVER issue.
 FORBIDDEN_EFFECT_VERBS = frozenset({
     "push", "pull", "fetch", "clone", "merge", "rebase", "reset", "clean",
     "checkout", "switch", "restore", "prune", "gc", "filter-branch", "tag",
@@ -989,8 +824,8 @@ class BaseDrift:
     branch: str
     worktree_path: str
     recorded_base_sha: str
-    live_base_sha: str | None   # None when the live base is unreadable
-    drifted: bool               # True only when live base PROVES movement
+    live_base_sha: str | None  # None when the live base is unreadable
+    drifted: bool  # True only when live base PROVES movement
     problems: tuple[str, ...]
 
 
@@ -1002,7 +837,7 @@ class MergeCheck:
     branch: str
     base_sha: str | None
     head_sha: str | None
-    status: str   # MERGE_STATUS_*
+    status: str  # MERGE_STATUS_*
     conflict_files: tuple[str, ...]
     problems: tuple[str, ...]
 
@@ -1025,12 +860,7 @@ def branch_sha(runner: GitRunner, repo_root: str, branch: str) -> str | None:
 
 def detect_base_drift(conn: TeamCraftConnection, attempt_id: str, *,
                      run_git: GitRunner | None = None) -> BaseDrift:
-    """Compare the recorded base against the repository's live HEAD.
-
-    Read-only (``rev-parse`` only).  An unreadable live base is reported as
-    ``problems`` with ``drifted=False`` — callers must treat undecidable as
-    never-clean when making destructive decisions.
-    """
+    """Compare the recorded base against the repository's live HEAD."""
 
     runner = run_git or _default_run_git
     allocation = require_allocation(conn, attempt_id)
@@ -1053,14 +883,7 @@ def detect_base_drift(conn: TeamCraftConnection, attempt_id: str, *,
 
 def _merge_tree_raw(runner: GitRunner, base: str, head: str,
                    cwd: str) -> tuple[int | None, str, str]:
-    """Run ``git merge-tree --write-tree`` and recover its exit posture.
-
-    Returns ``(exit_code, stdout_text, error_text)``.  ``git merge-tree``
-    exits 0 for a clean merge and 1 for conflicts (both write a real tree
-    object; nothing in the worktree/index/refs moves).  A runner whose
-    failure text carries no exit code yields ``None`` — the caller must then
-    report UNKNOWN, never CLEAN.
-    """
+    """Run ``git merge-tree --write-tree`` and recover its exit posture."""
 
     try:
         out = runner(["merge-tree", "--write-tree", "--name-only", base, head],
@@ -1074,13 +897,7 @@ def _merge_tree_raw(runner: GitRunner, base: str, head: str,
 
 def _conflict_paths(runner: GitRunner, ours: str, theirs: str, ancestor: str,
                    cwd: str) -> tuple[str, ...]:
-    """Best-effort conflicted-path list via the legacy merge-tree form.
-
-    The legacy ``git merge-tree <ours> <theirs> <ancestor>`` form exits 0
-    even with conflicts and prints them to stdout ("changed in both" blocks
-    whose ``base/our/their`` lines carry ``mode oid path``).  Diagnostics
-    only — the verdict itself came from the ``--write-tree`` exit code.
-    """
+    """Best-effort conflicted-path list via the legacy merge-tree form."""
 
     try:
         raw = runner(["merge-tree", ours, theirs, ancestor], cwd)
@@ -1097,15 +914,7 @@ def _conflict_paths(runner: GitRunner, ours: str, theirs: str, ancestor: str,
 def check_merge_conflicts(conn: TeamCraftConnection, attempt_id: str, *,
                          base_sha: str | None = None,
                          run_git: GitRunner | None = None) -> MergeCheck:
-    """Prove whether the Attempt branch integrates into ``base_sha``.
-
-    ``base_sha`` defaults to the repository's live HEAD.  Fast-foward /
-    already-ancestor / empty cases need no merge simulation at all; a truly
-    divergent branch is probed with ``git merge-tree --write-tree`` (purely
-    in-memory).  Exit 0 -> CLEAN, exit 1 -> CONFLICT (with best-effort path
-    diagnostics), anything else -> UNKNOWN.  Nothing is ever merged,
-    overwritten, or written to disk here.
-    """
+    """Prove whether the Attempt branch integrates into ``base_sha``."""
 
     runner = run_git or _default_run_git
     allocation = require_allocation(conn, attempt_id)
@@ -1161,9 +970,7 @@ def check_merge_conflicts(conn: TeamCraftConnection, attempt_id: str, *,
                                f" {err[:200]}"),))
 
 
-# ---------------------------------------------------------------------------
-# M4-06 — CLEANABLE -> CLEANED (the one narrowly-guarded deletion surface)
-# ---------------------------------------------------------------------------
+# CLEANABLE -> CLEANED (the one narrowly-guarded deletion surface)
 
 
 _CLEANED_PAYLOAD_FIELDS = (
@@ -1190,7 +997,7 @@ class WorktreeCleanedRecord:
     commit_sha: str
     delivery_mode: str
     claims_digest: str
-    source: str            # created | reconciled | replayed
+    source: str  # Created | reconciled | replayed
     occurred_at: str
 
 
@@ -1200,10 +1007,7 @@ def _cleaned_event_id(attempt_id: str) -> str:
 
 def _cleaned_payload(allocation: WorktreeAllocation, *, commit_sha: str,
                      delivery_mode: str) -> str:
-    # Deliberately stable: no clock/no crash-position marker, so a retry or a
-    # reconcile converges onto the SAME event row (append_event_idempotent
-    # only ever refuses when *content* differs, which proves two genuinely
-    # different facts, not a replay of one).
+    # Deliberately stable.
     return _canonical_json({
         "allocation_id": allocation.allocation_id,
         "attempt_id": allocation.attempt_id,
@@ -1281,11 +1085,7 @@ def load_cleaned_record(conn: TeamCraftConnection,
 
 
 def _cleanup_git(runner: GitRunner, args: list[str], cwd: str) -> str:
-    """The only Git effects M4-06 may issue: guarded ``worktree remove``.
-
-    ``--force``/``-f`` are refused unconditionally — Git's own refusal of a
-    dirty workspace is part of the safety story, never bypassed.
-    """
+    """The only Git effects M4-06 may issue: guarded ``worktree remove``."""
 
     if args and args[0] == "worktree":
         if len(args) < 2 or args[1] != "remove" or "-f" in args or "--force" in args:
@@ -1310,29 +1110,7 @@ def finalize_cleaned_worktree(
     run_git: GitRunner | None = None,
     clock: Clock | None = None,
 ) -> tuple[WorktreeCleanedRecord, str]:
-    """Release EXACTLY the recorded CLEANABLE workspace; keep every ref.
-
-    Returns ``(record, disposition)`` where disposition is
-    ``replayed`` (the durable CLEANED fact already existed), ``removed``
-    (this call performed the guarded ``git worktree remove``) or ``adopted``
-    (the removal had already landed but the fact did not — crash recovery
-    adopts the on-disk truth after re-proving every identity fact).
-
-    Safety (fail-closed, in order):
-    * CLEANED replays validate their binding against the live allocation and
-      converge onto the stored record;
-    * the allocation must still be CLEANABLE and its Attempt terminal;
-    * exact identity (path/registration/repo/branch AND the recorded marker
-      set): missing, partial, foreign, moved, dirty, or unmerged workspaces are
-      refused and PRESERVED — cleanup never repairs identity markers;
-    * ``git worktree remove`` without ``--force`` lets Git itself refuse any
-      residue it sees;
-    * post-effect proof: the path is gone and deregistered, while the branch
-      ref still points at the delivered Commit (nothing is ever deleted from
-      Git history);
-    * one deterministic ``worktree_cleaned`` event per Attempt makes every
-      retry converge.
-    """
+    """Release EXACTLY the recorded CLEANABLE workspace; keep every ref."""
 
     runner = run_git or _default_run_git
     allocation = require_allocation(conn, attempt_id)
@@ -1374,8 +1152,7 @@ def finalize_cleaned_worktree(
     path = allocation.worktree_path
     effect = "adopted"
     if os.path.exists(path):
-        # Live workspace: it must be exactly ours, completely clean, and Git
-        # itself gets the final veto (no force, ever).
+        # Live workspace: it must be exactly ours, completely clean, and Git itself gets the final veto (no force, ever).
         _verify_identity(conn, allocation, runner, repair=False)
         try:
             workspace = collect_workspace_state(path, run_git=runner)
@@ -1399,7 +1176,6 @@ def finalize_cleaned_worktree(
         effect = "removed"
     else:
         # Crash-recovery adoption: the removal landed, the fact did not.
-        # Re-prove every fact reachable without the workspace.
         registered = _registered_worktrees(runner, root)
         if os.path.realpath(path) in registered:
             raise StorageError(

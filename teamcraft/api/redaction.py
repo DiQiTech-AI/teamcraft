@@ -1,15 +1,4 @@
-"""Log redaction for secrets (M3-01).
-
-Acceptance: *"logs never print the token"*.  Defense in depth:
-
-1. middleware/endpoints never log secret values in the first place;
-2. :class:`SecretRedactingFilter` scrubs every registered secret from any
-   record that passes through it, so a future accidental ``logger.debug(token)``
-   (or a third-party library echoing headers) cannot leak the session token;
-3. :func:`install_redaction` attaches the filter to the app logger *and* to
-   every root-logger handler, which also covers propagated uvicorn access and
-   error logs.
-"""
+"""Log redaction for secrets."""
 
 from __future__ import annotations
 
@@ -22,11 +11,7 @@ REDACTION_MARKER = "[REDACTED]"
 
 
 def redact_secrets(text: str, secrets: Iterable[str]) -> str:
-    """Replace every occurrence of each secret in ``text``.
-
-    Longest secrets are replaced first so overlapping values collapse into a
-    single marker.  Empty/None secrets are ignored.
-    """
+    """Replace every occurrence of each secret in ``text``."""
 
     if not isinstance(text, str) or not text:
         return text
@@ -42,14 +27,7 @@ def redact_secrets(text: str, secrets: Iterable[str]) -> str:
 
 
 def redact_value(value: Any, secrets: Iterable[str]) -> Any:
-    """Recursively scrub secrets from a JSON-shaped value.
-
-    Keys and string values anywhere inside dicts/lists are passed through
-    :func:`redact_secrets`; other scalars are returned unchanged.  This is
-    the response-side counterpart of the log filter: if a secret somehow
-    reaches a payload (e.g. embedded in historical free text), it leaves the
-    API as ``REDACTION_MARKER`` instead of plaintext.
-    """
+    """Recursively scrub secrets from a JSON-shaped value."""
 
     material = [s for s in secrets if isinstance(s, str) and s]
     if not material:
@@ -103,8 +81,7 @@ class SecretRedactingFilter(logging.Filter):
         if redacted != message:
             record.msg = redacted
             record.args = ()
-        # Exception blocks (tracebacks) are formatted separately from msg and
-        # can carry the same secrets, so scrub them too.
+        # Exception blocks (tracebacks) are formatted separately from msg and can carry the same secrets, so scrub them too.
         if record.exc_info:
             try:
                 text = "".join(
@@ -131,13 +108,7 @@ class SecretRedactingFilter(logging.Filter):
 def install_redaction(
     logger: logging.Logger, secrets: Iterable[str] = ()
 ) -> SecretRedactingFilter:
-    """Attach a redacting filter to ``logger`` and all root handlers.
-
-    Reuses an existing :class:`SecretRedactingFilter` when one is already
-    attached (repeated ``create_app`` calls must not stack duplicate filters),
-    and returns the shared filter so callers can register further secrets — e.g.
-    after a token rotation.
-    """
+    """Attach a redacting filter to ``logger`` and all root handlers."""
 
     def _shared(obj):
         for existing in getattr(obj, "filters", ()):
@@ -157,6 +128,6 @@ def install_redaction(
         if existing is None:
             handler.addFilter(redacting)
         else:
-            # keep every already-installed filter up to date as well
+            # Keep every already-installed filter up to date as well
             existing.register(*secrets)
     return redacting

@@ -1,15 +1,4 @@
-"""Bounded, read-only Antigravity transcript usage projection.
-
-The production gate is open now that Antigravity token semantics, attempt
-windowing, native conversation ID / transcript path layout, and DONE-row
-projection have been verified against official ``agy`` CLI usage output.
-For Antigravity transcripts, raw ``input_tokens`` excludes
-``cache_read_tokens``, ``total_tokens == input_tokens + output_tokens``, and
-``cache_read_tokens`` is tracked separately in ``cached_input_tokens`` as an
-additive cost dimension.  ERROR/RUNNING rows inside the attempt window remain
-fail-closed (``ledger_invalid``).  No transcript content, thinking, or tool
-calls enter the result.
-"""
+"""Bounded, read-only Antigravity transcript usage projection."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -29,9 +18,7 @@ DEFAULT_MAX_ROLLOUT_BYTES = 128 * 1024 * 1024
 DEFAULT_MAX_ROLLOUT_LINES = 200_000
 DEFAULT_MAX_LINE_BYTES = 8 * 1024 * 1024
 _MAX_QUANTITY = 2**63 - 1
-# Antigravity's hook reports an opaque conversationId (observed values are
-# UUIDs, but the hook itself does not require that shape).  Accept any safe
-# bounded single path component; reject separators, dot-only names and NULs.
+# Antigravity's hook reports an opaque conversationId (observed values are UUIDs, but the hook itself does not require that shape).
 _CONVERSATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _MODEL = re.compile(r"gemini-[a-z0-9][a-z0-9._-]{0,119}\Z")
 _SAFE_TRUNCATED_FIELDS = frozenset({"content", "thinking", "tool_calls"})
@@ -44,9 +31,7 @@ _CREDENTIAL_BASENAMES = frozenset({
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
-# Release gate.  Open now that real harness usage reconciliation, attempt
-# windowing, native conversation ID / transcript path layout, and DONE-row
-# projection have been verified against official ``agy`` headless CLI output.
+# Release gate.
 _PRODUCTION_VERIFIED = True
 
 
@@ -96,9 +81,6 @@ class AgyUsage:
                 elapsed_ms=None, cost_microunits=None, currency=None,
                 price_version=None, task_id=task_id, attempt_id=attempt_id,
                 recorded_at=effective)
-        # For Antigravity transcripts, raw input_tokens excludes
-        # cache_read_tokens, total_tokens == input_tokens + output_tokens,
-        # and cache_tokens is a separate additive cost dimension.
         return usage.UsageRecord(
             role=role, source=usage.HARNESS_SESSION_LEDGER_SOURCE,
             precision="exact", harness=harness,

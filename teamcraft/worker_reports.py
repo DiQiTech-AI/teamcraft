@@ -1,4 +1,4 @@
-"""Strict, append-only WorkerReport validation and progress projection (M2-03)."""
+"""Strict, append-only WorkerReport validation and progress projection."""
 from __future__ import annotations
 
 import hashlib
@@ -47,11 +47,7 @@ def _canonical(report: dict[str, Any]) -> str:
 
 
 def parse_worker_report(value: str | dict[str, Any]) -> dict[str, Any]:
-    """Validate the wire schema and return a canonicalized report object.
-
-    ``usage`` is optional; if supplied each known quantity is either a
-    non-negative integer or ``null``.  Null deliberately means unknown, not 0.
-    """
+    """Validate the wire schema and return a canonicalized report object."""
     if isinstance(value, str):
         try: value = json.loads(value)
         except (TypeError, json.JSONDecodeError) as exc: raise ValidationError("worker report must be JSON") from exc
@@ -93,20 +89,14 @@ def parse_worker_report(value: str | dict[str, Any]) -> dict[str, Any]:
 
 
 def record_worker_report(conn: storage.TeamCraftConnection, report: str | dict[str, Any], *, clock: Clock | None = None) -> ValidatedProgress:
-    """Atomically validate and append an evidence report; exact replay is idempotent.
-
-    A final report finishes the Attempt and leaves Task approval separate.  A stale brief/task
-    binding is rejected before insertion, preserving verification/approval for
-    M2-06.
-    """
+    """Atomically validate and append an evidence report; exact replay is idempotent."""
     value = parse_worker_report(report)
     with storage.transaction(conn) if not conn.in_transaction else _joined(conn):
         attempt = domain.get_attempt(conn, value["attempt_id"])
         if attempt.task_id != value["task_id"]: raise ValidationError("report task_id does not match Attempt")
         brief = briefs.get_attempt_brief(conn, attempt.id)
         if (brief.task_version != value["task_version"] or brief.brief_digest != value["brief_digest"]): raise ValidationError("report evidence does not match immutable Attempt Brief")
-        # The live Task version is checked too: a later task/evidence change
-        # invalidates old report bindings rather than allowing stale progress.
+        # The live Task version is checked too: a later task/evidence change invalidates old report bindings rather than allowing stale progress.
         task = domain.get_task(conn, attempt.task_id)
         if task.version != brief.task_version: raise ValidationError("report is stale because Task evidence version changed")
         canonical = _canonical(value)
@@ -119,9 +109,6 @@ def record_worker_report(conn: storage.TeamCraftConnection, report: str | dict[s
         if value["report_kind"] == "progress" and value["milestone_id"] == "final":
             raise ValidationError("final milestone is reserved for a final report")
         # A Brief may optionally define a plan as {"milestones":[{"id":...}]}.
-        # A runtime Brief always carries a plan. Legacy/manual Briefs without
-        # one may emit only the terminal final report; arbitrary progress ids
-        # must not refresh the progress clock.
         try:
             plan = json.loads(brief.content)
         except json.JSONDecodeError:
@@ -140,8 +127,7 @@ def record_worker_report(conn: storage.TeamCraftConnection, report: str | dict[s
         if value["report_kind"] == "final":
             if attempt.status != "active": raise ValidationError("final report requires an executing Attempt")
             domain.transition_attempt(conn, attempt.id, "finish", result_json=canonical, clock=clock)
-            # Wake intake is project scoped. Persist the actionable completion
-            # in the same transaction as the final report and Attempt state.
+            # Wake intake is project scoped.
             append_event(
                 conn, "attempt.execution_finished",
                 project_id=task.project_id, task_id=task.id, attempt_id=attempt.id,
@@ -149,13 +135,7 @@ def record_worker_report(conn: storage.TeamCraftConnection, report: str | dict[s
                     "outcome": value["outcome"], "report_digest": value["report_digest"],
                 }, sort_keys=True), clock=clock,
             )
-            # M5-04: every durable FINAL report — completed, blocked or failed
-            # alike — projects exactly one row into the usage ledger.  Final
-            # is the accounting unit per Attempt (progress reports are
-            # skipped: their usage claims may be cumulative, and counting both
-            # would double-count).  A report with no usage still lands as an
-            # unavailable row: missing must be visible, never zero.  An exact
-            # replay returns before this point, so replays add no row.
+            # Every durable FINAL report — completed, blocked or failed alike — projects exactly one row into the usage ledger.
             _project_final_usage(conn, attempt.task_id, attempt.id, value, recorded)
     if value["report_kind"] == "final" and not conn.in_transaction:
         harness_usage.drain_terminal_usage(
@@ -167,15 +147,7 @@ def record_worker_report(conn: storage.TeamCraftConnection, report: str | dict[s
 
 def _project_final_usage(conn: storage.TeamCraftConnection, task_id: str,
                         attempt_id: str, value: dict, recorded_at: str) -> None:
-    """Project one FINAL WorkerReport into the M5-04 usage ledger.
-
-    Quantities come only from the report's own ``usage`` object and the
-    Attempt's durable capability binding (M5-01); anything absent stays NULL.
-    Wire-level contradictions (e.g. ``total_tokens`` below its known parts)
-    never retroactively invalidate the M2-03 report contract: the ledger then
-    honestly records this Attempt's tokens as unavailable while keeping any
-    separately reported cost.
-    """
+    """Project one FINAL WorkerReport into the M5-04 usage ledger."""
     usage_data = value.get("usage") or {}
     harness = provider = model = None
     locality = None

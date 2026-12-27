@@ -1,12 +1,4 @@
-"""Project-scoped CEO protocol initialization state (M2-08).
-
-This service persists discovery and one-use handshake challenges without
-creating a Task or Attempt. A matching Agent-authored JSON claim is retained
-only as ``read_unverified`` audit material. The current Herdr/Harness adapter
-has no host-trusted Protocol/Skill receipt; the explicit temporary
-``assumed_default`` path may initialize only after successful bootstrap
-transport, post-submit native Session binding, and a second identity check.
-"""
+"""Project-scoped CEO protocol initialization state."""
 from __future__ import annotations
 
 import hashlib
@@ -27,18 +19,9 @@ CEO_STATES = frozenset({
 })
 MAX_AGENT_CLAIM_BYTES = 16 * 1024
 DEFAULT_NONCE_TTL_SECONDS = 300
-#: Harnesses whose CEO protocol/Skill discovery contract is understood.
-#: Codex/OpenCode/Antigravity read the canonical ``.agents/skills/teamcraft-ceo`` tree and
-#: Claude reads the installer-managed byte-identical
-#: ``.claude/skills/teamcraft-ceo`` copy, all under the same immutable
-#: version/hash pin.  Admission here means only that the protocol and identity
-#: contract can be resolved; Claude's real adapter leg is still pending (PG-1)
-#: and an initialization record never implies that a live Claude run occurred.
+# Harnesses whose CEO protocol/Skill discovery contract is understood.
 SUPPORTED_CEO_HARNESSES = frozenset({"codex", "opencode", "claude", "agy"})
-#: Installed runtime Skill directory per allowlisted Harness. Codex/OpenCode/Antigravity
-#: read the canonical ``.agents`` tree and Claude reads the installer-managed
-#: byte-identical ``.claude`` copy.  Both resolve the same canonical
-#: ``SKILL.md`` bytes, so ``runtime_skill_hash`` validation is unchanged.
+# Installed runtime Skill directory per allowlisted Harness.
 _RUNTIME_SKILL_DIRS: dict[str, tuple[str, ...]] = {
     "codex": (".agents", "skills", "teamcraft"),
     "opencode": (".agents", "skills", "teamcraft"),
@@ -114,17 +97,7 @@ def _discover_protocol(
     expected_version: str | None = None,
     expected_sha256: str | None = None,
 ) -> ceo_protocol.ProtocolSnapshot:
-    """Read the installed CEO protocol artifact for an allowlisted Harness.
-
-    The Harness name is passed straight through to
-    ``ceo_protocol.discover_protocol``: Codex/OpenCode resolve the canonical
-    ``.agents/skills/teamcraft-ceo`` tree and Claude resolves the
-    installer-managed byte-identical ``.claude/skills/teamcraft-ceo`` copy.
-    Every allowlisted Harness must still satisfy the same immutable
-    version/hash pin, unknown Harnesses stay rejected, and no Harness falls
-    back to another Harness's tree.  This is protocol/identity resolution
-    only; it is not evidence that a live Claude run occurred.
-    """
+    """Read the installed CEO protocol artifact for an allowlisted Harness."""
     return ceo_protocol.discover_protocol(
         project_root, harness,
         expected_version=expected_version, expected_sha256=expected_sha256,
@@ -132,14 +105,7 @@ def _discover_protocol(
 
 
 def _runtime_skill_path(project_root: str | Path, harness: str) -> Path:
-    """Resolve the installed runtime ``SKILL.md`` for one allowlisted Harness.
-
-    Codex/OpenCode resolve the canonical ``.agents`` tree and Claude resolves
-    the installer-managed byte-identical ``.claude`` copy.  Every path
-    component is rejected if it is a symbolic link; a missing or unreadable
-    file is left to the caller's existing fail-closed read/compare checks so
-    the validation semantics (same canonical bytes, same hash) do not change.
-    """
+    """Resolve the installed runtime ``SKILL.md`` for one allowlisted Harness."""
     try:
         parts = _RUNTIME_SKILL_DIRS[harness]
     except (KeyError, TypeError):
@@ -189,13 +155,7 @@ def record_discovery_failure(
     conn: TeamCraftConnection, project_id: str, ceo_name: str, detail: str, *,
     state: str = "failed", clock: Clock | None = None,
 ) -> CEOInitialization | None:
-    """Audit a retryable pre-effect discovery failure without pinning a row.
-
-    No bootstrap Command has been claimed and no external side effect can have
-    happened at this point.  Keeping ``ceo_initializations`` empty lets the
-    same canonical CEO retry after its local protocol/session precondition is
-    repaired; the append-only event preserves the failed attempt.
-    """
+    """Audit a retryable pre-effect discovery failure without pinning a row."""
     if state not in {"failed", "incompatible"}:
         raise ValidationError("discovery failure state must be failed or incompatible")
     with storage.transaction(conn):
@@ -431,8 +391,7 @@ def bootstrap_prompt_fields(record: CEOInitialization, nonce: str) -> dict[str, 
             record.herdr_session_identity_json.encode("utf-8")
         ).hexdigest(),
         "teamcraft_session_id": str(record.teamcraft_session_id),
-        # Some Harnesses expose this only after their first prompt.  ``None``
-        # is an explicit pre-bootstrap fact, never the string "None".
+        # Some Harnesses expose this only after their first prompt.
         "herdr_session_id": record.native_session_id,
         "terminal_id": str(record.terminal_id),
         "protocol_version": str(record.protocol_version),
@@ -450,12 +409,7 @@ def mark_bootstrap_unknown(
     lease: leader.Lease,
     clock: Clock | None = None,
 ) -> CEOInitialization:
-    """Admit the one prompt only while its challenge bindings are still current.
-
-    The transition to ``unknown`` is persisted before the external call so a
-    crash or ambiguous response cannot trigger a resend. The nonce remains
-    unconsumed until one response is audited by ``record_agent_claim``.
-    """
+    """Admit the one prompt only while its challenge bindings are still current."""
     now = _now(clock)
     with storage.transaction(conn):
         leader.require_project_lease(conn, lease, project_id, clock=clock)
@@ -484,8 +438,6 @@ def mark_bootstrap_unknown(
                 require_native_session=False, require_live_session=False,
             )
             # Re-read both protocol artifacts at the effect admission boundary.
-            # The immutable Attempt pin alone cannot detect files changed after
-            # discover_and_issue() returned its challenge.
             protocol = _discover_protocol(
                 bindings["project_root"], bindings["harness"],
                 expected_version=record.protocol_version,
@@ -542,14 +494,7 @@ def record_bootstrap_submitted_assumed(
     lease: leader.Lease,
     clock: Clock | None = None,
 ) -> CEOInitialization:
-    """Accept successful bootstrap transport under the explicit default assumption.
-
-    Call only after the existing Herdr adapter returned success and the caller
-    rechecked the same live CEO occupant.  The post-submit native Session ID
-    is pinned exactly once together with the TeamCraft Session and
-    initialization record.  This records ``assumed_default``; it does not
-    claim a host-trusted Protocol/Skill receipt was observed.
-    """
+    """Accept successful bootstrap transport under the explicit default assumption."""
     if not isinstance(native_session_id, str) or not native_session_id.strip():
         raise ValidationError("post-bootstrap native Session ID must be a non-empty string")
     native_session_id = native_session_id.strip()
@@ -663,12 +608,7 @@ def reconcile_bootstrap_submitted_native_session(
     lease: leader.Lease,
     clock: Clock | None = None,
 ) -> CEOInitialization:
-    """Bind a native Session that appeared after bootstrap reconciliation timed out.
-
-    Recovery is allowed only for the exact UNKNOWN initialization whose
-    version-bound bootstrap Prompt is already durably confirmed as submitted.
-    It performs no external effect and never resends the Prompt.
-    """
+    """Bind a native Session that appeared after bootstrap reconciliation timed out."""
     if not isinstance(native_session_id, str) or not native_session_id.strip():
         raise ValidationError("native-session reconciliation requires a native Session ID")
     native_session_id = native_session_id.strip()
@@ -876,13 +816,7 @@ _LIVE_PROCESS_KEYS = frozenset({
 
 
 def normalize_live_process_identity(value: Any) -> dict[str, Any]:
-    """Validate the non-portable identity of one already-running Harness.
-
-    PID alone is vulnerable to reuse.  The start fingerprint is obtained from
-    the host OS and is bound together with the Herdr socket identity, pane,
-    terminal, Harness kind, and observable process metadata.  This record is
-    deliberately not a native Session reference and cannot be resumed.
-    """
+    """Validate the non-portable identity of one already-running Harness."""
     if not isinstance(value, dict) or set(value) != _LIVE_PROCESS_KEYS:
         raise ValidationError("live process identity has an invalid field set")
     pid = value.get("pid")
@@ -926,13 +860,7 @@ def record_bootstrap_submitted_live_process(
     lease: leader.Lease,
     clock: Clock | None = None,
 ) -> CEOInitialization:
-    """Explicitly admit an already-submitted bootstrap for this process only.
-
-    The latest version-bound Prompt must already be durably submitted and its
-    Command confirmed.  This function performs no external effect and never
-    populates either native Session field.  The resulting mode is valid only
-    while the caller re-observes the exact process binding.
-    """
+    """Explicitly admit an already-submitted bootstrap for this process only."""
     identity = normalize_live_process_identity(live_process_identity)
     if session_state not in {"idle", "working"}:
         raise ValidationError("live-process CEO Session must be idle or working")
@@ -1181,13 +1109,7 @@ def require_initialized(
     *,
     allow_live_process: bool = False,
 ) -> CEOInitialization:
-    """Require a current initialization.
-
-    The default is deliberately portable/native only because Core Scheduler
-    and Wake paths cannot revalidate a host process incarnation.  The in-pane
-    CLI may opt into ``allow_live_process`` and must then perform an immediate
-    OS/Herdr process recheck before every external effect.
-    """
+    """Require a current initialization."""
     record = get_initialization(conn, project_id)
     if record is None:
         raise CEOInitializationGateClosed("CEO initialization is missing; Scheduler dispatch is blocked")

@@ -1,47 +1,4 @@
-"""M3-02 read-only Query Service (M0 review 9.3 M3-02, ADR-001 8.2-8).
-
-This module is the *only* data source allowed behind the HTTP Query API:
-routes never touch tables directly, and every read here runs on a strict
-``mode=ro`` SQLite channel, so a query physically cannot mutate core state
-(SQLite refuses DML on that channel), create a file when none exists,
-submit a Command, dispatch a Task, or enqueue a Wake.
-
-Contract pinned by this module (and ``tests/test_api_m302.py``):
-
-* **Same source as the CLI.**  Data comes from the same ``.teamcraft``
-  SQLite file the CLI/core writes through; ordering and identity mirror the
-  core read helpers (``domain.list_tasks``, ``events.events_after``,
-  ``wake.list_wakes``, ``verification.list_verifications``,
-  ``runtime_adapter.team_view``).  Data visible to the CLI is visible here.
-* **Read-only invariant.**  One fresh ``mode=ro`` connection per read
-  (latest committed snapshot, no long-lived handle).  Writing on the
-  service's own connection raises at SQLite's boundary; no code path here
-  opens the writable facade.
-* **Schema gate.**  A database whose ``user_version`` is not this build's
-  head is refused with :class:`QueryUnavailableError` (mirrors
-  ``domain.require_head`` / ``events._require_head``); a missing database is
-  ``QueryUnavailableError`` too — never a silently "empty" lie.
-* **Bounded everywhere.**  Lists paginate with ``limit``/``offset``
-  (default ``DEFAULT_PAGE_SIZE``, hard cap ``MAX_PAGE_SIZE``) and report
-  ``total``/``has_more``.  Filters are validated against the core's own
-  state enumerations; anything unrecognized raises ``ValidationError`` so the
-  API can fail uniformly.  Free text is clipped at byte caps with an
-  explicit ``*_truncated`` flag; verification artifacts become bounded,
-  digest-anchored previews (the durable artifact stays in the DB, untouched).
-* **Layered distinctions preserved.**  Task, Attempt and Session states are
-  returned as separate fields and never collapsed.  The three progress
-  classes (process liveness / agent activity / task progress) stay distinct
-  event kinds with an advisory ``progress_class`` tag.  Wake lifecycle keeps
-  ``pending/sending/submitted/acknowledged/processed/unknown/blocked`` with
-  its separate timestamps — ``submitted`` is never rendered as acknowledged.
-* **Unknown usage stays unknown.**  Token usage fields are integers or
-  ``null``; missing usage is all-``null`` with ``available: false`` and is
-  never fabricated as zero (FR-018).
-* **No path/secret leakage.**  Error messages carry no filesystem paths,
-  exception text, or token material; the response layer additionally runs
-  redaction over every text value.  Session identity JSON (Herdr socket
-  paths, live-process fingerprints) is summarized to booleans only.
-"""
+"""Read-only Query Service."""
 
 from __future__ import annotations
 
@@ -74,26 +31,24 @@ from .errors import (
 )
 from .ids import require_entity_id
 
-# ---------------------------------------------------------------------------
 # Bounds (single source of truth for the Query surface)
-# ---------------------------------------------------------------------------
 
-#: Default page size when a caller omits ``limit``.
+# Default page size when a caller omits ``limit``.
 DEFAULT_PAGE_SIZE = 50
 MIN_PAGE_SIZE = 1
-#: Hard cap for ``limit`` on every list endpoint.
+# Hard cap for ``limit`` on every list endpoint.
 MAX_PAGE_SIZE = 200
-#: Entity-ID filter values longer than this are treated as malformed.
+# Entity-ID filter values longer than this are treated as malformed.
 MAX_ID_LENGTH = 512
 
-#: Byte caps for human-readable free text surfaced in DTOs.
+# Byte caps for human-readable free text surfaced in DTOs.
 MAX_TITLE_BYTES = 512
 MAX_TEXT_BYTES = 4096
 MAX_REPORT_SUMMARY_BYTES = 2048
-#: Byte cap for log/artifact previews (the durable bytes stay in the DB).
+# Byte cap for log/artifact previews (the durable bytes stay in the DB).
 MAX_PREVIEW_BYTES = 8192
 
-#: Wake lifecycle states (mirrors the wakes DDL CHECK constraint).
+# Wake lifecycle states (mirrors the wakes DDL CHECK constraint).
 WAKE_STATES = frozenset(
     {
         "pending",
@@ -105,26 +60,23 @@ WAKE_STATES = frozenset(
         "blocked",
     }
 )
-#: Approval decisions (mirrors the approvals DDL CHECK constraint).
+# Approval decisions (mirrors the approvals DDL CHECK constraint).
 APPROVAL_DECISIONS = frozenset({"accept", "reject"})
-#: Verification statuses (mirrors the verifications DDL CHECK constraint).
+# Verification statuses (mirrors the verifications DDL CHECK constraint).
 VERIFICATION_STATUSES = frozenset({"pass", "fail", "error", "stale"})
-#: Recovery actions (mirrors recovery.request_action's accepted set).
+# Recovery actions (mirrors recovery.request_action's accepted set).
 RECOVERY_ACTIONS = frozenset({"wait", "cancel", "reconcile"})
 RECOVERY_KIND_PREFIX = "recovery."
 
-#: M6-01: bound on the upstream blocker-chain walk per node.  Long chains
-#: are truncated honestly (``blocking_path_truncated``) rather than hidden.
+# Bound on the upstream blocker-chain walk per node.
 MAX_BLOCKING_CHAIN_NODES = 12
-#: M6-01: cap on the ``edges_outside_page`` diagnostics list.
+# Cap on the ``edges_outside_page`` diagnostics list.
 MAX_OUTSIDE_PAGE_EDGES = 50
 
-#: Canonical usage quantities.  Null means *unknown*, never zero (FR-018).
+# Canonical usage quantities. Null means *unknown*, never zero.
 USAGE_FIELDS = ("input_tokens", "output_tokens", "total_tokens", "cost_microunits")
 
-#: Advisory mapping from watch/report event kinds to the three progress
-#: classes (review 8.2-10 / ADR-001 8.7-5).  This tag is presentation-only:
-#: it never advances or rewrites Task state.
+# Advisory mapping from watch/report event kinds to the three progress classes.
 EVENT_PROGRESS_CLASS = {
     "watch.session_observed": "process_liveness",
     "watch.agent_activity": "agent_activity",
@@ -142,24 +94,17 @@ _RECOVERY_COLUMNS = (
     "id, idempotency_key, kind, payload_json, evidence_json, state,"
     " requested_at, updated_at, expires_at, result_json, note"
 )
-#: Same columns qualified for queries that JOIN tasks (resolves id ambiguity).
+# Same columns qualified for queries that JOIN tasks (resolves id ambiguity).
 _RECOVERY_COLUMNS_Q = ", ".join(
     f"commands.{column.strip()}" for column in _RECOVERY_COLUMNS.split(",")
 )
 
 
 class QueryUnavailableError(TeamCraftError):
-    """The core snapshot store cannot be served read-only right now.
-
-    Covers: runtime database not initialized, schema version outside what
-    this build can read, and low-level open/read failures.  The message is
-    deliberately generic — it never carries paths or driver text.
-    """
+    """The core snapshot store cannot be served read-only right now."""
 
 
-# ---------------------------------------------------------------------------
 # Small internal helpers
-# ---------------------------------------------------------------------------
 
 
 def _entity_id(value: Any, field: str) -> str:
@@ -224,7 +169,7 @@ def _parse_json_container(raw: Any) -> Any:
 
 
 def _usage_view(raw: Any) -> dict[str, Any]:
-    """Usage passthrough where null means unknown and stays null (FR-018)."""
+    """Usage passthrough where null means unknown and stays null."""
 
     source = raw if isinstance(raw, dict) else {}
     view: dict[str, Any] = {}
@@ -255,9 +200,7 @@ def _page_payload(items: list[dict[str, Any]], limit: int, offset: int, total: i
     }
 
 
-# ---------------------------------------------------------------------------
 # Row -> DTO mappers
-# ---------------------------------------------------------------------------
 
 _PROJECT_COLUMNS = "id, name, repo_path, config_json, created_at"
 
@@ -292,15 +235,14 @@ def _task_dto(row: Any) -> dict[str, Any]:
     dto["acceptance"] = acceptance if isinstance(acceptance, list) else []
     dto["kind"] = str(row[5])
     dto["priority"] = int(row[6])
-    # Task status is its OWN column: live session signals and attempt
-    # statuses never collapse into it (review 8.2-4).
+    # Task status is its OWN column: live session signals and attempt statuses never collapse into it.
     dto["status"] = str(row[7])
     dto["risk"] = str(row[8])
     ownership = _parse_json_container(row[9])
     dto["ownership"] = ownership if isinstance(ownership, list) else []
     dto["max_attempts"] = int(row[10])
     dto["version"] = int(row[11])
-    # M3-04: durable pause gate + persisted execution policy.
+    # Durable pause gate + persisted execution policy.
     dto["paused"] = bool(int(row[14]))
     policy = _parse_json_container(row[15])
     dto["execution_policy"] = policy if isinstance(policy, dict) else {}
@@ -321,8 +263,7 @@ def _attempt_summary_dto(row: Any) -> dict[str, Any]:
         "task_id": str(row[1]),
         "agent_id": None if row[2] is None else str(row[2]),
         "attempt_no": attempt_no,
-        # Attempt status is separate from both Task status and the Session
-        # live signal; UNKNOWN is a first-class, never auto-retried state.
+        # Attempt status is separate from both Task status and the Session live signal; UNKNOWN is a first-class, never auto-retried state.
         "status": str(row[4]),
         "worktree_path": None if row[5] is None else str(row[5]),
         "branch": None if row[6] is None else str(row[6]),
@@ -349,8 +290,7 @@ def _session_dto(row: Any) -> dict[str, Any]:
         "backend": str(row[2]),
         "native_session_id": None if row[3] is None else str(row[3]),
         "pane_id": None if row[4] is None else str(row[4]),
-        # Live signal only: idle/working/exited/missing/unknown never
-        # imply Task completion or Attempt finish (review 8.2-4).
+        # Live signal only: idle/working/exited/missing/unknown never imply Task completion or Attempt finish.
         "state": str(row[5]),
         "last_observed_at": None if row[6] is None else str(row[6]),
         "created_at": str(row[7]),
@@ -401,9 +341,7 @@ def _event_dto(row: Any) -> dict[str, Any]:
         # Payloads are bounded to 64 KiB by the event store itself.
         "payload": _sanitize_event_payload(kind, _parse_json_container(row[6])),
         "occurred_at": str(row[7]),
-        # Advisory only: which progress class this signal belongs to
-        # (process liveness / agent activity / task progress); None for
-        # control-plane kinds.  It never rewrites Task status.
+        # Advisory only: which progress class this signal belongs to (process liveness / agent activity / task progress).
         "progress_class": EVENT_PROGRESS_CLASS.get(kind),
     }
 
@@ -417,9 +355,7 @@ _WAKE_COLUMNS = (
 
 
 def _wake_dto(row: Any) -> dict[str, Any]:
-    # Every lifecycle timestamp stays separate: submitted (Herdr accepted
-    # delivery) is NOT acknowledged (explicit CEO receipt) and NOT processed
-    # (decision + cursor persisted) — review ADR-001 8.7-6.
+    # Every lifecycle timestamp stays separate.
     return {
         "id": str(row[0]),
         "project_id": str(row[1]),
@@ -486,9 +422,7 @@ def _approval_dto(row: Any) -> dict[str, Any]:
         "rules_version": str(row[11]),
         "config_digest": str(row[12]),
         "proposed_action": str(row[13]),
-        # The durable decision only. Whether it is still *current* is
-        # derived from evidence versions by the command layer; the query
-        # surface never re-interprets it.
+        # The durable decision only.
         "decision": str(row[14]),
         "actor": str(row[15]),
         "created_at": str(row[17]),
@@ -612,8 +546,7 @@ def _worker_report_dto(row: Any) -> dict[str, Any]:
         "task_version": int(row[3]),
         "brief_digest": str(row[4]),
         "report_kind": str(row[5]),
-        # outcome is null for progress reports — that is honest "not yet
-        # concluded", not a fabricated value.
+        # Outcome is null for progress reports — that is honest "not yet concluded", not a fabricated value.
         "outcome": None if row[6] is None else str(row[6]),
         "milestone_id": str(row[7]),
         "report_digest": str(row[8]),
@@ -644,8 +577,7 @@ def _prompt_delivery_dto(row: Any) -> dict[str, Any]:
         "brief_version": int(row[4]),
         "brief_digest": str(row[5]),
         "evidence_version": int(row[6]),
-        # Delivery stages stay separate: pending/sending/submitted/
-        # acknowledged/unknown (submitted != acknowledged, review 8.7-4).
+        # Delivery stages stay separate: pending/sending/submitted/ acknowledged/unknown (submitted != acknowledged, review 8.7-4).
         "state": str(row[7]),
         "updated_at": str(row[8]),
         "note": _text_field(row[9], MAX_TEXT_BYTES, "note"),
@@ -676,11 +608,7 @@ _MEMBER_COLUMNS = (
 
 
 def _member_dto(row: Any) -> dict[str, Any]:
-    """Runtime member view matching ``runtime_adapter``'s CLI-compat shape.
-
-    Text fields are additionally bounded; ids/phase/live_state semantics are
-    passed through unchanged so the API and ``teamctl status`` agree.
-    """
+    """Runtime member view matching ``runtime_adapter``'s CLI-compat shape."""
 
     ownership = _parse_json_container(row[5])
     dto: dict[str, Any] = {
@@ -699,8 +627,7 @@ def _member_dto(row: Any) -> dict[str, Any]:
         "agent_session": _parse_json_container(row[11]),
         "direction": None if row[14] is None else str(row[14]),
         "start_timeout_ms": int(row[15]),
-        # Launch phase is an Attempt/Session compatibility field, never a
-        # Task status (compat matrix, state layering row).
+        # Launch phase is an Attempt/Session compatibility field, never a Task status (compat matrix, state layering row).
         "phase": str(row[16]),
         "prompt_may_have_been_delivered": bool(row[17]),
         # Live signal from Herdr, kept apart from phase and task status.
@@ -722,11 +649,9 @@ def _console_observations(database: Path, root: str, team_id: str) -> tuple[str 
             data = json.loads(stream.read(1024 * 1024))
         stored_root = data.get("project_root") if isinstance(data, dict) else None
         if (not isinstance(data, dict)
-                # Fail closed on a blank root: realpath("") resolves to the
-                # server cwd, which must never satisfy the comparison.
+                # Fail closed on a blank root: realpath("") resolves to the server cwd, which must never satisfy the comparison.
                 or not isinstance(stored_root, str) or not stored_root.strip()
-                # Review #4: both writer and reader normalize through realpath,
-                # so a symlinked root spelling on either side still matches.
+                # Review #4: both writer and reader normalize through realpath, so a symlinked root spelling on either side still matches.
                 or os.path.realpath(stored_root) != os.path.realpath(root)
                 or data.get("schema_version") != 1 or data.get("team_id") != team_id
                 or data.get("session_match") is not True or data.get("error_kind")
@@ -801,8 +726,7 @@ def _launch_models_with_source(row: sqlite3.Row) -> tuple[str | None, str | None
                     effort = literal.strip('"')
                 elif setting == "model":
                     model = literal.strip('"')
-    # Config blobs and other arguments can contain credentials. Only return
-    # recognized identifier values, never the command line or config itself.
+    # Config blobs and other arguments can contain credentials.
     def identifier(value: Any) -> str | None:
         if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}", value):
             return value
@@ -833,20 +757,12 @@ _CEO_INIT_COLUMNS = (
 
 
 def _ceo_initialization_dto(row: Any) -> dict[str, Any]:
-    """CEO initialization record without sensitive identity payloads.
-
-    ``herdr_session_identity_json`` (socket path/device/inode) and
-    ``live_process_identity_json`` (process fingerprint) are summarized to
-    booleans; the nonce *hash* and raw audit material stay server-side.
-    ``receipt_source`` is surfaced verbatim so a client can never mistake
-    ``assumed_default`` for a trusted host receipt (review 12.17).
-    """
+    """CEO initialization record without sensitive identity payloads."""
 
     return {
         "project_id": str(row[0]),
         "canonical_ceo_name": str(row[1]),
-        # Skill discovered / protocol read / initialized / failed /
-        # incompatible / unknown are distinct — never implied from a prompt.
+        # Skill discovered / protocol read / initialized / failed / incompatible / unknown are distinct — never implied from a prompt.
         "state": str(row[2]),
         "team_id": str(row[3]),
         "teamcraft_session_id": None if row[4] is None else str(row[4]),
@@ -861,7 +777,7 @@ def _ceo_initialization_dto(row: Any) -> dict[str, Any]:
         "detail": _text_field(row[13], MAX_TEXT_BYTES, "detail"),
         "receipt_source": str(row[14]),
         "identity_mode": str(row[15]),
-        "has_herdr_session_identity": False,  # replaced below via extra column
+        "has_herdr_session_identity": False,  # Replaced below via extra column
         "has_live_process_identity": False,
         "created_at": str(row[16]),
         "updated_at": str(row[17]),
@@ -893,8 +809,7 @@ def _recovery_action_dto(row: Any) -> dict[str, Any]:
         "updated_at": str(row[7]),
         "expires_at": None if row[8] is None else str(row[8]),
         "evidence": evidence,
-        # Recovery result only exists once a command reached a settled
-        # state; null is honest "not settled yet" (unknown stays unknown).
+        # Recovery result only exists once a command reached a settled state; null is honest "not settled yet" (unknown stays unknown).
         "result": _parse_json_container(row[9]),
     }
     dto.update(_text_field(payload.get("reason"), MAX_TEXT_BYTES, "reason"))
@@ -902,31 +817,14 @@ def _recovery_action_dto(row: Any) -> dict[str, Any]:
     return dto
 
 
-# ---------------------------------------------------------------------------
 # The Query Service
-# ---------------------------------------------------------------------------
 
 
 def _strict_usage_rows(
     conn: sqlite3.Connection, project_id: str, task_id: str | None,
     rows: tuple[usage.UsageRecord, ...],
 ) -> list[tuple[usage.UsageRecord, usage.UsageRecord | None]]:
-    """Batch equivalent of strict_task_records over a lenient ledger scan.
-
-    The core reader re-decodes the entire project per task and raises on
-    corrupt rows. Keep append order and original event identities here,
-    including when a projected locality or billing source changes the digest.
-
-    Locality authority mirrors :func:`teamcraft.usage.strict_task_records`
-    exactly — frozen route/cloud evidence, then the sealed record's own
-    stored locality, then ONLY the shared fallback
-    :func:`teamcraft.usage._project_route_catalog` /
-    :func:`teamcraft.usage._locality_fallback_place` helpers (``codex`` /
-    ``claude`` harnesses and reserved cloud pairs classify as ``cloud``; a
-    UNIQUE explicit route-catalog entry classifies as its declared
-    ``local``/``cloud``; any catalog problem degrades silently to the
-    unchanged NULL locality).  Both projections must stay same-source.
-    """
+    """Batch equivalent of strict_task_records over a lenient ledger scan."""
     attempts = conn.execute(
         "SELECT a.id,t.id,a.status,a.finished_at,t.created_at,"
         "(SELECT role FROM members WHERE attempt_id=a.id LIMIT 1) "
@@ -955,9 +853,7 @@ def _strict_usage_rows(
             evidence.setdefault(aid, []).append((eid, kind, owner, raw))
 
     missing = []
-    # Lazy, read at most once per projection: the explicit route catalog is
-    # only needed when some Attempt has no frozen locality evidence at all
-    # (shared with usage.strict_task_records — one implementation, both paths).
+    # Lazy, read at most once per projection.
     route_catalog = None
     route_catalog_read = False
     for aid, tid, status, finished, created, member_role in attempts:
@@ -983,11 +879,7 @@ def _strict_usage_rows(
                 marker = data
                 marker_event_id = eid
             elif kind == "usage.collection_reconciled":
-                # A validated supersession of a finalized-UNAVAILABLE marker
-                # (teamcraft.harness_usage.reconcile_terminal_usage): accepted
-                # only against the one marker it names, declaring an exact
-                # seal.  Malformed, duplicate, or conflicting markers fail
-                # closed below; the finalized marker itself is untouched.
+                # A validated supersession of a finalized-UNAVAILABLE marker (teamcraft.harness_usage.reconcile_terminal_usage).
                 if (reconciled is not None or data.get("attempt_id") != aid
                         or owner != tid):
                     raise ConflictError("inconsistent reconciled marker")
@@ -999,9 +891,6 @@ def _strict_usage_rows(
             elif data.get("catalog_digest") and data.get("locality") == "local":
                 local = True
         if reconciled is not None:
-            # The reconciled marker becomes the seal authority ONLY when it
-            # supersedes the one finalized-unavailable marker of this Attempt
-            # and declares exact; anything else is a conflict, never a guess.
             if (marker is None or marker.get("status") != "unavailable"
                     or reconciled.get("supersedes_event_id") != marker_event_id
                     or reconciled.get("status") != "exact"):
@@ -1021,7 +910,6 @@ def _strict_usage_rows(
 
         sealed = None
         # A corrupt ledger row may have been withheld by the lenient scan.
-        # Never substitute the report for an unreadable sealed measurement.
         if state == "exact" and any(r.usage_id == marker.get("usage_id") for r in group):
             sealed = usage._sealed_record(conn, project_id, tid, aid, marker, bindings, group)
             if reconciled is not None and \
@@ -1040,10 +928,7 @@ def _strict_usage_rows(
         if sealed and not place:
             place = sealed.locality
         if place is None and sealed is not None:
-            # Shared fallback (identical helpers to usage.strict_task_records):
-            # frozen evidence wins, a reserved cloud pair classifies as cloud,
-            # a unique catalog entry as its declared locality, and any catalog
-            # problem degrades silently to the unchanged NULL locality.
+            # Shared fallback (identical helpers to usage.strict_task_records).
             if not route_catalog_read:
                 route_catalog_read = True
                 route_catalog = usage._project_route_catalog(conn, project_id)
@@ -1207,16 +1092,11 @@ class QueryService:
     def database_path(self) -> Path:
         return self._db_path
 
-    # -- read channel ---------------------------------------------------------
+    # Read channel
 
     @contextlib.contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:
-        """One fresh strict read-only connection, schema-gated.
-
-        ``mode=ro`` physically refuses DDL/DML and never creates a missing
-        file; the version gate mirrors the core's ``require_head`` so the
-        API never serves a schema it does not understand.
-        """
+        """One fresh strict read-only connection, schema-gated."""
 
         if not self._db_path.is_file():
             raise QueryUnavailableError(
@@ -1247,7 +1127,7 @@ class QueryService:
         finally:
             conn.close()
 
-    # -- shared internal queries ----------------------------------------------
+    # Shared internal queries
 
     def _require_project(self, conn: sqlite3.Connection, project_id: str) -> Any:
         row = conn.execute(
@@ -1267,7 +1147,7 @@ class QueryService:
             raise NotFoundError(f"task not found: {task_id}")
         return row
 
-    # -- Projects -------------------------------------------------------------
+    # Projects
 
     def list_projects(self, *, limit: int | None = None, offset: int | None = None) -> dict[str, Any]:
         page_limit, page_offset = _page(limit, offset)
@@ -1364,11 +1244,7 @@ class QueryService:
         }
 
     def list_milestones(self, project_id: str) -> dict[str, Any]:
-        """Return project-plan milestones with task progress, breakdown, and DAG edges.
-
-        This projection intentionally derives counts from the task authority,
-        never from agent liveness or attempt state.
-        """
+        """Return project-plan milestones with task progress, breakdown, and DAG edges."""
         project_id = _entity_id(project_id, "project_id")
         with self._read() as conn:
             conn.execute("BEGIN")
@@ -1465,7 +1341,7 @@ class QueryService:
             self._require_project(conn, project_id)
             return milestone_sync.export_project_milestones_plan(conn, project_id)
 
-    # -- Tasks ---------------------------------------------------------------
+    # Tasks
 
     def list_tasks(
         self,
@@ -1536,20 +1412,7 @@ class QueryService:
         ]
         return depends_on, required_by
 
-    # -- Dependency DAG (M6-01, read-only visualization) -----------------------
-    #
-    # One server-side graph read for the console's DAG view (roadmap 9.6
-    # M6-01).  The graph is DERIVED exclusively from durable facts — the
-    # same ``tasks`` and ``task_dependencies`` rows the CLI and
-    # ``list_dependencies`` read — so the UI's arrows are byte-for-byte the
-    # core's edges (roadmap acceptance: "UI 与后端依赖一致").  Nothing here
-    # writes: this surface adds no edge, moves no node, and cannot close a
-    # cycle; the Core's ``add_dependency`` cycle check remains the single
-    # authority (``acyclic``/``cycle_nodes`` verify the invariant instead of
-    # assuming it).  Blocker explanations are structured facts, not guesses:
-    # ``unmet_dependencies`` mirrors the domain's own "dependency not DONE"
-    # predicate (``_UNFINISHED_DEPS_SQL``) and ``blocking_path`` walks that
-    # same predicate upstream, bounded and flagged.
+    # Dependency DAG ----------------------- One server-side graph read for the console's DAG view.
 
     def project_dependency_graph(
         self,
@@ -1560,17 +1423,7 @@ class QueryService:
         limit: int | None = None,
         offset: int | None = None,
     ) -> dict[str, Any]:
-        """Read-only dependency DAG for one project.
-
-        ``nodes`` carry the durable Task facts (status, kind/role, risk)
-        plus derived topological ``depth``, dependency id lists, unmet
-        dependency blockers and the runtime members assigned to each Task.
-        ``edges`` are ``{"source": depends_on_id, "target": task_id}`` —
-        read the arrow as "source must reach DONE before target is
-        dependency-clear".  Filters (status/kind) and pagination apply to
-        ``nodes`` only; edges pointing outside the returned page are
-        reported in ``edges_outside_page`` instead of silently dropped.
-        """
+        """Read-only dependency DAG for one project."""
 
         status = _choice(status, frozenset(TASK_STATUSES), "status")
         kind = _choice(kind, frozenset(TASK_KINDS), "kind")
@@ -1595,8 +1448,7 @@ class QueryService:
                 " WHERE task_id IS NOT NULL ORDER BY name ASC"
             ).fetchall()
 
-        # -- full-graph facts (independent of filters, so filtering never
-        #     relabels or repositions a node's durable semantics) ----------
+        # Full-graph facts (independent of filters, so filtering never relabels or repositions a node's durable semantics)
         tasks: dict[str, dict[str, Any]] = {}
         order: list[str] = []
         for row in task_rows:
@@ -1616,19 +1468,13 @@ class QueryService:
         required_by: dict[str, list[str]] = {tid: [] for tid in order}
         edges_all: list[tuple[str, str]] = []
         for task_id, depends_on_id in ((str(r[0]), str(r[1])) for r in edge_rows):
-            # Defensive: an edge naming a task outside this project's read
-            # (should be impossible through core paths) is surfaced in the
-            # dangling report, never rendered as a confirmed arrow.
             if task_id not in tasks or depends_on_id not in tasks:
                 continue
             depends[task_id].append(depends_on_id)
             required_by[depends_on_id].append(task_id)
             edges_all.append((depends_on_id, task_id))
 
-        # Kahn longest-path depth over the FULL project graph.  Nodes left
-        # after the sweep are in (or downstream of) a cycle — the Core
-        # forbids cycles at write time, so this is a tamper/self-consistency
-        # signal, reported honestly rather than rendered as a fake layout.
+        # Kahn longest-path depth over the FULL project graph.
         pending_counts = {tid: len(depends[tid]) for tid in order}
         depth: dict[str, int | None] = {
             tid: (0 if pending_counts[tid] == 0 else None) for tid in order
@@ -1696,7 +1542,7 @@ class QueryService:
                 "phase": str(phase),
             })
 
-        # -- filtered page ------------------------------------------------------
+        # Filtered page
         filtered = [
             tid for tid in order
             if (status is None or tasks[tid]["status"] == status)
@@ -1792,7 +1638,7 @@ class QueryService:
             ],
         }
 
-    # -- Attempts --------------------------------------------------------------
+    # Attempts
 
     def list_attempts(
         self,
@@ -1852,25 +1698,19 @@ class QueryService:
                 " WHERE attempt_id = ? ORDER BY id ASC",
                 (attempt_id,),
             ).fetchall()
-            # A corrupt capability record must not 500 the attempt detail:
-            # degrade ONLY this field (snapshot null + explicit error code),
-            # every other attempt fact stays intact (single-entity analogue
-            # of the M1 roster per-member degradation).
+            # A corrupt capability record must not 500 the attempt detail.
             capability_snapshot: dict[str, Any] | None = None
             capability_error: str | None = None
             try:
                 capability_snapshot = providers.get_attempt_capabilities(
                     conn, attempt_id)
             except ConflictError as exc:
-                # The provider's failure vocabulary distinguishes a malformed
-                # payload from a digest mismatch; anything unrecognized
-                # degrades as "malformed" (safe default, no text echoed).
+                # The provider's failure vocabulary distinguishes a malformed payload from a digest mismatch.
                 capability_error = (
                     "digest_mismatch" if "digest mismatch" in str(exc)
                     else "malformed")
         dto = _attempt_summary_dto(row)
-        # Layered view: Task status (via task_id), Attempt status (here),
-        # and Session live signals (sessions[]) stay three separate facts.
+        # Layered view: Task status (via task_id), Attempt status (here), and Session live signals (sessions[]) stay three separate facts.
         dto["brief"] = _brief_dto(brief_row) if brief_row is not None else None
         dto["prompt_delivery"] = (
             _prompt_delivery_dto(delivery_row) if delivery_row is not None else None
@@ -1909,7 +1749,7 @@ class QueryService:
             raise NotFoundError(f"session not found: {session_id}")
         return _session_dto(row)
 
-    # -- Agents and runtime members -------------------------------------------
+    # Agents and runtime members
 
     def project_roster(self, project_id: str, *, limit: int | None = None,
                        offset: int | None = None) -> dict[str, Any]:
@@ -2009,10 +1849,7 @@ class QueryService:
                             elif loc_local:
                                 frozen_locality = "local"
                     except (ConflictError, DomainError):
-                        # Review M1: one malformed ledger record (usage event or
-                        # capability snapshot) must not 500 the roster.  Degrade
-                        # THIS member's ledger-derived fields to null; every
-                        # other member and the endpoint itself stay intact.
+                        # Review M1: one malformed ledger record (usage event or capability snapshot) must not 500 the roster.
                         degraded = True
                         selected = {}
                         records = []
@@ -2131,7 +1968,7 @@ class QueryService:
             raise NotFoundError(f"member not found: {member_name}")
         return _member_dto(row)
 
-    # -- CEO initialization / protocol -----------------------------------------
+    # CEO initialization / protocol
 
     def get_ceo_view(self, project_id: str) -> dict[str, Any]:
         """Initialization record + protocol facts for a project (nullable)."""
@@ -2161,12 +1998,7 @@ class QueryService:
 
     @staticmethod
     def _protocol_summary(repo_path: str) -> dict[str, Any]:
-        """Best-effort protocol view via the shared M1-08 discovery path.
-
-        File-level failures (missing/malformed/pinned mismatch) degrade to
-        ``available: false`` per harness; error text (which contains paths)
-        is never surfaced.
-        """
+        """Best-effort protocol view via the shared M1-08 discovery path."""
 
         from .ceo_protocol import ProtocolError, discover_protocol
 
@@ -2191,7 +2023,7 @@ class QueryService:
             "harnesses": harnesses,
         }
 
-    # -- Events ---------------------------------------------------------------
+    # Events
 
     def list_events(
         self,
@@ -2243,7 +2075,7 @@ class QueryService:
             )
             rows = conn.execute(
                 f"SELECT {_EVENT_COLUMNS} FROM events WHERE {where}"
-                # Durable seq is the ordering authority (review 9.1 M3-03).
+                # Durable seq is the ordering authority.
                 + (" ORDER BY seq DESC" if newest_first else " ORDER BY seq ASC")
                 + " LIMIT ? OFFSET ?",
                 (*params, page_limit, page_offset),
@@ -2260,7 +2092,7 @@ class QueryService:
             raise NotFoundError(f"event not found: {event_id}")
         return _event_dto(row)
 
-    # -- Wakes -----------------------------------------------------------------
+    # Wakes
 
     def list_wakes(
         self,
@@ -2339,7 +2171,7 @@ class QueryService:
             )
         return _wake_cursor_dto(row)
 
-    # -- Approvals ---------------------------------------------------------------
+    # Approvals
 
     def list_approvals(
         self,
@@ -2393,7 +2225,7 @@ class QueryService:
             raise NotFoundError(f"approval not found: {approval_id}")
         return _approval_dto(row)
 
-    # -- Recovery records ---------------------------------------------------------
+    # Recovery records
 
     def list_recovery_actions(
         self,
@@ -2410,8 +2242,7 @@ class QueryService:
         action = _choice(action, RECOVERY_ACTIONS, "action")
         state = _choice(state, frozenset(COMMAND_STATES), "state")
         page_limit, page_offset = _page(limit, offset)
-        # Columns stay commands.-qualified so the optional tasks JOIN
-        # (needed for the project filter) cannot introduce ambiguity.
+        # Columns stay commands.-qualified so the optional tasks JOIN (needed for the project filter) cannot introduce ambiguity.
         clauses = ["commands.kind LIKE ?", "json_valid(commands.payload_json)"]
         params: list[Any] = [RECOVERY_KIND_PREFIX + "%"]
         if action is not None:
@@ -2459,7 +2290,7 @@ class QueryService:
             raise NotFoundError(f"recovery action not found: {command_id}")
         return _recovery_action_dto(row)
 
-    # -- Verifications -----------------------------------------------------------
+    # Verifications
 
     def list_verifications(
         self,
@@ -2551,16 +2382,6 @@ class QueryService:
             total,
         )
 
-    # -- Usage & cost (M5-05) ---------------------------------------------------
-    #
-    # Every number here derives from the durable M5-04 ledger (usage.recorded
-    # events + the CEO/Wake projection over the wakes table) — never from a
-    # re-derived guess.  Presentation rules fixed by the roadmap line M5-05:
-    # missing quantities are labeled ``unavailable`` (never zero), totals that
-    # still contain NULL contributors are labeled ``partial`` and their strict
-    # value stays null, every figure carries its currency and price version
-    # labels, and failed attempts are included because the ledger already
-    # records them.
 
     @staticmethod
     def _usage_completeness(total: Any) -> str:
@@ -2591,14 +2412,7 @@ class QueryService:
     @staticmethod
     def _usage_total_label(record_count: int,
                           completenesses: list[str]) -> str:
-        """Overall label derived from the ACTUAL per-dimension verdicts.
-
-        Earlier this claimed ``partial`` for any non-empty set — a label
-        inconsistency the M5-05 QA pass flagged: nothing may be called
-        partial unless some dimension really has NULL contributors, and a
-        set whose reported dimensions are all known reads complete-with-
-        gaps-explicit, never a blanket partial.
-        """
+        """Overall label derived from the ACTUAL per-dimension verdicts."""
 
         kinds = set(completenesses)
         if record_count == 0 or not kinds or kinds == {"unavailable"}:
@@ -2632,7 +2446,7 @@ class QueryService:
         try:
             when = datetime.fromisoformat(record.recorded_at)
         except (TypeError, ValueError):
-            return False  # unparsable rows are never shown as in-window
+            return False  # Unparsable rows are never shown as in-window
         if when.tzinfo is None:
             return False
         when = when.astimezone(timezone.utc)
@@ -2662,7 +2476,7 @@ class QueryService:
             currency_label = "unavailable"
         return {
             "usage_id": original.usage_id if original else record.usage_id,
-            #: durable trace: the exact append that carries this record.
+            # Durable trace: the exact append that carries this record.
             "event_id": "evt-usage-" + original.record_digest[:40] if original else None,
             "role": record.role,
             "source": record.source,
@@ -2704,15 +2518,7 @@ class QueryService:
 
     @classmethod
     def _usage_trend(cls, records: list[Any]) -> list[dict[str, Any]]:
-        """UTC-day trend buckets; NULLs stay visible inside every bucket.
-
-        Every bucket's ``totals`` uses the SAME shape as project/task/CEO
-        totals (``dimensions`` + ``cost_by_currency`` carrying
-        ``known_sum``/``unknown_count``/``completeness``).  One contract
-        means the console renders trend and grand totals with the exact
-        same helpers — a second compact shape here once rendered costs as
-        ``undefined`` (M5-05 QA blocker).
-        """
+        """UTC-day trend buckets; NULLs stay visible inside every bucket."""
 
         buckets: dict[str, list[Any]] = {}
         for record in records:
@@ -2746,13 +2552,7 @@ class QueryService:
         limit: int | None = None, offset: int | None = None,
         _records: list[usage.UsageRecord] | None = None,
     ) -> dict[str, Any]:
-        """Usage/cost view over the durable ledger for one project.
-
-        Filters implement the roadmap's screening: CEO/Worker/Verifier role,
-        local/cloud locality, precision and an ISO time window.  Totals,
-        breakdowns and the trend aggregate the WHOLE filtered set even when
-        ``items`` is only a page.
-        """
+        """Usage/cost view over the durable ledger for one project."""
 
         project_id = _entity_id(project_id, "project_id")
         role = _choice(role, usage.USAGE_ROLES, "role")
@@ -2798,8 +2598,7 @@ class QueryService:
                         "since": since_dt.isoformat() if since_dt else None,
                         "until": until_dt.isoformat() if until_dt else None},
             "record_count": totals.record_count,
-            #: corrupt ledger rows skipped by this projection (never a
-            #: silent drop: a non-zero count says records were withheld).
+            # Corrupt ledger rows skipped by this projection (never a silent drop: a non-zero count says records were withheld).
             "corrupt_records": corrupt_records,
             "totals": self._usage_totals_dto(totals),
             "breakdown": breakdown_dto,
@@ -2869,9 +2668,6 @@ class QueryService:
                         "since": since_dt.isoformat() if since_dt else None,
                         "until": until_dt.isoformat() if until_dt else None},
             "record_count": totals.record_count,
-            #: corrupt ledger rows skipped while scanning the project ledger
-            #: (a corrupt row cannot be trusted with its task_id either, so
-            #: the count reflects the whole scan — see list_usage_lenient).
             "corrupt_records": corrupt_records,
             "totals": self._usage_totals_dto(totals),
             "per_attempt": {
@@ -2896,13 +2692,7 @@ class QueryService:
         self, project_id: str, *, target: str | None = None,
         since: str | None = None, until: str | None = None,
     ) -> dict[str, Any]:
-        """CEO/Wake usage from the durable wakes ledger + CEO ledger rows.
-
-        ``wake_count`` counts delivered-or-possibly-delivered wakes
-        (sending/submitted/acknowledged/processed/unknown); ``pending`` and
-        reconciled ``blocked`` never count.  CEO token/cost measurements are
-        unavailable in this runtime and stay null — never zero.
-        """
+        """CEO/Wake usage from the durable wakes ledger + CEO ledger rows."""
 
         project_id = _entity_id(project_id, "project_id")
         target = "ceo" if target is None else target
@@ -2940,9 +2730,6 @@ class QueryService:
             "project_id": project_id,
             "target": target,
             "window": {"since": since_iso, "until": until_iso},
-            #: corrupt ledger rows skipped while scanning the CEO-role slice
-            #: (a corrupt row cannot be trusted with its role either, so the
-            #: count reflects the whole scan — see list_usage_lenient).
             "corrupt_records": corrupt_records,
             "wake_usage": {
                 "wake_count": wake_view.wake_count,

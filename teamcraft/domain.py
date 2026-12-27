@@ -1,75 +1,4 @@
-"""M1-04 step 1: domain state machines and persistence over the v2 schema.
-
-Scope (deliberately small, review-first):
-
-* Task / Attempt / Session state machines as explicit, inspectable transition
-  tables (:func:`task_transition_targets`, :func:`attempt_transition_targets`,
-  :func:`session_transition_targets`) — status *strings* are canonical
-  lowercase, chosen so they never collide with legacy ``phase`` / ``live_state``
-  spellings and so the v1 partial unique index
-  ``ux_attempts_single_occupying`` (which matches ``upper(status)``) keeps
-  working unchanged;
-* persistence APIs that only ever mutate through :func:`teamcraft.storage.transaction`
-  (an already-open outer transaction is reused, never nested), on top of the
-  v2 ``task_dependencies`` edge table;
-* DAG dependency edges with concrete cycle-path reporting
-  (:class:`teamcraft.errors.DependencyCycleError`, ``cycle`` is a closed path:
-  consecutive entries are dependency edges and the last entry repeats the
-  first);
-* READY derivation (``recompute_ready``) and deterministic dispatch ordering
-  (``ready_queue``: priority DESC, created_at ASC, id ASC);
-* optimistic concurrency on Task rows via compare-and-swap on ``version``
-  (:class:`teamcraft.errors.VersionConflictError`) — every real mutation of
-  a Task or of its dependency edges bumps ``version`` exactly once, so
-  staleness is never invisible (CEO review M1-04 #1); and events that assert
-  dependency satisfaction (``dependencies_satisfied``, ``dispatch_reserved``)
-  re-verify the DONE fact from ``task_dependencies`` inside the transaction
-  rather than trusting status/queue derivations (CEO review M1-04 #2).
-
-Non-goals for this step (owned by later tasks, intentionally absent):
-Scheduler/lease/dispatch mechanics (M2), M4 Worktree/Commit/Diff delivery,
-``delivery_status`` persistence (per M0 review 8.2-4
-``READY_FOR_ACCEPTANCE`` must not be smuggled into the Task main-status enum),
-Watcher/reconcile, and any touch of real ``.teamcraft`` runtime state.
-
-Hard invariants pinned by tests (``tests/test_domain_m104.py``):
-
-1. **UNKNOWN occupies the slot**: an ``unknown`` attempt holds the task's
-   single occupying-attempt slot; a violating insert maps the DB constraint
-   (``ux_attempts_single_occupying``) to
-   :class:`teamcraft.errors.AttemptSlotOccupiedError` and rolls the whole
-   transaction back — the Task row is not bumped (M0 review 8.2-7/8.2-11);
-2. **Session state is never Task completion**: ``observe_session`` writes only
-   the ``sessions`` row; the Task machine has no session-signal events
-   (``session_idle``/``session_done``/``pane_gone`` are refused as illegal),
-   and a vanished session never changes a Task's id or version
-   (M0 review 8.2-4, 9.1 M1-04 / ADR-001 8.2-3);
-3. **Cycles report the path**: adding a dependency edge that would close a
-   cycle raises with the concrete closed path, self-dependency included;
-   dependency CRUD demands the caller's ``expected_version``, bumps the
-   owning Task exactly once per REAL change, and never bumps on idempotent
-   no-ops or refusals (CEO review M1-04 fix 3);
-4. **READY->RUNNING is atomic with reservation**: ``dispatch_reserved`` is
-   refused through generic :func:`apply_task_event`
-   (reason ``RESERVATION_REQUIRED``); only :func:`create_attempt` performs
-   the transition, together with the attempt insert and an in-transaction
-   re-check that every hard dependency is ``done`` (CEO review M1-04 fix 2);
-5. **Schema head is demanded**: domain services refuse to run against an
-   audited-but-lagging v1 database with
-   :class:`teamcraft.errors.SchemaOutOfDateError`, while the storage layer's
-   own contracts keep working there (M1-03 compatibility);
-6. **Execution completion gates terminal Task movement** (CEO review P1-B):
-   ``worker_reported_done`` / DONE / FAILED / CANCELLED refuse unless the
-   current Attempt is ``finished`` (success claims) or at least settled
-   (no occupying attempt); UNKNOWN always demands reconcile first; and
-   dependencies are conservatively same-Project only — PLAN/ADR leave
-   cross-Project semantics unspecified, so this implementation rejects them
-   (CEO review P1-A);
-7. **Evidence-version bumps invalidate queued commands** (M1-05): every
-   accepted Task CAS bump atomically expires PENDING commands whose evidence
-   binds this Task at an older version (review 8.2-6 principle), inside the
-   same transaction (:mod:`teamcraft.commands` layer).
-"""
+"""Domain state machines and persistence over the v2 schema."""
 
 from __future__ import annotations
 
@@ -103,12 +32,9 @@ from .storage import (
     TeamCraftConnection,
 )
 
-# ---------------------------------------------------------------------------
-# Canonical status enums (lowercase on disk; see module docstring)
-# ---------------------------------------------------------------------------
+# Canonical status enums
 
-#: Task main-status enum (PLAN 5.1).  ``delivery_status`` is deliberately NOT
-#: part of this enum and is not persisted in this step (M0 review 8.2-4).
+# Task main-status enum.
 TASK_STATUSES: tuple[str, ...] = (
     "pending",
     "ready",
@@ -122,38 +48,24 @@ TASK_STATUSES: tuple[str, ...] = (
     "cancelled",
 )
 
-#: Terminal Task statuses: no outgoing transitions, no dependency edits.
+# Terminal Task statuses: no outgoing transitions, no dependency edits.
 TERMINAL_TASK_STATUSES = frozenset({"done", "cancelled", "failed"})
 
-#: Task statuses whose dependency edges may be added/removed (M3-04 tightens
-#: this further with evidence invalidation; refusing in-flight edits early is
-#: the conservative default).
+# Task statuses whose dependency edges may be added/removed.
 DEPENDENCY_EDITABLE_STATUSES = frozenset({"pending", "ready", "blocked"})
 
-#: M3-04: statuses a controlled pause may settle from.  RUNNING/VERIFYING
-#: keep their in-flight Attempt; pausing mid-flight would strand the slot, so
-#: pause targets the dispatchable/held set only (cancel covers in-flight via
-#: the recovery request path).
+# Statuses a controlled pause may settle from.
 PAUSABLE_TASK_STATUSES = frozenset({"pending", "ready", "blocked"})
 
-#: M3-04 execution-policy surface (roadmap: delivery/router/verifier/
-#: timeout/max-attempt).  Values persist on the Task; the dispatch-affecting
-#: part (max_attempts) lands on the enforced column, the rest is durable
-#: configuration the M4 executors consume.
+# Execution-policy surface.
 EXECUTION_POLICY_KEYS = frozenset(
     {"delivery", "router", "verifier", "timeout_seconds", "max_attempts",
      "direct_pr"}
 )
-#: Mirrors PLAN's acceptance modes (report-only / local-only / direct-PR /
-#: ship); anything else is rejected before persistence.
+# Mirrors PLAN's acceptance modes (report-only / local-only / direct-PR / ship); anything else is rejected before persistence.
 DELIVERY_MODES = frozenset({"report_only", "local_only", "direct_pr", "ship"})
 
-#: M4-05: the closed shape of the ``direct_pr`` sub-policy.  A ``direct_pr``
-#: Task is only executable when this configuration is EXPLICITLY persisted on
-#: the Task (delivery=direct_pr plus repo/base); there are no defaults for
-#: which repository or base branch code may land in, and any later edit of it
-#: bumps the Task version and re-digests the policy, invalidating stale PR
-#: evidence and approvals exactly like every other policy drift.
+# The closed shape of the ``direct_pr`` sub-policy.
 DIRECT_PR_POLICY_KEYS = frozenset({"repo", "base", "merge_method"})
 DIRECT_PR_MERGE_METHODS = frozenset({"merge", "squash", "rebase"})
 _DIRECT_PR_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
@@ -186,13 +98,7 @@ def _validate_direct_pr_subpolicy(value: Any) -> dict:
 
 
 def direct_pr_config(policy: Any) -> dict | None:
-    """Return the normalized direct-PR config, or ``None`` when the policy is
-    not a complete explicit ``direct_pr`` policy.
-
-    Never raises: callers use this as a question ("is direct-PR execution
-    durably configured?"), and ``None`` must become a fail-closed refusal in
-    the executor, not an exception at read time.
-    """
+    """Return the normalized direct-PR config, or ``None`` when the policy is not a complete explicit ``direct_pr`` policy."""
 
     if not isinstance(policy, dict) or policy.get("delivery") != "direct_pr":
         return None
@@ -204,8 +110,7 @@ def direct_pr_config(policy: Any) -> dict | None:
     except ValidationError:
         return None
 
-#: Attempt statuses (PLAN 5.2).  ``unknown`` is non-terminal: only a
-#: reconcile-class event may resolve it, and it keeps the occupying slot.
+# Attempt statuses.
 ATTEMPT_STATUSES: tuple[str, ...] = (
     "created",
     "starting",
@@ -216,16 +121,13 @@ ATTEMPT_STATUSES: tuple[str, ...] = (
     "cancelled",
 )
 
-#: Attempt statuses that end execution for good (slot released).
+# Attempt statuses that end execution for good (slot released).
 TERMINAL_ATTEMPT_STATUSES = frozenset({"finished", "failed", "cancelled"})
 
-#: Mirror of the storage-layer occupying set — kept as the single reference,
-#: never re-spelled here (M1-04 keeps it unchanged).
+# Mirror of the storage-layer occupying set — kept as the single reference, never re-spelled here.
 OCCUPYING_ATTEMPT_STATUSES = OCCUPYING_ATTEMPT_STATUSES
 
-#: Session live-signal states (PLAN/M0 review 8.2-4: idle/working are live
-#: signals, *not* progress; exited/missing are liveness observations).
-#: ``unknown`` is the conservative initial and re-probe state.
+# Session live-signal states.
 SESSION_STATES: tuple[str, ...] = (
     "unknown",
     "starting",
@@ -235,64 +137,35 @@ SESSION_STATES: tuple[str, ...] = (
     "missing",
 )
 
-#: Priority is an integer 0..100 (higher wins); default mirrors the v1 DDL.
+# Priority is an integer 0..100 (higher wins); default mirrors the v1 DDL.
 PRIORITY_MIN = 0
 PRIORITY_MAX = 100
 DEFAULT_PRIORITY = 50
 
-# ---------------------------------------------------------------------------
 # Transition tables
-# ---------------------------------------------------------------------------
 
-# M4-04 local-only delivery: one accepted Commit on the Attempt's own branch
-# is what completes a ``local_only`` ship Task.  The facts ride the durable
-# append-only ``events`` stream (same storage pattern M4-02 used for worktree
-# lifecycle, so no schema step is needed); these constants name the contract
-# shared by :mod:`teamcraft.delivery` and the fact gate below.  ``ship`` (the
-# default policy when no delivery mode is configured) and ``direct_pr`` keep
-# waiting on M4-05/M4-06: only an explicit ``local_only`` policy plus a bound
-# Commit/Diff/Verifier chain may fire ``local_delivery_accepted``.
+# Local-only delivery: one accepted Commit on the Attempt's own branch is what completes a ``local_only`` ship Task.
 LOCAL_DELIVERY_ACCEPT_EVENT = "local_delivery_accepted"
 DELIVERY_CONTRACT_VERSION = 1
 COMMIT_EVIDENCE_EVENT_KIND = "delivery_commit_evidence"
 SHIP_EVIDENCE_EVENT_KIND = "delivery_ship_evidence"
 DELIVERY_APPROVAL_EVENT_KIND = "delivery_approval"
-#: The only proposed/accepted action this milestone understands.
+# The only proposed/accepted action this milestone understands.
 LOCAL_ONLY_ACCEPT_ACTION = "accept_local_commit"
-#: Branches that local delivery must NEVER commit to or accept on.
+# Branches that local delivery must NEVER commit to or accept on.
 PROTECTED_BRANCH_NAMES = frozenset({"main", "master"})
 
-# M4-05 direct-PR delivery: the durable contract that lets a ``direct_pr``
-# ship Task reach DONE through a real GitHub pull request.  Same append-only
-# ``events`` storage pattern as M4-04 (no schema step).  The flow has two
-# fenced, human-gated edges:
-#
-#   verifying --direct_pr_ready--> ready_to_merge   (PR created/adopted, the
-#       head/base/check facts recorded, PR open+mergeable+checks-passing)
-#   ready_to_merge --approved_and_delivered--> done  (an explicit human
-#       Approval bound to the exact PR/head/base/intended-base, executed under
-#       a current fenced Leader, and durably confirmed as merged into the
-#       INTENDED base).
-#
-# ``approved_and_delivered`` was a hard M3 refusal; M4-05 replaces that with a
-# durable-fact gate (:func:`_require_direct_pr_delivery_acceptance`) that is
-# the direct-PR analogue of the M4-04 local-only gate.  Only verified merge into
-# the intended base completes the Task; nothing here ever pushes a protected
-# branch.
+# Direct-PR delivery: the durable contract that lets a ``direct_pr`` ship Task reach DONE through a real GitHub pull request.
 DIRECT_PR_READY_EVENT = "direct_pr_ready"
 PR_EVIDENCE_EVENT_KIND = "delivery_pr_evidence"
 PR_MERGE_APPROVAL_EVENT_KIND = "delivery_pr_merge_approval"
 PR_MERGE_EVIDENCE_EVENT_KIND = "delivery_pr_merge_evidence"
-#: The only proposed/accepted action the direct-PR flow understands.
+# The only proposed/accepted action the direct-PR flow understands.
 DIRECT_PR_MERGE_ACTION = "merge_direct_pr"
-#: Owner-directed recovery for pre-evidence legacy Attempts.  This event can
-#: only move VERIFYING to NEEDS_HUMAN; :mod:`teamcraft.recovery` owns the
-#: durable no-report/no-delivery proof and separate retry approval.
+# Owner-directed recovery for pre-evidence legacy Attempts.
 LEGACY_ATTEMPT_INCOMPLETE_EVENT = "legacy_attempt_incomplete"
 LEGACY_MISSING_REPORT_COMMAND_KIND = "recovery.legacy_missing_report"
 LEGACY_MISSING_REPORT_EVENT_KIND = "recovery.legacy_missing_report_disposition"
-#: Audited direct-workspace closure (verifying -> done) for eligible ship/scout
-#: Tasks executed at the project root without M4 worktree/PR delivery.
 DIRECT_WORKSPACE_ACCEPT_EVENT = "direct_workspace_accepted"
 DIRECT_REVIEW_COMMAND_KIND = "direct.review"
 DIRECT_ACCEPT_COMMAND_KIND = "direct.accept"
@@ -303,23 +176,14 @@ DIRECT_APPROVAL_INVALIDATED_EVENT_KIND = "direct.approval_invalidated"
 DIRECT_HISTORICAL_REPORT_EVENT_KIND = "direct.historical_report_attested"
 DIRECT_HISTORICAL_REVERIFICATION_EVENT_KIND = "direct.historical_reverification"
 DIRECT_ACCEPTANCE_SCHEMA_VERSION = 1
-#: GitHub PR evidence lives outside the local-only ``DELIVERY_CONTRACT_VERSION``
-#: payloads but shares the same integrity rule; versioned independently so a
-#: later hardening (partial unique indexes) can bump it without touching local.
-#:
-#: v2 adds the ``verifier_digest`` pin to PR evidence (the exact M4-03 PASS
-#: snapshot bound into the PR observation).  v1 rows are still READABLE for
-#: audit, but they are read-only and can NEVER satisfy readiness or completion:
-#: both gates query only the current version explicitly.
+# GitHub PR evidence lives outside the local-only ``DELIVERY_CONTRACT_VERSION`` payloads but shares the same integrity rule.
 PR_DELIVERY_CONTRACT_VERSION = 2
-#: Legacy direct-PR payload versions kept purely for read-only audit readers.
+# Legacy direct-PR payload versions kept purely for read-only audit readers.
 PR_DELIVERY_LEGACY_CONTRACT_VERSIONS = frozenset({1})
-#: Status-check conclusions that count as merge-ready (mirrors the adapter).
+# Status-check conclusions that count as merge-ready (mirrors the adapter).
 _PR_PASSING_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 
-#: (status, event) -> allowed target tuple.  Multiple targets mean the caller
-#: must choose one (ambiguous events, PLAN 5.1 rows "NEEDS_HUMAN 或 BLOCKED"
-#: and "BLOCKED / READY"); zero targets is an illegal transition.
+# (status, event) -> allowed target tuple.
 _TASK_TRANSITIONS: dict[tuple[str, str], tuple[str, ...]] = {
     ("pending", "dependencies_satisfied"): ("ready",),
     ("ready", "dispatch_reserved"): ("running",),
@@ -344,12 +208,10 @@ _TASK_TRANSITIONS: dict[tuple[str, str], tuple[str, ...]] = {
     ("needs_human", "human_reconciled"): ("blocked", "ready", "failed"),
 }
 
-#: ``user_cancel`` fires from every non-terminal status (PLAN 5.1 last row);
-#: terminal statuses have no outgoing edges at all.
+# ``user_cancel`` fires from every non-terminal status; terminal statuses have no outgoing edges at all.
 _CANCEL_EVENT = "user_cancel"
 
-#: Kind-aware state routing: only an approved report-only Scout can finish
-#: before M4; verification itself never completes a task.
+# Kind-aware state routing: only an approved report-only Scout can finish before M4; verification itself never completes a task.
 def task_transition_targets(
     status: str, event: str, kind: str = "ship"
 ) -> tuple[str, ...]:
@@ -374,21 +236,15 @@ def task_transition_targets(
             else ()
         )
     if event == LOCAL_DELIVERY_ACCEPT_EVENT:
-        # Local-only acceptance is a ship-kind path only; scouts complete via
-        # report_accepted.  The delivery-mode and evidence facts are re-checked
-        # against durable rows inside apply_task_event (the door below).
+        # Local-only acceptance is a ship-kind path only; scouts complete via report_accepted.
         return ("done",) if kind == "ship" else ()
     if event == DIRECT_PR_READY_EVENT:
-        # Direct-PR readiness is a ship-kind path only; the durable PR facts
-        # (open/mergeable/checks/head/base) are re-checked against events
-        # inside apply_task_event before verifying -> ready_to_merge fires.
+        # Direct-PR readiness is a ship-kind path only.
         return ("ready_to_merge",) if kind == "ship" else ()
     return _TASK_TRANSITIONS.get((status, event), ())
 
 
-#: Attempt machine (PLAN 5.2).  ``unknown`` closes ONLY through
-#: reconcile-class events — never ``abandon``/``fail`` shortcuts — so an
-#: unresolved dispatch can never be quietly forgotten.
+# Attempt machine.
 _ATTEMPT_TRANSITIONS: dict[tuple[str, str], tuple[str, ...]] = {
     ("created", "start"): ("starting",),
     ("created", "abandon"): ("cancelled",),
@@ -416,9 +272,7 @@ def attempt_transition_targets(status: str, event: str) -> tuple[str, ...]:
     return _ATTEMPT_TRANSITIONS.get((status, event), ())
 
 
-#: Session liveness machine.  Exit/missing observations may only fall back to
-#: ``unknown`` (a re-probe), never straight back to ``idle``/``working``:
-#: liveness never resumes by assumption.
+# Session liveness machine.
 _SESSION_TRANSITIONS: dict[str, frozenset[str]] = {
     "unknown": frozenset({"unknown", "starting", "idle", "working", "exited", "missing"}),
     "starting": frozenset({"idle", "working", "exited", "missing", "unknown"}),
@@ -437,9 +291,7 @@ def session_transition_targets(state: str, new_state: str) -> bool:
     return new_state in _SESSION_TRANSITIONS[state]
 
 
-# ---------------------------------------------------------------------------
 # Row records
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -467,12 +319,9 @@ class Task:
     version: int
     created_at: str
     updated_at: str
-    #: M3-04 dispatch gate: a paused Task is hidden from ``ready_queue`` and
-    #: ``create_attempt`` refuses it (TASK_PAUSED) until resumed.
+    # Dispatch gate: a paused Task is hidden from ``ready_queue`` and ``create_attempt`` refuses it (TASK_PAUSED) until resumed.
     paused: bool = False
-    #: Canonical JSON object of the per-task execution policy (M3-04):
-    #: delivery/router/verifier/timeout_seconds/max_attempts requests that
-    #: persisted through the optimistic-CAS policy write.
+    # Canonical JSON object of the per-task execution policy.
     execution_policy_json: str = "{}"
 
 
@@ -506,9 +355,7 @@ class SessionRecord:
     created_at: str
 
 
-# ---------------------------------------------------------------------------
 # Internal helpers
-# ---------------------------------------------------------------------------
 
 
 def _utc_iso(clock: Clock | None) -> str:
@@ -518,14 +365,7 @@ def _utc_iso(clock: Clock | None) -> str:
 
 @contextlib.contextmanager
 def _tx(conn: TeamCraftConnection) -> Iterator[TeamCraftConnection]:
-    """Durability gate: reuse an open outer transaction, else open one.
-
-    All domain writes run under :func:`teamcraft.storage.transaction` (BEGIN
-    IMMEDIATE + schema re-check + gated write channel).  When a caller already
-    holds a transaction the body joins it instead of nesting a BEGIN (SQLite
-    forbids the latter), which is what lets M1-05 later bundle state+event
-    writes into one atomic unit.
-    """
+    """Durability gate: reuse an open outer transaction, else open one."""
 
     if conn.in_transaction:
         yield conn
@@ -535,11 +375,7 @@ def _tx(conn: TeamCraftConnection) -> Iterator[TeamCraftConnection]:
 
 
 def require_head(conn: TeamCraftConnection) -> None:
-    """Refuse domain service on anything but this build's head schema.
-
-    An audited v1 database stays usable for storage contracts (M1-03); only
-    the domain layer demands ``task_dependencies`` (M1-04).
-    """
+    """Refuse domain service on anything but this build's head schema."""
 
     row = conn.execute("PRAGMA user_version").fetchone()
     version = int(row[0]) if row else 0
@@ -557,7 +393,7 @@ def require_head(conn: TeamCraftConnection) -> None:
         str(r[0])
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    missing = storage._V2_TABLES - tables  # first-party internals, same package
+    missing = storage._V2_TABLES - tables  # First-party internals, same package
     if missing:
         raise SchemaOutOfDateError(
             f"user_version={SCHEMA_VERSION} but tables are missing: "
@@ -607,11 +443,7 @@ def _cas_task(
     now: str,
     **fields: Any,
 ) -> Task:
-    """Compare-and-swap update of one Task row; refuses on version drift.
-
-    Bumps ``version`` exactly once per accepted write.  Callers must hold an
-    open write transaction (``_tx``).
-    """
+    """Compare-and-swap update of one Task row; refuses on version drift."""
 
     assignments = ["version = version + 1", "updated_at = ?"]
     values: list[Any] = [now]
@@ -635,10 +467,7 @@ def _cas_task(
             expected=expected_version,
             found=current.version,
         )
-    # M1-05 (review 8.2-6 principle): this bump IS the evidence-version
-    # change — PENDING commands bound to an older version of this Task are
-    # invalidated atomically with it, so a queued side effect can never fire
-    # against facts that no longer exist.
+    # : this bump IS the evidence-version change.
     invalidate_stale_commands_for_task(conn, task.id, now=now)
     return _fetch_task(conn, task.id)
 
@@ -674,26 +503,13 @@ _OCCUPYING_SQL = " AND upper(status) IN ({})".format(
     ", ".join("'" + s.upper() + "'" for s in OCCUPYING_ATTEMPT_STATUSES)
 )
 
-#: Events whose PLAN 5.1 condition column asserts the hard-dependency fact
-#: ("所有硬依赖按定义完成").  A caller may not smuggle this event past a DAG
-#: that still has unfinished upstreams: the fact is re-verified from
-#: ``task_dependencies`` inside the transaction, exactly as
-#: :func:`recompute_ready` derives it.
-#: (Evidence: doc/TEAMCRAFT_2_0_PLAN.md:350; M0 review 8.2-7 "不能仅依赖
-#: 内存状态" — here: not even the persisted status='ready' alone.)
+# Events whose PLAN 5.1 condition column asserts the hard-dependency fact ("所有硬依赖按定义完成").
 _FACT_GUARDED_TASK_EVENTS = frozenset({"dependencies_satisfied"})
 
-#: READY->RUNNING is reserved for :func:`create_attempt`, which writes the
-#: attempt-row reservation and the status transition in ONE transaction
-#: (PLAN 5.1: "事务抢占成功"; CEO review M1-04 fix 2).  The generic event
-#: door would allow RUNNING with no occupying attempt — a slot invariant the
-#: database cannot enforce afterwards — so apply_task_event refuses this
-#: event outright instead of trusting the caller to follow with a dispatch.
+# READY->RUNNING is reserved for:func:`create_attempt`, which writes the attempt-row reservation and the status transition in ONE transaction.
 _DISPATCH_EVENT = "dispatch_reserved"
 
-#: ``worker_reported_done`` asserts that a worker finished an execution
-#: (PLAN 5.1 "仅启动验证" presupposes a finished Attempt; M0 review 8.2-4
-#: "Worker 完成表示 Attempt 已停止执行并提交结构化结果").
+# ``worker_reported_done`` asserts that a worker finished an execution.
 _WORKER_DONE_EVENT = "worker_reported_done"
 
 _CURRENT_ATTEMPT_SQL = (
@@ -708,24 +524,7 @@ _OCCUPYING_ORDERED_SQL = (
 def _require_execution_finished(
     conn: TeamCraftConnection, task: Task, event: str, resolved: str
 ) -> None:
-    """Shared scout/ship execution-completion guard (CEO review M1-04 P1-B).
-
-    Enforced for ``worker_reported_done`` and every transition reaching a
-    terminal Task status:
-
-    * success claims (``worker_reported_done``, or a transition into DONE)
-      require the Task's current Attempt to be ``finished`` — an Attempt in
-      created/starting/active has not stopped executing, failed/cancelled
-      cannot masquerade as success, and an unresolved UNKNOWN must NEVER pass
-      the ordinary path (reconcile-class transition first, M0 review 8.2-11);
-    * non-success terminal exits (FAILED/CANCELLED) may not leave an attempt
-      occupying the slot — settle it first (abandon/fail/reconcile);
-    * everything else (READY claims, retry via explicitly cleared failure,
-      needs_human, blocked) is untouched: verifier evidence and Approval
-      decisions are handled by the M2-06 service boundary.
-
-    Runs inside the caller's write transaction; a refusal writes nothing.
-    """
+    """Shared scout/ship execution-completion guard."""
 
     def refuse(reason: str, message: str) -> IllegalTransitionError:
         return IllegalTransitionError(
@@ -787,33 +586,6 @@ _UNFINISHED_DEPS_SQL = (
     " WHERE d.task_id = ? AND p.status <> 'done' ORDER BY p.id"
 )
 
-# ---------------------------------------------------------------------------
-# M4-04 — durable local-only delivery facts (Commit/Diff/Verifier/Approval)
-#
-# The gate below is the SINGLE authority that lets ``verifying ->
-# done`` fire via ``local_delivery_accepted``.  It reads only durable facts
-# (append-only ``events`` rows + current Task/Attempt/Brief/WorkerReport/
-# verifier-profile rows) — never caller arguments — and fails closed:
-#
-# * an accept Approval must exist, bound to this Task at its CURRENT version
-#   (any Task/task/policy drift bumps the version and strands the binding);
-# * the Approval chain must reference exactly one ship Verification evidence
-#   row, which references exactly one Commit evidence row, with commit SHA,
-#   branch, base SHA, diff digest and evidence digest agreeing across every
-#   link (a tampered link breaks the recomputed digests and the chain);
-# * delivery mode ``local_only`` and the canonical policy digest must still
-#   match the live Task execution policy;
-# * the bound Attempt must be this Task's latest Attempt, finished, and the
-#   Brief/WorkerReport pins must still equal the durable rows;
-# * every pinned M4-03 verifier profile must still be the current approved
-#   version/config of its profile (verifier/config drift invalidates);
-# * the bound branch is never a protected branch name.
-#
-# Live Git re-verification (HEAD == bound commit, clean worktree, complete
-# diff) happens in :mod:`teamcraft.delivery` at evidence/approval time; the
-# Task machine here is the durable-fact floor, mirroring how ``report_accepted``
-# re-checks scout approvals from the table rows.
-# ---------------------------------------------------------------------------
 
 _LOCAL_ACCEPT_FACTS_SQL = (
     "SELECT ap.seq, ap.event_id, ap.payload_json,"
@@ -862,13 +634,7 @@ _DIGEST64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _delivery_payload_digest(payload: dict) -> str:
-    """SHA-256 over the payload's canonical JSON minus ``evidence_digest``.
-
-    The SAME rule is implemented in :mod:`teamcraft.delivery` (kept local to
-    each layer on purpose, mirroring the documented duplication of
-    ``require_head`` in ``events.py``); the M4-04 acceptance tests prove both
-    recomputations agree, so a payload that any layer accepts is byte-stable.
-    """
+    """SHA-256 over the payload's canonical JSON minus ``evidence_digest``."""
     stripped = {key: value for key, value in payload.items()
                 if key != "evidence_digest"}
     return hashlib.sha256(
@@ -980,11 +746,7 @@ def _delivery_json_field(payload: dict, key: str) -> Any:
 def _require_local_delivery_acceptance(
     conn: TeamCraftConnection, task: Task, event: str
 ) -> None:
-    """Fail-closed durable-fact gate for ``local_delivery_accepted``.
-
-    Raises :class:`IllegalTransitionError` with a stable reason code unless
-    every bound fact still holds at the Task's CURRENT version.
-    """
+    """Fail-closed durable-fact gate for ``local_delivery_accepted``."""
 
     def refuse(code: str, message: str) -> IllegalTransitionError:
         return IllegalTransitionError(
@@ -1119,14 +881,6 @@ def _require_local_delivery_acceptance(
                     f" {sorted(current_required.items())})")
 
 
-# ---------------------------------------------------------------------------
-# M4-05 — durable direct-PR delivery facts (PR evidence + merge + Approval)
-#
-# These gates are the direct-PR analogue of the M4-04 local-only gate: they
-# read ONLY durable append-only rows (never caller arguments) and fail closed.
-# ---------------------------------------------------------------------------
-
-
 def _pr_policy_digest(policy: dict) -> str:
     return hashlib.sha256(
         json.dumps(policy, sort_keys=True, separators=(",", ":"),
@@ -1190,14 +944,7 @@ def _require_pr_attempt_pins(conn: TeamCraftConnection, task: Task, payload: dic
 def _require_direct_pr_ready(
     conn: TeamCraftConnection, task: Task, event: str
 ) -> None:
-    """Fail-closed durable gate for ``direct_pr_ready`` (verifying -> ready).
-
-    A current-version, digest-stable PR evidence row must exist whose head is
-    the isolated Attempt branch, whose base is the intended base, whose checks
-    are recorded passing and mergeable, and whose Attempt/Brief/WorkerReport
-    pins are still live.  A MISSING ``gh``/auth never forms this row (the
-    adapter probes before any write), so readiness cannot be claimed falsely.
-    """
+    """Fail-closed durable gate for ``direct_pr_ready`` (verifying -> ready)."""
 
     def refuse(code: str, message: str) -> IllegalTransitionError:
         return IllegalTransitionError(
@@ -1295,15 +1042,7 @@ def _require_direct_pr_ready(
 def _require_direct_pr_delivery_acceptance(
     conn: TeamCraftConnection, task: Task, event: str
 ) -> None:
-    """Fail-closed durable gate for ``approved_and_delivered`` (the direct-PR
-    completion edge ``ready_to_merge -> done``).
-
-    Requires, at the Task's CURRENT version, a chain of durable rows that
-    together prove an explicit human Approval (bound to the exact PR/head/base/
-    intended-base) whose merge landed on the INTENDED base:
-    merge evidence -> PR evidence + merge Approval, with head/base/intended and
-    every digest consistent, and the Attempt/Brief/WorkerReport pins still live.
-    """
+    """Fail-closed durable gate for ``approved_and_delivered`` (the direct-PR completion edge ``ready_to_merge -> done``)."""
 
     def refuse(code: str, message: str) -> IllegalTransitionError:
         return IllegalTransitionError(
@@ -1314,10 +1053,7 @@ def _require_direct_pr_delivery_acceptance(
     if task.kind != "ship":
         raise refuse("M4_EVIDENCE_REQUIRED",
                     "only ship Tasks can complete via direct-PR merge")
-    # A Task not explicitly persisted as direct_pr keeps the legacy M3/M4
-    # refusal code (M4_EVIDENCE_REQUIRED): the mode-refusal door belongs to
-    # the direct-PR pipeline (direct_pr_ready / prepare), never to the
-    # generic completion edge, so pre-M4-05 consumers keep their contract.
+    # A Task not explicitly persisted as direct_pr keeps the legacy M3/M4 refusal code (M4_EVIDENCE_REQUIRED).
     policy = _direct_pr_mode(task, refuse, code="M4_EVIDENCE_REQUIRED")
 
     merge_row = conn.execute(
@@ -1449,14 +1185,7 @@ def _require_direct_pr_delivery_acceptance(
 def _require_direct_workspace_acceptance(
     conn: TeamCraftConnection, task: Task, event: str
 ) -> None:
-    """Fail-closed durable gate for ``direct_workspace_accepted``.
-
-    Re-derives every authoritative fact from SQLite inside the Task CAS
-    transaction so direct calls to ``apply_task_event`` without the full
-    direct-review + direct-approval + running-command audit chain are always
-    refused.  Does not import ``teamcraft.direct_acceptance`` (keeps the
-    dependency direction strictly one-way).
-    """
+    """Fail-closed durable gate for ``direct_workspace_accepted``."""
 
     def refuse(code: str, message: str) -> IllegalTransitionError:
         return IllegalTransitionError(
@@ -1716,12 +1445,7 @@ def _require_direct_workspace_acceptance(
 def _require_deps_done(
     conn: TeamCraftConnection, task: Task, event: str
 ) -> None:
-    """Refuse an event whose PLAN condition requires every hard dep DONE.
-
-    Structured refusal: :class:`IllegalTransitionError` with reason code
-    ``DEPENDENCIES_NOT_SATISFIED`` — mirrors :func:`recompute_ready`, which
-    derives READY from the same predicate instead of trusting it.
-    """
+    """Refuse an event whose PLAN condition requires every hard dep DONE."""
 
     unfinished = conn.execute(_UNFINISHED_DEPS_SQL, (task.id,)).fetchall()
     if not unfinished:
@@ -1746,9 +1470,7 @@ def _occupying_attempt_row(conn: TeamCraftConnection, task_id: str) -> Any:
     ).fetchone()
 
 
-# ---------------------------------------------------------------------------
 # Projects
-# ---------------------------------------------------------------------------
 
 
 def create_project(
@@ -1781,7 +1503,7 @@ def create_project(
         "SELECT id, name, repo_path, config_json, created_at FROM projects WHERE id = ?",
         (pid,),
     ).fetchone()
-    assert row is not None  # committed above
+    assert row is not None  # Committed above
     return Project(**_row_to(row, ("id", "name", "repo_path", "config_json", "created_at")))
 
 
@@ -1796,9 +1518,7 @@ def get_project(conn: TeamCraftConnection, project_id: str) -> Project:
     return Project(**_row_to(row, ("id", "name", "repo_path", "config_json", "created_at")))
 
 
-# ---------------------------------------------------------------------------
 # Tasks: creation, CAS updates, event application
-# ---------------------------------------------------------------------------
 
 
 def create_task(
@@ -1912,8 +1632,6 @@ def update_task(
             (task.id,),
         ).fetchone() is not None:
             # Any Task version bump invalidates the accepted report evidence.
-            # Reopen in the same CAS so a formerly completed Scout cannot
-            # remain DONE on the strength of stale evidence.
             reopened = _cas_task(conn, task, status="needs_human",
                                  expected_version=expected_version, now=_utc_iso(clock), **updates)
             events.append_event(conn, "verification.approval_invalidated",
@@ -1925,11 +1643,7 @@ def update_task(
             " AND json_extract(payload_json, '$.decision') = 'accept' LIMIT 1",
             (DELIVERY_APPROVAL_EVENT_KIND, task.id),
         ).fetchone() is not None:
-            # M4-04: a locally accepted ship Task is DONE only on the strength
-            # of its bound Commit/Diff/Verifier evidence.  ANY later Task
-            # mutation (title, priority, policy, dependencies...) invalidates
-            # that evidence version; reopen in the same CAS so the old
-            # approval can never carry a drifted Task to DONE again.
+            # A locally accepted ship Task is DONE only on the strength of its bound Commit/Diff/Verifier evidence.
             reopened = _cas_task(conn, task, status="needs_human",
                                  expected_version=expected_version, now=_utc_iso(clock), **updates)
             events.append_event(conn, "delivery.approval_invalidated",
@@ -1944,10 +1658,7 @@ def update_task(
             " AND json_extract(payload_json, '$.decision') = 'approve' LIMIT 1",
             (PR_MERGE_APPROVAL_EVENT_KIND, task.id),
         ).fetchone() is not None:
-            # M4-05: a direct-PR ship Task is DONE only on the strength of its
-            # bound PR/merge/approval evidence chain.  ANY later Task mutation
-            # invalidates that evidence version; reopen in the same CAS so the
-            # old merge approval can never carry a drifted Task to DONE again.
+            # A direct-PR ship Task is DONE only on the strength of its bound PR/merge/approval evidence chain.
             reopened = _cas_task(conn, task, status="needs_human",
                                  expected_version=expected_version, now=_utc_iso(clock), **updates)
             events.append_event(conn, "delivery.pr_merge_approval_invalidated",
@@ -1991,24 +1702,7 @@ def apply_task_event(
     target: str | None = None,
     clock: Clock | None = None,
 ) -> Task:
-    """Apply a state-machine event to a Task with CAS on ``version``.
-
-    Ambiguous events (two allowed targets, PLAN 5.1) require an explicit
-    ``target``.  Session-signal names are not Task events and are refused as
-    illegal — session liveness never advances the Task machine.  Events that
-    assert hard-dependency satisfaction (``dependencies_satisfied``) are
-    additionally fact-checked against ``task_dependencies`` inside the
-    transaction: status ``ready`` alone is a derived claim, never proof
-    (PLAN 5.1 condition column; M0 review 8.2-7).  ``dispatch_reserved`` is
-    NOT applicable here: READY->RUNNING only happens atomically with an
-    attempt reservation via :func:`create_attempt` (CEO review M1-04 fix 2);
-    using it through this generic door raises reason code
-    ``RESERVATION_REQUIRED``.  ``worker_reported_done`` and every transition
-    into a terminal status pass the shared execution-completion guard
-    (:func:`_require_execution_finished`): DONE etc. require the current
-    Attempt to be ``finished``; UNKNOWN demands reconcile first
-    (CEO review M1-04 P1-B).
-    """
+    """Apply a state-machine event to a Task with CAS on ``version``."""
 
     require_head(conn)
     with _tx(conn):
@@ -2031,13 +1725,7 @@ def apply_task_event(
                 reason_code="VERIFICATION_SERVICE_REQUIRED",
             )
         if event == "approved_and_delivered":
-            # M4-05: this edge (ready_to_merge -> done) is the direct-PR
-            # completion.  It is no longer a blanket M3 refusal: instead the
-            # durable-fact gate re-derives the merge evidence, the human
-            # Approval binding, the intended-base match and the Task pins from
-            # append-only rows before the CAS.  From any status other than
-            # ready_to_merge there is simply no target and the transition is
-            # illegal (see task_transition_targets).
+            # This edge (ready_to_merge -> done) is the direct-PR completion.
             _require_direct_pr_delivery_acceptance(conn, task, event)
         if event == DIRECT_PR_READY_EVENT:
             _require_direct_pr_ready(conn, task, event)
@@ -2091,18 +1779,12 @@ def apply_task_event(
                     reason_code="APPROVAL_STALE",
                 )
         if event == LOCAL_DELIVERY_ACCEPT_EVENT:
-            # M4-04: the ONLY path to DONE for a local-only ship Task.  All
-            # facts (Approval chain, commit/diff digests, Brief/WorkerReport
-            # pins, verifier profile currency, policy digest, protected branch)
-            # are re-derived from durable rows — never from the caller.
+            # The ONLY path to DONE for a local-only ship Task.
             _require_local_delivery_acceptance(conn, task, event)
         if event == DIRECT_WORKSPACE_ACCEPT_EVENT:
             _require_direct_workspace_acceptance(conn, task, event)
         if event == LEGACY_ATTEMPT_INCOMPLETE_EVENT:
-            # This edge is deliberately unavailable through the bare generic
-            # state-machine door.  The matching recovery Command must already
-            # be claimed and every legacy/no-evidence fact is re-derived here
-            # inside the same transaction as the Task CAS.
+            # This edge is deliberately unavailable through the bare generic state-machine door.
             legacy_disposition = _legacy_disposition_command(conn, task)
         targets = task_transition_targets(task.status, event, task.kind)
         resolved = _resolve_target("task", task.status, event, targets, target)
@@ -2138,9 +1820,7 @@ def apply_task_event(
         return updated
 
 
-# ---------------------------------------------------------------------------
 # Dependency DAG (v2 task_dependencies)
-# ---------------------------------------------------------------------------
 
 
 def add_dependency(
@@ -2151,21 +1831,7 @@ def add_dependency(
     expected_version: int,
     clock: Clock | None = None,
 ) -> bool:
-    """Add ``task`` depends-on ``depends_on``; returns False if it already existed.
-
-    Refusals: self-dependency and any closing of a cycle raise
-    :class:`DependencyCycleError` with the concrete closed path; the graph is
-    unchanged either way (everything runs inside one transaction).
-
-    Optimistic-locking contract (CEO review M1-04 fixes 1/3; M0 review
-    M3-04 row: dependency CRUD demands Task version -> 409): the caller must
-    present the owning Task's current ``version``; a stale view raises
-    :class:`VersionConflictError` before anything is written.  A REAL edge
-    insertion is paired, inside the same transaction, with a CAS version bump
-    of the owning Task (``version`` +1, fresh ``updated_at``) — DAG churn is
-    never invisible.  Idempotent no-ops (edge already present) and refusals
-    do NOT bump.
-    """
+    """Add ``task`` depends-on ``depends_on``; returns False if it already existed."""
 
     require_head(conn)
     task_id = require_entity_id(task_id)
@@ -2177,10 +1843,6 @@ def add_dependency(
     with _tx(conn):
         task = _fetch_task(conn, task_id)
         dependency = _fetch_task(conn, depends_on_id)
-        # PLAN/ADR do not specify cross-Project dependency semantics, and no
-        # scheduler behavior exists for such edges, so this implementation
-        # conservatively rejects them here — BEFORE any write, status, or
-        # version side effect (CEO review M1-04 P1-A).
         _require(
             task.project_id == dependency.project_id,
             f"cross-Project dependency is not authorized: task {task.id} lives "
@@ -2226,8 +1888,7 @@ def add_dependency(
             " VALUES (?, ?, ?)",
             (task_id, depends_on_id, _utc_iso(clock)),
         )
-        # Real edge change: bump the owning Task's version under CAS so the
-        # DAG mutation is visible to every optimistic reader/dispatcher.
+        # Real edge change: bump the owning Task's version under CAS so the DAG mutation is visible to every optimistic reader/dispatcher.
         _cas_task(conn, task, expected_version=expected_version, now=_utc_iso(clock))
         return True
 
@@ -2240,12 +1901,7 @@ def remove_dependency(
     expected_version: int,
     clock: Clock | None = None,
 ) -> bool:
-    """Delete an edge; returns False (no bump) if it did not exist.
-
-    Same optimistic-locking contract as :func:`add_dependency`: the caller
-    must hold the owning Task's current ``version`` (stale -> Conflict), and
-    a real removal bumps it exactly once inside the transaction.
-    """
+    """Delete an edge; returns False (no bump) if it did not exist."""
 
     require_head(conn)
     task_id = require_entity_id(task_id)
@@ -2291,13 +1947,7 @@ def dependencies_of(conn: TeamCraftConnection, task_id: str) -> list[str]:
 def _find_cycle_path(
     conn: TeamCraftConnection, task_id: str, depends_on_id: str
 ) -> list[str] | None:
-    """Closed path if edge task->depends_on would close a cycle, else None.
-
-    BFS from ``depends_on_id`` along existing depends-on edges looking for
-    ``task_id``.  The returned list is closed (first entry repeats the last):
-    ``[task_id, depends_on_id, ..., task_id]`` where every consecutive pair
-    is a real dependency edge (the new edge first, then the discovered path).
-    """
+    """Closed path if edge task->depends_on would close a cycle, else None."""
 
     parents: dict[str, str | None] = {depends_on_id: None}
     frontier = [depends_on_id]
@@ -2311,13 +1961,13 @@ def _find_cycle_path(
         ):
             src, dst = str(row[0]), str(row[1])
             if dst == task_id:
-                # Path: depends_on_id .. src -> task_id; close with new edge.
+                # Path: depends_on_id.. src -> task_id; close with new edge.
                 path = [src]
                 node = src
                 while parents[node] is not None:
                     node = parents[node]  # type: ignore[assignment]
                     path.append(node)
-                path.reverse()  # depends_on_id .. src
+                path.reverse()  # depends_on_id.. src
                 return [task_id] + path + [task_id]
             if dst not in parents:
                 parents[dst] = src
@@ -2326,24 +1976,13 @@ def _find_cycle_path(
     return None
 
 
-# ---------------------------------------------------------------------------
 # READY derivation and dispatch ordering
-# ---------------------------------------------------------------------------
 
 
 def recompute_ready(
     conn: TeamCraftConnection, project_id: str | None = None, *, clock: Clock | None = None
 ) -> dict[str, tuple[str, str]]:
-    """Flip ``pending``<->``ready`` from dependency facts; returns changes.
-
-    A task is READY iff every hard dependency is ``done`` (M0 review 8.2-5:
-    DONE is the only accepted completion fact).  Only ``pending``/``ready``
-    participate — running/verifying/blocked/needs_human/terminal statuses are
-    never auto-derived — and every flip bumps ``version`` so optimistic
-    callers observe the churn.  Dependency regression (a done dep reopened or
-    cancelled) moves a READY task back to PENDING inside the same pass.
-    Returns ``{task_id: (old_status, new_status)}`` for changed tasks only.
-    """
+    """Flip ``pending``<->``ready`` from dependency facts; returns changes."""
 
     require_head(conn)
     now = _utc_iso(clock)
@@ -2372,18 +2011,12 @@ def recompute_ready(
 
 
 def ready_queue(conn: TeamCraftConnection, project_id: str | None = None) -> list[Task]:
-    """Dispatchable READY tasks, ordered priority DESC, created_at ASC, id ASC.
-
-    Excludes READY tasks whose dependencies are not all ``done`` (defensive
-    re-derivation) and tasks already holding an occupying attempt — the queue
-    is a read, it never reserves (reservation is :func:`create_attempt`).
-    """
+    """Dispatchable READY tasks, ordered priority DESC, created_at ASC, id ASC."""
 
     require_head(conn)
     where = [
         "t.status = 'ready'",
-        # M3-04: a paused Task is not dispatchable — the queue never shows
-        # it and :func:`create_attempt` refuses it even if a caller insists.
+        # A paused Task is not dispatchable — the queue never shows it and:func:`create_attempt` refuses it even if a caller insists.
         "t.paused = 0",
         "NOT EXISTS (SELECT 1 FROM task_dependencies d JOIN tasks p ON p.id = d.depends_on_id"
         " WHERE d.task_id = t.id AND p.status <> 'done')",
@@ -2402,9 +2035,7 @@ def ready_queue(conn: TeamCraftConnection, project_id: str | None = None) -> lis
     return [Task(**_row_to(row, _TASK_COLUMNS)) for row in rows]
 
 
-# ---------------------------------------------------------------------------
-# Task pause / resume / execution policy (M3-04 controlled transitions)
-# ---------------------------------------------------------------------------
+# Task pause / resume / execution policy
 
 
 def _canonical_json(value: dict | str) -> str:
@@ -2432,15 +2063,7 @@ def pause_task(
     reason: str = "",
     clock: Clock | None = None,
 ) -> Task:
-    """CAS-pause a dispatchable Task; the pause is durable and enforced.
-
-    Contract (M3-04 roadmap): pause never touches the Leader lease, bumps
-    ``version`` exactly once (so PENDING commands bound to the previous
-    evidence version expire through :func:`_cas_task`'s invalidation), emits
-    ``task.paused`` linked to project+task, and thereafter
-    :func:`ready_queue` hides the task while :func:`create_attempt` refuses
-    it with ``TASK_PAUSED`` regardless of what any caller cached.
-    """
+    """CAS-pause a dispatchable Task; the pause is durable and enforced."""
 
     require_head(conn)
     task_id = require_entity_id(task_id)
@@ -2476,13 +2099,7 @@ def resume_task(
     reason: str = "",
     clock: Clock | None = None,
 ) -> Task:
-    """CAS-unpause a paused Task, re-deriving READY from dependency facts.
-
-    The status a paused task *had* is not memorized in a second flag: on
-    resume the hard-dependency fact decides ``pending`` vs ``ready`` exactly
-    like :func:`recompute_ready`, so unpausing can never resurrect a stale
-    READY view.
-    """
+    """CAS-unpause a paused Task, re-deriving READY from dependency facts."""
 
     require_head(conn)
     task_id = require_entity_id(task_id)
@@ -2527,15 +2144,7 @@ def set_execution_policy(
     reason: str = "",
     clock: Clock | None = None,
 ) -> Task:
-    """Persist the per-task execution policy under optimistic versioning.
-
-    Keys are the closed M3-04 set (delivery/router/verifier/timeout_seconds/
-    max_attempts).  A successful write merges into
-    ``tasks.execution_policy_json``, CAS-bumps ``version`` (which expires any
-    PENDING command bound to the older evidence — policy changes are
-    critical edits), mirrors ``max_attempts`` onto the enforced column the
-    dispatcher already respects, and emits ``task.policy_updated``.
-    """
+    """Persist the per-task execution policy under optimistic versioning."""
 
     require_head(conn)
     task_id = require_entity_id(task_id)
@@ -2580,11 +2189,7 @@ def set_execution_policy(
             merged = {}
         merged.update(policy)
         if "direct_pr" in merged:
-            # M4-05: a persisted direct_pr sub-policy is validated on write so
-            # a malformed repo/base can never sit dormant and steer a later
-            # merge.  A direct_pr Task with no sub-policy at all remains
-            # persistable (the mode alone is honest configuration) but the M4-05
-            # executor refuses it fail-closed until repo/base are explicit.
+            # A persisted direct_pr sub-policy is validated on write so a malformed repo/base can never sit dormant and steer a later merge.
             _validate_direct_pr_subpolicy(merged["direct_pr"])
         fields: dict[str, Any] = {"execution_policy_json": _canonical_json(merged)}
         if "max_attempts" in policy:
@@ -2604,9 +2209,7 @@ def set_execution_policy(
         return updated
 
 
-# ---------------------------------------------------------------------------
 # Attempts (single occupying slot, DB-enforced)
-# ---------------------------------------------------------------------------
 
 
 def get_attempt(conn: TeamCraftConnection, attempt_id: str) -> Attempt:
@@ -2646,21 +2249,7 @@ def create_attempt(
     id_factory: IdFactory | None = None,
     clock: Clock | None = None,
 ) -> Attempt:
-    """Atomically reserve the task slot: attempt ``created`` + READY->RUNNING.
-
-    Guarantees inside one transaction:
-    * Task must be ``ready`` at ``expected_version`` (else IllegalTransition/
-      VersionConflict, nothing written);
-    * hard dependencies are independently re-verified DONE from
-      ``task_dependencies`` — status ``ready`` and :func:`ready_queue` are
-      advisory derivations, never proof (PLAN 5.1 "事务抢占成功"; CEO review
-      M1-04 #2); a violation raises IllegalTransitionError
-      (reason ``DEPENDENCIES_NOT_SATISFIED``) with nothing written;
-    * the single occupying slot is enforced by the database partial unique
-      index — a violated slot (including an unresolved UNKNOWN attempt) maps
-      to :class:`AttemptSlotOccupiedError` and the Task CAS is rolled back;
-    * attempt_no is monotonically per-task (max + 1).
-    """
+    """Atomically reserve the task slot: attempt ``created`` + READY->RUNNING."""
 
     require_head(conn)
     task_id = require_entity_id(task_id)
@@ -2685,9 +2274,6 @@ def create_attempt(
         targets = task_transition_targets(task.status, "dispatch_reserved", task.kind)
         _resolve_target("task", task.status, "dispatch_reserved", targets, None)
         if bool(task.paused):
-            # M3-04 hard gate: pause is honored at the reservation boundary,
-            # not just in advisory queues, so no fenced caller can dispatch a
-            # paused Task regardless of what it saw earlier.
             raise _illegal("task", task.status, "dispatch_reserved",
                           reason="TASK_PAUSED")
         if task.version != expected_version:
@@ -2769,11 +2355,7 @@ def transition_attempt(
         if cursor.rowcount != 1:
             current = get_attempt(conn, attempt_id)
             raise _illegal("attempt", current.status, event, reason="RACE_RETRY")
-        # Finalization is deliberately a durable request, rather than file I/O
-        # on this state-machine path.  The deterministic key makes the request
-        # idempotent across every terminal entrance (worker report, runtime
-        # abandonment, and recovery reconciliation) while preserving the
-        # terminal transition and request in one SQLite transaction.
+        # Finalization is deliberately a durable request, rather than file I/O on this state-machine path.
         if resolved in TERMINAL_ATTEMPT_STATUSES:
             task = _fetch_task(conn, attempt.task_id)
             request_id = "evt-ucq-" + hashlib.sha256(
@@ -2804,20 +2386,7 @@ def set_attempt_resources(
     worktree_path: str,
     branch: str,
 ) -> Attempt:
-    """Bind the M4-02 resource identity (worktree/branch) onto an Attempt.
-
-    Durable resource identity for the roadmap's "记录资源命名空间": the
-    Attempt row carries the exact workspace its execution was routed into,
-    alongside the immutable allocation event.  Contract:
-
-    * terminal Attempts are refused — history is never rewritten;
-    * an unbound (or provisionally bound: cwd-only, no branch) attempt binds
-      the full identity atomically (guarded compare-and-set);
-    * re-binding the IDENTICAL full identity is an idempotent replay;
-    * re-pointing an Attempt that already carries a FULL resource identity to
-      different resources is a loud :class:`ConflictError` (identity is
-      immutable per Attempt once bound).
-    """
+    """Bind the M4-02 resource identity (worktree/branch) onto an Attempt."""
 
     require_head(conn)
     attempt_id = require_entity_id(attempt_id)
@@ -2836,7 +2405,7 @@ def set_attempt_resources(
         if fully_bound:
             if (attempt.worktree_path == worktree_path
                     and attempt.branch == branch):
-                return attempt  # replay
+                return attempt  # Replay
             raise ConflictError(
                 f"attempt {attempt_id} already binds resources"
                 f" (worktree={attempt.worktree_path!r},"
@@ -2858,9 +2427,7 @@ def set_attempt_resources(
     return get_attempt(conn, attempt_id)
 
 
-# ---------------------------------------------------------------------------
 # Sessions (live signals only — never Task completion)
-# ---------------------------------------------------------------------------
 
 
 def register_session(
@@ -2874,12 +2441,7 @@ def register_session(
     id_factory: IdFactory | None = None,
     clock: Clock | None = None,
 ) -> SessionRecord:
-    """Record a (possibly not-yet-confirmed) harness session for an attempt.
-
-    Initial state is conservatively ``unknown`` unless the caller supplies an
-    observed value; dispatch-submission facts belong to M2 delivery tracking,
-    and nothing here touches the Task or Attempt rows.
-    """
+    """Record a (possibly not-yet-confirmed) harness session for an attempt."""
 
     require_head(conn)
     attempt_id = require_entity_id(attempt_id)
@@ -2902,14 +2464,7 @@ def register_session(
 def observe_session(
     conn: TeamCraftConnection, session_id: str, state: str, *, clock: Clock | None = None
 ) -> SessionRecord:
-    """Update a session's live signal; ONLY the sessions row is written.
-
-    This is the whole point of the third layer (M0 review 8.2-4): ``idle``,
-    ``working``, ``exited`` and ``missing`` are liveness observations.  No
-    session observation here can change a Task's id, status or version, nor an
-    Attempt's status — Task/Attempt movement only happens through their own
-    explicit event APIs (and eventually M2 reconcile/verification evidence).
-    """
+    """Update a session's live signal; ONLY the sessions row is written."""
 
     require_head(conn)
     session_id = require_entity_id(session_id)

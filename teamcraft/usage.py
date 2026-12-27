@@ -1,50 +1,4 @@
-"""M5-04 usage data and price provenance (M0 review 9.5 M5-04; PLAN §7.2/FR-018).
-
-Durable usage accounting for the three actor roles — CEO, Worker, Verifier —
-as an append-only projection over the existing event store (the same
-no-new-table pattern M5-01 used for capability snapshots).  Every recorded
-fact is bound to its source and precision so later views (M5-05) and
-experiments (M5-06) can distinguish three states the roadmap refuses to
-conflate:
-
-* **exact** — a quantity the harness/report actually reported;
-* **estimated** — a derived figure, always labelled as such, never silently
-  promoted to exact;
-* **unavailable** — a quantity nobody reported; it stays NULL in storage and
-  in every total.  Unknown is never zero, never free, never "good enough"
-  (FR-018, the same discipline :mod:`teamcraft.escalation` applies to
-  budgets).
-
-Price provenance: a usage record carries ``currency`` and ``price_version``
-only when the source supplied them, and a versioned :class:`PriceSnapshot`
-can be recorded and referenced.  This module never invents a price: cost
-totals aggregate only costs that were reported, grouped by currency and
-price version so every number stays traceable; the single optional
-derivation (:func:`estimate_cost_microunits`) requires a registered price
-version, refuses whenever any input is missing, and its result is forever
-labelled ``estimated``.
-
-Public contract pinned by ``tests/test_usage_m504.py``:
-
-* roles are exactly ``ceo`` / ``worker`` / ``verifier`` (filterable);
-* locality is ``local`` / ``cloud`` / NULL (filterable, unknown stays NULL);
-* token quantities (input/output/cache), response/Wake counts, elapsed time,
-  cost, currency and price version are nullable and NULL-preserving;
-* a record with no known token quantity must declare precision
-  ``unavailable``; a known quantity must declare ``exact`` or ``estimated``;
-* a reported cost keeps its currency when the source supplied one; without
-  it the cost is still stored but buckets under
-  :data:`UNATTRIBUTED_CURRENCY` and counts as a traceability gap — never
-  attributed to an assumed currency and never dropped;
-* writes are idempotent on the record digest and collide loudly when the
-  same identity names different facts;
-* totals report ``known_sum`` plus the count of NULL contributors, and a
-  strict total is NULL unless every contributor was known — a sum over
-  partial data is never presented as complete;
-* mixing currencies in one strict cost total yields NULL, never a silent
-  conversion; costs lacking a price version are counted as a traceability
-  gap rather than dropped.
-"""
+"""Usage data and price provenance."""
 
 from __future__ import annotations
 
@@ -62,38 +16,31 @@ from .clock import Clock, SystemClock
 from .errors import ConflictError, NotFoundError, StorageError, ValidationError
 from .ids import require_entity_id
 
-#: One durable usage record per append.
+# One durable usage record per append.
 USAGE_EVENT = "usage.recorded"
-#: One registered versioned price snapshot per append.
+# One registered versioned price snapshot per append.
 PRICE_SNAPSHOT_EVENT = "usage.price_snapshot"
 
-#: The three audited roles (roadmap: record CEO, Worker, Verifier separately).
+# The three audited roles.
 USAGE_ROLES = frozenset({"ceo", "worker", "verifier"})
-#: exact = reported by the source; estimated = derived (labelled forever);
-#: unavailable = nothing was reported (all token quantities NULL).
+# Exact = reported by the source; estimated = derived (labelled forever); unavailable = nothing was reported (all token quantities NULL).
 PRECISION_STATES = frozenset({"exact", "estimated", "unavailable"})
-#: Locality mirrors escalation.LOCALITIES but is nullable (unknown).
+# Locality mirrors escalation.LOCALITIES but is nullable (unknown).
 USAGE_LOCALITIES = frozenset({"local", "cloud"})
-#: Rate keys of a price snapshot: microunits per million tokens, nullable.
+# Rate keys of a price snapshot: microunits per million tokens, nullable.
 PRICE_RATE_KEYS = frozenset({"input", "output", "cache"})
 
-#: Token quantities covered by the precision label.  ``total_tokens`` exists
-#: because the WorkerReport wire schema carries it (input/output are absent
-#: there); it is always cross-checked against the known parts.
+# Token quantities covered by the precision label.
 _TOKEN_FIELDS = ("input_tokens", "output_tokens", "total_tokens", "cache_tokens")
-#: Every nullable quantitative dimension carried by a usage record.
+# Every nullable quantitative dimension carried by a usage record.
 USAGE_DIMENSIONS = (
     "input_tokens", "output_tokens", "total_tokens", "cache_tokens",
     "response_count", "wake_count", "elapsed_ms", "cost_microunits",
 )
-#: Bucket key for reported costs that arrived WITHOUT a currency.  They are
-#: kept (dropping money would be its own falsification) but can never merge
-#: into a real-currency total.
+# Bucket key for reported costs that arrived WITHOUT a currency.
 UNATTRIBUTED_CURRENCY = "UNATTRIBUTED"
 
-#: Wake states that represent a delivered-or-possibly-delivered CEO
-#: attention event (mirrors wake.py's budget-consuming states; duplicated
-#: small and local so this module never imports the wake machinery).
+# Wake states that represent a delivered-or-possibly-delivered CEO attention event (mirrors wake.py's budget-consuming states.
 _CONSUMING_WAKE_STATES = ("sending", "submitted", "acknowledged", "processed",
                          "unknown")
 
@@ -103,26 +50,18 @@ _CURRENCY = re.compile(r"[A-Z]{3}\Z")
 _SECRET_TEXT = re.compile(
     r"\bBearer\s+\S+|\bbearer[-_][A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{8,}",
     re.I)
-# Whole-word credential markers only: usage payloads legitimately carry
-# ``input_tokens``-style keys, which are quantities, not credentials.
+# Whole-word credential markers only: usage payloads legitimately carry ``input_tokens``-style keys, which are quantities, not credentials.
 _SECRET_KEY = re.compile(
     r"\b(?:api[_-]?key|apikey|authorization|bearer|password|secret|token)\b",
     re.I)
 
-#: Sources that bill directly and therefore attest their own cost figures.
+# Sources that bill directly and therefore attest their own cost figures.
 _DIRECT_BILLING_SOURCES = frozenset({"provider_billing", "usage_api"})
 
-#: Source for usage collected from a harness CLI's own durable session
-#: ledger (codex rollout JSONL etc.; see :mod:`teamcraft.harness_usage`).
-#: For a cloud Attempt this collector is the authoritative token source.
+# Source for usage collected from a harness CLI's own durable session ledger (codex rollout JSONL etc.; see:mod:`teamcraft.harness_usage`).
 HARNESS_SESSION_LEDGER_SOURCE = "harness_session_ledger"
 
-#: Dedup policy (cloud Attempts): the collector is authoritative, so a
-#: worker's SELF-REPORTED usage for the same Attempt is demoted to advisory
-#: and must never enter a strict total.  Sources listed here produce
-#: advisory-only records (split via
-#: :func:`teamcraft.harness_usage.split_strict_advisory`); every other
-#: source (collector, billing, durable ledgers) stays strict.
+# Dedup policy (cloud Attempts).
 ADVISORY_USAGE_SOURCES = frozenset({"worker_report"})
 
 
@@ -189,21 +128,11 @@ def _reject_secrets(value: Any, path: str = "payload") -> None:
         raise ValidationError(f"{path} contains credential-shaped text")
 
 
-# ---------------------------------------------------------------------------
 # Usage records
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class UsageRecord:
-    """One actor-role's usage facts for one unit of work, NULL-preserving.
-
-    ``role`` separates CEO from Worker and Verifier (roadmap 9.5 M5-04).
-    Every quantity is nullable; NULL means *nobody reported it* and is
-    distinct from an explicitly reported zero.  ``precision`` labels the
-    token quantities as reported (``exact``), derived (``estimated``), or
-    missing (``unavailable``); it is validated against the quantities so a
-    record cannot claim exactness for numbers it does not have.
-    """
+    """One actor-role's usage facts for one unit of work, NULL-preserving."""
 
     role: str
     source: str
@@ -240,17 +169,13 @@ class UsageRecord:
             raise ValidationError("usage locality must be local, cloud, or null")
         for name in USAGE_DIMENSIONS:
             _nullable_int(getattr(self, name), f"usage.{name}")
-        # A reported cost without a currency is stored, never silently
-        # attributed to (or dropped for) some assumed currency; totals expose
-        # it under UNATTRIBUTED_CURRENCY as a traceability gap.
+        # A reported cost without a currency is stored, never silently attributed to (or dropped for) some assumed currency.
         if self.currency is not None and not _CURRENCY.fullmatch(self.currency):
             raise ValidationError("currency must be an ISO-4217 uppercase code or null")
         if self.price_version is not None \
                 and not _SAFE_PRICE_VERSION.fullmatch(self.price_version):
             raise ValidationError("price_version must be a bounded safe identifier or null")
-        # total_tokens is audit evidence, never a substitute for missing
-        # directional parts — and a total below its known parts is a loud
-        # contradiction, mirroring escalation.TokenUsage.
+        # total_tokens is audit evidence, never a substitute for missing directional parts.
         if self.total_tokens is not None \
                 and (self.input_tokens or 0) + (self.output_tokens or 0) \
                 > self.total_tokens:
@@ -263,9 +188,6 @@ class UsageRecord:
             raise ValidationError(
                 f"precision {self.precision} requires at least one known"
                 " token quantity; report unavailable instead")
-        # Exact cost from a non-billing source without a price version is
-        # still storable (the source attests it), and totals surface it as an
-        # unpriced-provenance gap rather than rejecting the count facts.
         if not self.recorded_at:
             raise ValidationError("recorded_at is required")
         _parse_time(self.recorded_at, "recorded_at")
@@ -352,18 +274,11 @@ class UsageRecord:
         return record
 
 
-# ---------------------------------------------------------------------------
 # Price snapshots (provenance for any price later attached to usage)
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class PriceSnapshot:
-    """A versioned, source-attributed price list for one model.
-
-    Rates are microunits per million tokens and individually nullable: a
-    rate nobody published stays NULL and blocks the derivations that need
-    it, rather than defaulting to zero.
-    """
+    """A versioned, source-attributed price list for one model."""
 
     model: str
     currency: str
@@ -418,19 +333,11 @@ class PriceSnapshot:
             raise ValidationError("malformed price snapshot payload") from exc
 
 
-# ---------------------------------------------------------------------------
 # Totals — auditable, null-aware, no invented money
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class DimensionTotal:
-    """One quantity summed over a record set WITHOUT substituting NULLs.
-
-    ``known_sum`` adds only reported values (None when nothing was known —
-    NOT zero); ``unknown_count`` exposes how many contributors were NULL.
-    ``strict_total`` is the auditable answer: None whenever any contributor
-    was unknown, so a partial sum is never presented as a complete one.
-    """
+    """One quantity summed over a record set WITHOUT substituting NULLs."""
 
     known_sum: int | None
     known_count: int
@@ -472,15 +379,12 @@ class UsageTotals:
     estimated_count: int
     unavailable_count: int
     dimensions: Mapping[str, DimensionTotal]
-    #: Reported costs grouped by currency; costs without a currency collect
-    #: under :data:`UNATTRIBUTED_CURRENCY` and never merge into a real-
-    #: currency total.  ``price_versions`` lists exactly which registered
-    #: versions contributed to attributed costs.
+    # Reported costs grouped by currency.
     cost_by_currency: Mapping[str, DimensionTotal]
     price_versions: tuple[str, ...]
-    #: Reported costs that arrived without a currency (attribution gap).
+    # Reported costs that arrived without a currency (attribution gap).
     unattributed_cost_count: int
-    #: Reported costs that arrived without a price version (traceability gap).
+    # Reported costs that arrived without a price version (traceability gap).
     missing_price_version_cost_count: int
 
     def __post_init__(self) -> None:
@@ -489,8 +393,7 @@ class UsageTotals:
 
     @property
     def mixed_currencies(self) -> bool:
-        """More than one real currency contributed (unattributed excluded —
-        it is a gap, never a currency)."""
+        """More than one real currency contributed (unattributed excluded — it is a gap, never a currency)."""
 
         return len([key for key in self.cost_by_currency
                     if key != UNATTRIBUTED_CURRENCY]) > 1
@@ -568,9 +471,7 @@ class UsageTotals:
         )
 
 
-# ---------------------------------------------------------------------------
 # Persistence (append-only projection over the event store)
-# ---------------------------------------------------------------------------
 
 def _require_project(conn: storage.TeamCraftConnection, project_id: str) -> None:
     if conn.execute("SELECT 1 FROM projects WHERE id = ?",
@@ -602,13 +503,7 @@ def _require_bindings(conn: storage.TeamCraftConnection, project_id: str,
 
 def record_usage(conn: storage.TeamCraftConnection, project_id: str,
                  record: UsageRecord) -> events.Event:
-    """Durably append one usage record; identical facts replay idempotently.
-
-    The event id is derived from the record digest, so the same facts can be
-    submitted repeatedly with no duplicates, while a *different* record under
-    the same identity (same task/attempt/role locality reinterpretation) is a
-    new digest and a new event — and any manual id collision fails closed.
-    """
+    """Durably append one usage record; identical facts replay idempotently."""
 
     return _append_usage(conn, project_id, record)
 
@@ -667,8 +562,7 @@ def record_zero_baseline(conn: storage.TeamCraftConnection, project_id: str,
         if conn.execute("SELECT 1 FROM attempts WHERE task_id=? LIMIT 1",
                         (task_id,)).fetchone():
             raise ConflictError("task already has an Attempt")
-        # Strict projections use the payload binding. Check the event envelope
-        # too, so inconsistent history cannot make a task look unused.
+        # Strict projections use the payload binding.
         baseline_id = None
         rows = conn.execute(
             "SELECT event_id, payload_json, task_id, attempt_id FROM events "
@@ -727,14 +621,7 @@ def decode_usage_event(payload_json: str) -> UsageRecord:
 
 
 def _decode_usage_event_or_none(payload_json: str) -> UsageRecord | None:
-    """Decode one stored record; ``None`` when it cannot be trusted.
-
-    Read projections use this to degrade single corrupt ledger records
-    (broken JSON, structurally invalid payload, digest mismatch) instead of
-    failing the whole listing.  The strict :func:`decode_usage_event` keeps
-    raising :class:`ConflictError` for callers that must fail closed
-    (budget aggregation, experiment evidence chains).
-    """
+    """Decode one stored record; ``None`` when it cannot be trusted."""
 
     try:
         return decode_usage_event(payload_json)
@@ -746,11 +633,7 @@ def _select_usage_rows(conn: storage.TeamCraftConnection, project_id: str, *,
                        role: str | None, locality: str | None,
                        precision: str | None,
                        task_id: str | None) -> list[Any]:
-    """Validate the listing filters and select candidate ledger rows.
-
-    Oldest first (append order = the ledger's own order).  Raises the same
-    ``ValidationError``s the strict listing contract has always raised.
-    """
+    """Validate the listing filters and select candidate ledger rows."""
 
     _require_project(conn, project_id)
     if role is not None and role not in USAGE_ROLES:
@@ -786,19 +669,7 @@ def list_usage(conn: storage.TeamCraftConnection, project_id: str, *,
                role: str | None = None, locality: str | None = None,
                precision: str | None = None,
                task_id: str | None = None) -> tuple[UsageRecord, ...]:
-    """All durable usage records for a project, oldest first, filterable.
-
-    Filters implement the roadmap's screening requirements (CEO vs Worker vs
-    Verifier, local vs cloud, exact vs estimated).  Passing ``role``/
-    ``locality``/``precision`` narrows the set; ``locality=None`` means "all
-    localities, including records whose locality is unknown" — unknown is a
-    value, never an exclusion or an assumption.
-
-    Strict read: ONE corrupt ledger record raises ``ConflictError`` — the
-    fail-closed posture budget/aggregation callers rely on.  Read
-    projections that must keep serving degrade via
-    :func:`list_usage_lenient` instead.
-    """
+    """All durable usage records for a project, oldest first, filterable."""
 
     rows = _select_usage_rows(conn, project_id, role=role, locality=locality,
                               precision=precision, task_id=task_id)
@@ -816,16 +687,7 @@ def list_usage_lenient(conn: storage.TeamCraftConnection, project_id: str, *,
                        precision: str | None = None,
                        task_id: str | None = None
                        ) -> tuple[tuple[UsageRecord, ...], int]:
-    """Same filters as :func:`list_usage`, but corrupt records degrade.
-
-    Returns ``(records, corrupt_records)``: every stored row that decodes
-    AND matches the filters, plus the count of rows that failed decoding
-    (broken JSON, structurally invalid payload, or digest mismatch) and
-    were SKIPPED.  A corrupt row cannot be trusted with ANY field —
-    including the filter fields — so it is counted no matter which filters
-    were applied: the count is honest about the whole ledger scan, never
-    about a filter-qualified subset.
-    """
+    """Same filters as:func:`list_usage`, but corrupt records degrade."""
 
     rows = _select_usage_rows(conn, project_id, role=role, locality=locality,
                               precision=precision, task_id=task_id)
@@ -844,13 +706,7 @@ def list_usage_lenient(conn: storage.TeamCraftConnection, project_id: str, *,
 
 def get_usage(conn: storage.TeamCraftConnection, project_id: str,
               usage_id: str) -> UsageRecord:
-    """Fetch one durable usage record by its digest-derived id.
-
-    Corrupt ledger rows encountered during the scan are SKIPPED, not
-    raised: one damaged row must not hide every intact record behind it.
-    A requested record that is itself corrupt (or simply missing) surfaces
-    as ``NotFoundError`` — never as an untyped failure.
-    """
+    """Fetch one durable usage record by its digest-derived id."""
 
     require_entity_id(usage_id)
     rows = conn.execute(
@@ -895,9 +751,7 @@ def latest_price_snapshots(conn: storage.TeamCraftConnection,
 def latest_price_snapshot(conn: storage.TeamCraftConnection, project_id: str,
                           model: str, *, currency: str | None = None
                           ) -> PriceSnapshot | None:
-    """Newest observed snapshot for ``model`` (optionally pinned to one
-    currency), or None when no price was ever registered.  None means
-    *unavailable* — callers must not substitute a price of their own."""
+    """Newest observed snapshot for ``model`` (optionally pinned to one currency), or None when no price was ever registered."""
 
     candidates = [snapshot for snapshot in latest_price_snapshots(conn, project_id)
                   if snapshot.model == model
@@ -910,16 +764,7 @@ def latest_price_snapshot(conn: storage.TeamCraftConnection, project_id: str,
 
 def estimate_cost_microunits(record: UsageRecord, snapshot: PriceSnapshot
                              ) -> int | None:
-    """Conservative estimated cost for one record under one price version.
-
-    Returns an *estimate* (never claimed exact), or None whenever anything
-    required is missing — a missing rate, a missing usage quantity, a model
-    or currency mismatch, or a record that already carries an exact reported
-    cost (a bill always beats a derivation).  Partial usage is refused
-    outright: estimating from known dimensions only would understate the true
-    spend and pass off the gap as a number.  Rounding is CEILING, keeping
-    the estimate on the safe side for budget purposes.
-    """
+    """Conservative estimated cost for one record under one price version."""
 
     if not isinstance(record, UsageRecord) or not isinstance(snapshot, PriceSnapshot):
         raise ValidationError("estimate requires a UsageRecord and a PriceSnapshot")
@@ -935,13 +780,11 @@ def estimate_cost_microunits(record: UsageRecord, snapshot: PriceSnapshot
                                 ("cache_tokens", "cache")):
         amount = getattr(record, field_name)
         rate = snapshot.rates[rate_key]
-        # Any NULL quantity or NULL rate makes the whole estimate
-        # untrustable — missing is missing, never zero.
+        # Any NULL quantity or NULL rate makes the whole estimate untrustable — missing is missing, never zero.
         if amount is None or rate is None:
             return None
         total += amount * rate
-    # microunits-per-million-tokens rates applied to token counts, rounded
-    # up to whole microunits.
+    # Microunits-per-million-tokens rates applied to token counts, rounded up to whole microunits.
     return -(-total // 1_000_000)
 
 
@@ -983,46 +826,8 @@ def _with_billing(record, bills):
                    currency=bill.currency, price_version=bill.price_version)
 
 
-# ---------------------------------------------------------------------------
-# Locality fallback for records without frozen evidence (read-only, opt-in)
-#
-# An Attempt launched WITHOUT a frozen ``route.decided`` /
-# ``scheduler.cloud_reserved`` evidence trail leaves its sealed/strict usage
-# records with ``locality = NULL`` — unknown, never guessed.  Two durable,
-# explicit signals may classify such a record (:func:`_locality_fallback_place`,
-# shared by :func:`strict_task_records` and
-# :func:`teamcraft.query._strict_usage_rows`):
-#
-# * the ``codex`` / ``claude`` HARNESSES are cloud harnesses: all their
-#   tokens classify as ``cloud`` regardless of provider spelling;
-# * otherwise a RESERVED cloud harness/provider pair (:func:`teamcraft.
-#   providers.is_reserved_pair` — codex/openai, claude/anthropic,
-#   opencode/deepseek): the pair itself is the evidence, so the record
-#   classifies as ``cloud``.  Reserved cloud classification wins even over a
-#   catalog entry that wrongly claims ``local`` (a reserved pair is never a
-#   local route — the dispatch router refuses one outright), and nothing here
-#   guesses from model-name strings;
-# * otherwise the project's explicit route catalog (``<repo_path>/.teamcraft/
-#   routes.json``, the same strictly parsed file the dispatch router uses):
-#   a UNIQUE entry whose ``(harness, provider, model)`` exactly equals the
-#   record's identity classifies the record as that entry's declared
-#   ``locality`` (``local`` or ``cloud`` — the catalog schema is closed).
-#
-# Frozen evidence always wins, the sealed record's own stored locality always
-# wins over the fallback, ambiguity (no match / multiple matches / incomplete
-# identity) and any catalog problem degrade silently to the unchanged NULL.
-# ---------------------------------------------------------------------------
-
 def _project_route_catalog(conn: storage.TeamCraftConnection, project_id: str):
-    """Read-only: the project's explicit route catalog, or ``None``.
-
-    ``<repo_path>/.teamcraft/routes.json`` is parsed by
-    :func:`teamcraft.dispatch_routing.load_catalog` (strict closed schema,
-    read-only).  ANY failure — missing file, unreadable/non-UTF-8 content,
-    malformed JSON or schema, unknown project — degrades to ``None``: the
-    fallback is opt-in by explicit catalog, must never break a usage read,
-    must never leak catalog content, and writes nothing.
-    """
+    """Read-only: the project's explicit route catalog, or ``None``."""
 
     try:
         row = conn.execute(
@@ -1034,35 +839,12 @@ def _project_route_catalog(conn: storage.TeamCraftConnection, project_id: str):
         from . import dispatch_routing
         return dispatch_routing.load_catalog(
             Path(repo_path) / ".teamcraft" / dispatch_routing.CATALOG_FILENAME)
-    except Exception:  # silent by contract: unknown locality stays NULL
+    except Exception:  # Silent by contract: unknown locality stays NULL
         return None
 
 
 def _locality_fallback_place(catalog: Any, record: UsageRecord | None) -> str | None:
-    """Locality fallback for one record WITHOUT frozen evidence (pure, read-only).
-
-    Callers run this ONLY when neither frozen ``route.decided`` /
-    ``scheduler.cloud_reserved`` evidence nor the sealed record's own stored
-    locality exists.  Resolution order:
-
-    * the ``codex`` / ``claude`` harnesses are cloud harnesses: all tokens
-      from them classify as ``cloud`` (regardless of provider spelling);
-    * otherwise a RESERVED cloud harness/provider pair (:func:`teamcraft.
-      providers.is_reserved_pair`, e.g. codex/openai, claude/anthropic,
-      opencode/deepseek) classifies as ``cloud`` — the pair is the evidence,
-      never a model-name guess, and it wins even over a catalog entry that
-      wrongly declares ``local`` (reserved pairs are never local routes);
-    * otherwise a UNIQUE explicit catalog entry whose ``(harness, provider,
-      model)`` exactly equals the record's identity classifies the record as
-      that entry's declared ``locality`` (``local`` or ``cloud``; an explicit
-      local catalog entry wins over the cloud model list);
-    * otherwise a model in the explicit default cloud-model list
-      (:func:`teamcraft.model_prices.default_cloud_models`) classifies as
-      ``cloud``;
-    * no match, multiple ambiguous catalog matches, an incomplete identity,
-      or a missing/broken catalog all stay ``None`` — ambiguity never becomes
-      a classification.
-    """
+    """Locality fallback for one record WITHOUT frozen evidence (pure, read-only)."""
 
     if record is None or record.harness is None:
         return None
@@ -1090,15 +872,7 @@ def _locality_fallback_place(catalog: Any, record: UsageRecord | None) -> str | 
 
 def _attempt_usage_metadata(conn: storage.TeamCraftConnection,
                             attempt_id: str) -> dict[str, str | None]:
-    """Safe harness/provider/model metadata for an unavailable Attempt record.
-
-    The collector may be unable to seal an Attempt's usage (for example a
-    missing native session or a closed harness reader), but the durable member
-    launch already records which harness/model the operator selected.  Keep
-    that metadata on the synthetic ``unavailable`` record so grouping and the
-    console can still identify a cloud/local model without inventing any
-    quantities.  Unknown or malformed metadata stays NULL.
-    """
+    """Safe harness/provider/model metadata for an unavailable Attempt record."""
     row = conn.execute(
         "SELECT kind, agent_args_json, opencode_config_content"
         " FROM members WHERE attempt_id=? ORDER BY name LIMIT 1",
@@ -1157,17 +931,7 @@ def _attempt_usage_metadata(conn: storage.TeamCraftConnection,
 def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
                         task_id: str, *, usage_ids: frozenset[str] | None = None,
                         locality: str | None = None) -> tuple[UsageRecord, ...]:
-    """Read-only projection. Resolve authority per Attempt, then filter locality.
-
-    Locality authority per Attempt, in order: frozen ``route.decided`` /
-    ``scheduler.cloud_reserved`` evidence; the sealed ledger record's own
-    stored locality; and ONLY then the shared fallback
-    (:func:`_locality_fallback_place`, over the project's explicit route
-    catalog :func:`_project_route_catalog` and the reserved cloud pairs): a
-    reserved cloud pair classifies as ``cloud``, a UNIQUE catalog entry
-    classifies as its declared ``local``/``cloud``.  Any catalog problem
-    degrades silently — the record keeps its NULL locality.
-    """
+    """Read-only projection."""
     from . import domain, harness_usage
 
     if locality is not None and locality not in USAGE_LOCALITIES:
@@ -1192,8 +956,7 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
                 (row.task_id is None and usage_ids is not None)) and selected(row):
             independent.append(row)
     result = list(harness_usage.split_strict_advisory(independent)[0])
-    # Lazy, read at most once per projection: the explicit route catalog is
-    # only needed when some Attempt has no frozen locality evidence at all.
+    # Lazy, read at most once per projection: the explicit route catalog is only needed when some Attempt has no frozen locality evidence at all.
     route_catalog = None
     route_catalog_read = False
     for aid, status, finished, created, member_role in attempts:
@@ -1226,10 +989,7 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
                 marker = data
                 marker_event_id = eid
             elif kind == "usage.collection_reconciled":
-                # A validated supersession of a finalized-UNAVAILABLE marker:
-                # accepted only against the one marker it names, declaring an
-                # exact seal.  Malformed, duplicate, or conflicting markers
-                # fail closed below; the finalized marker itself is untouched.
+                # A validated supersession of a finalized-UNAVAILABLE marker: accepted only against the one marker it names, declaring an exact seal.
                 if (reconciled is not None or data.get("attempt_id") != aid
                         or owner != task_id):
                     raise ConflictError("inconsistent reconciled marker")
@@ -1241,9 +1001,6 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
             elif data.get("catalog_digest") and data.get("locality") == "local":
                 local = True
         if reconciled is not None:
-            # The reconciled marker becomes the seal authority ONLY when it
-            # supersedes the one finalized-unavailable marker of this Attempt
-            # and declares exact; anything else is a conflict, never a guess.
             if (marker is None or marker.get("status") != "unavailable"
                     or reconciled.get("supersedes_event_id") != marker_event_id
                     or reconciled.get("status") != "exact"):
@@ -1278,10 +1035,7 @@ def strict_task_records(conn: storage.TeamCraftConnection, project_id: str,
         if sealed and not place:
             place = sealed.locality
         if place is None and sealed is not None:
-            # Shared fallback ONLY: frozen evidence above always wins; a
-            # reserved cloud pair classifies as cloud, a unique catalog entry
-            # as its declared locality, and any catalog problem degrades
-            # silently to the unchanged NULL locality.
+            # Shared fallback ONLY: frozen evidence above always wins.
             if not route_catalog_read:
                 route_catalog_read = True
                 route_catalog = _project_route_catalog(conn, project_id)
@@ -1330,16 +1084,7 @@ def strict_usage_totals(records: Sequence[UsageRecord]) -> UsageTotals:
 def task_token_usage(conn: storage.TeamCraftConnection, project_id: str,
                      task_id: str, *, locality: str | None = None
                      ) -> escalation.TokenUsage:
-    """Null-aware durable usage for one Task — the scheduler M5-03 seam.
-
-    This is the aggregation :func:`teamcraft.scheduler._durable_token_usage`
-    documented for "when M5-04 lands usage rows": it sums per-task records
-    WITHOUT substituting nulls.  A dimension is known only when every
-    contributing record reported it; any NULL keeps the dimension unknown so
-    the budget layer keeps its conservative posture.  No records at all is
-    all-NULL (unavailable), exactly the pre-M5-04 behavior the seam
-    expected.
-    """
+    """Null-aware durable usage for one Task — the scheduler M5-03 seam."""
 
     records = strict_task_records(conn, project_id, task_id, locality=locality)
     totals = strict_usage_totals(records)
@@ -1350,32 +1095,13 @@ def task_token_usage(conn: storage.TeamCraftConnection, project_id: str,
         cost_microunits=totals.dimension("cost_microunits").strict_total)
 
 
-# ---------------------------------------------------------------------------
 # CEO / Wake projection (durable wake ledger as the usage source)
-# ---------------------------------------------------------------------------
 
 def ceo_wake_usage(conn: storage.TeamCraftConnection, project_id: str, *,
                    target_ceo_name: str = "ceo",
                    since: str | None = None, until: str | None = None,
                    clock: Clock | None = None) -> UsageRecord:
-    """Project the durable wake ledger into one CEO usage view.
-
-    The authentic source of CEO attention usage is the M2-09/M5-03 ``wakes``
-    table — the same ledger the wake budget spends from.  Every
-    delivered-or-possibly-delivered wake (states sending/submitted/
-    acknowledged/processed/unknown; ``pending`` and reconciled-``blocked``
-    never count) inside the optional ``[since, until]`` window contributes to
-    ``wake_count``.  CEO token/cost/elapsed measurements stay NULL: the
-    current harnesses expose none, and unavailable is recorded as
-    unavailable, never as zero.
-
-    This is a *read model*: it appends nothing, because re-deriving the same
-    window twice must not double-count.  When a durable per-delivery CEO
-    ledger row is wanted, the right hook is wake.py's submission path (see
-    slice notes), not repeated snapshots here.  Pass an explicit ``until``
-    timestamp to obtain a reproducible view (otherwise ``recorded_at`` — and
-    therefore the digest — carries the call clock).
-    """
+    """Project the durable wake ledger into one CEO usage view."""
 
     _require_project(conn, project_id)
     if not isinstance(target_ceo_name, str) or not target_ceo_name.strip():

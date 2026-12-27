@@ -32,11 +32,7 @@ def load_config(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> TeamCraftConfig:
-    """Load config without creating files or starting background services.
-
-    An explicit project root takes precedence over ``TEAMCRAFT_PROJECT_ROOT``;
-    the current directory is the final fallback.
-    """
+    """Load config without creating files or starting background services."""
 
     environment = os.environ if environ is None else environ
     raw_root = (

@@ -1,18 +1,4 @@
-"""Pure SQLite Scheduler Core primitives (M2-02 first slice).
-
-This module deliberately has no runtime/Herdr integration and starts no
-worker. Callers own the scheduling loop and pass a live project connection.
-Every reservation is fenced in the same IMMEDIATE transaction as the Attempt
-and READY->RUNNING transition.
-
-M5-03 adds bounded failure escalation around those entry points: the retry
-gate, the cloud-escalation authorization surface (including the durable
-project cloud budget and its enforcement AT the reservation boundary), and the
-CEO wake-budget advisory below.  They consume durable facts (Attempts, final
-WorkerReports, confirmed recovery Commands, the M2-09 Wake inbox) through the
-pure ``teamcraft.escalation`` decision layer and emit audit Events.
-Cloud reservations freeze a route for later launch by teamctl.
-"""
+"""Pure SQLite Scheduler Core primitives."""
 
 from __future__ import annotations
 
@@ -92,9 +78,7 @@ def release(
                           epoch=lease.epoch, clock=clock)
 
 
-# ---------------------------------------------------------------------------
-# Dispatch control plane (M3-04): durable pause/resume, Leader-fence-neutral
-# ---------------------------------------------------------------------------
+# Dispatch control plane: durable pause/resume, Leader-fence-neutral
 
 
 def _now_iso(clock: Clock | None) -> str:
@@ -110,11 +94,7 @@ def _canonical_json(value: dict | str) -> str:
 def scheduler_state(
     conn: TeamCraftConnection, project_id: str
 ) -> dict | None:
-    """Current durable scheduler control state (``None`` = never touched).
-
-    Read-only and lease-free: pausing is a control-plane fact, observable by
-    any caller without contending with the Leader.
-    """
+    """Current durable scheduler control state (``None`` = never touched)."""
 
     row = conn.execute(
         "SELECT paused, actor, reason, version, updated_at FROM scheduler_controls"
@@ -148,15 +128,7 @@ def _set_paused(
     idempotency_key: str,
     clock: Clock | None,
 ) -> tuple[dict, commands.Command, bool]:
-    """One fenced-agnostic write unit: Command + control row + Event.
-
-    Ordering is deliberate: submit FIRST so a retry of the same key replays
-    even if the control row already flipped; a fresh submit then claims,
-    upserts the durable flag, emits the linked event and confirms — all in
-    the caller's transaction.  The ``leader_lease`` table is never touched:
-    pause withholds NEW dispatch decisions only; it cannot steal, release or
-    renew any Leader's fencing rights.
-    """
+    """One fenced-agnostic write unit: Command + control row + Event."""
 
     action = "pause" if paused else "resume"
     project_id = require_entity_id(project_id)
@@ -169,9 +141,7 @@ def _set_paused(
             "action": action, "project_id": project_id,
             "actor": actor, "reason": reason,
         }),
-        # M3-04: project-stamped evidence so the Command's own audit events
-        # (submitted/claimed/confirmed) are project-traceable even though no
-        # Task is bound.
+        # Project-stamped evidence so the Command's own audit events (submitted/claimed/confirmed) are project-traceable even though no Task is bound.
         evidence_json=_canonical_json({"project_id": project_id}),
         clock=clock,
     )
@@ -206,8 +176,7 @@ def _set_paused(
                                     "paused": paused}),
         clock=clock,
     )
-    # Reload so the returned DTO reflects the CONFIRMED row, not the
-    # pre-claim submit snapshot.
+    # Reload so the returned DTO reflects the CONFIRMED row, not the pre-claim submit snapshot.
     command = commands.get_command(conn, command.id)
     return state, command, False
 
@@ -303,8 +272,7 @@ def _claims(raw: str) -> tuple[str, ...]:
 
 def _active_owners(conn: TeamCraftConnection, project_id: str) -> list[tuple[str, tuple[str, ...]]]:
     owners: list[tuple[str, tuple[str, ...]]] = []
-    # Runtime members are the existing durable record of read-only status and
-    # in-flight lifecycle. Completed/released members no longer own paths.
+    # Runtime members are the existing durable record of read-only status and in-flight lifecycle.
     rows = conn.execute(
         "SELECT m.name, m.ownership_json, m.read_only, m.phase FROM members m "
         "LEFT JOIN tasks t ON t.id=m.task_id "
@@ -320,8 +288,6 @@ def _active_owners(conn: TeamCraftConnection, project_id: str) -> list[tuple[str
             owners.append((f"member:{name}", claims))
 
     # Attempts created by the domain API can exist without a runtime member.
-    # Preserve their ownership unless their only active associated members are
-    # read-only. The attempt still counts toward quota in plan().
     rows = conn.execute(
         "SELECT DISTINCT t.id, t.ownership_json FROM tasks t JOIN attempts a ON a.task_id=t.id "
         "WHERE t.project_id=? AND upper(a.status) IN ('CREATED','STARTING','ACTIVE','UNKNOWN')",
@@ -391,9 +357,7 @@ def _plan_snapshot(
     _validate_transports(transports)
     queue = [t for t in domain.ready_queue(conn, project_id)
              if only_task_id is None or t.id == only_task_id]
-    # M3-04 dispatch gate: while the project's durable control row says
-    # paused, NO task is selected — every otherwise-ready task is deferred
-    # with an explicit reason so the pause is observable, not silent.
+    # Dispatch gate: while the project's durable control row says paused, NO task is selected.
     if scheduler_paused(conn, project_id):
         return Plan(project_id, (),
                     tuple(DeferredTask(task.id, "scheduler_paused")
@@ -412,17 +376,12 @@ def _plan_snapshot(
         if attempts_used >= task.max_attempts:
             deferred.append(DeferredTask(task.id, "max_attempts_reached"))
             continue
-        # M5-03 bounded retry gate: a re-dispatch after a prior Attempt is a
-        # retry, and retries are only plannable from settled, durably approved
-        # facts.  UNKNOWN/in-flight ambiguity defers fail-closed.
+        # Bounded retry gate: a re-dispatch after a prior Attempt is a retry, and retries are only plannable from settled, durably approved facts.
         allowed, gate = _retry_reservation_allowed(conn, task, attempts_used)
         if not allowed:
             deferred.append(DeferredTask(task.id, gate.reason_code))
             continue
-        # M5-03 cloud gate at the actual reservation boundary: when the
-        # durable project budget plus a task-bound cloud approval put this
-        # Task on a cloud route, approval/budget/transport are enforced
-        # here — fail closed, never a relabeled local dispatch.
+        # Cloud gate at the actual reservation boundary.
         facts = _reservation_facts(
             conn, project_id, task.id, catalog=catalog, transports=transports, clock=clock,
             route_local=route_local, local_tags=local_tags)
@@ -485,8 +444,7 @@ def dispatch_ready(
     attempts: list[domain.Attempt] = []
     deferred: list[DeferredTask] = []
     with nullcontext() if conn.in_transaction else transaction(conn):
-        # Recompute under the IMMEDIATE lock. No gap exists between checking
-        # quota/ownership and making each reservation.
+        # Recompute under the IMMEDIATE lock.
         leader.require_project_lease(conn, lease, project_id, clock=clock)
         ceo_initialization.require_initialized(conn, project_id)
         for task in domain.list_tasks(conn, project_id, status="running"):
@@ -511,14 +469,10 @@ def dispatch_ready(
                 task = domain.get_task(conn, item.task_id)
                 _audit_reservation(conn, task, denials[item.task_id], None, clock)
         for task_id in current.selected_task_ids:
-            # The domain API joins this transaction. Fence immediately at the
-            # write boundary before each reservation as well as at admission.
+            # The domain API joins this transaction.
             leader.require_project_lease(conn, lease, project_id, clock=clock)
             task = domain.get_task(conn, task_id)
-            # M5-03: re-audit the bounded-retry facts at the write boundary,
-            # same as the fence.  A task whose retry evidence vanished (or
-            # became ambiguous) between snapshot and reservation is deferred
-            # instead of reserved — fail closed, never a silent third try.
+            # Re-audit the bounded-retry facts at the write boundary, same as the fence.
             used_now = int(conn.execute(
                 "SELECT COUNT(*) FROM attempts WHERE task_id = ?", (task_id,),
             ).fetchone()[0])
@@ -587,14 +541,7 @@ class Scheduler:
     def tick(self) -> DispatchResult:
         """Renew, persist new event Wakes, then make one reservation pass."""
         lease = self.acquire_or_renew()
-        # Event intake is a local SQLite operation and remains useful while
-        # CEO execution is gated or busy.  It never sends a prompt; delivery
-        # admission is a separate, M2-08-gated operation.
-        # Housekeeping (M3-04): PENDING commands whose TTL elapsed or whose
-        # bound evidence moved on are expired with audit events, so recorded
-        # intents can never linger invisibly forever.  Runs BEFORE wake
-        # intake so housekeeping holds even while initialization gates the
-        # rest of the tick.
+        # Event intake is a local SQLite operation and remains useful while CEO execution is gated or busy.
         commands.sweep_stale_commands(self.conn, clock=self.clock)
         wake.ingest_events(self.conn, self.project_id, lease, clock=self.clock)
         harness_usage.drain_terminal_usage(
@@ -608,9 +555,7 @@ class Scheduler:
         )
 
 
-# ---------------------------------------------------------------------------
-# M5-03 bounded retry gate (durable facts -> escalation decisions)
-# ---------------------------------------------------------------------------
+# Bounded retry gate (durable facts -> escalation decisions)
 
 
 def _latest_failure_fact(
@@ -636,13 +581,7 @@ def _latest_failure_fact(
 
 def _durable_retry_approval_present(conn: TeamCraftConnection,
                                    task_id: str) -> bool:
-    """Whether a CONFIRMED ``recovery.retry_approved`` Command binds this Task.
-
-    Durability comes from the Command lifecycle (M2-05): only
-    :func:`teamcraft.recovery.approve_retry` writes this kind, and it refuses
-    while an Attempt occupies the slot, at the cap, or without retryable
-    prior evidence.  Corrupt/unparsable rows never count as approval.
-    """
+    """Whether a CONFIRMED ``recovery.retry_approved`` Command binds this Task."""
     rows = conn.execute(
         "SELECT payload_json, result_json FROM commands"
         " WHERE kind = 'recovery.retry_approved' AND state = 'confirmed'"
@@ -665,8 +604,7 @@ def _retry_decision(conn: TeamCraftConnection, task: domain.Task,
                     attempts_used: int) -> escalation.AttemptDecision:
     budget = escalation.AttemptBudget(
         max_attempts=task.max_attempts,
-        # A corrupted used>max row must not crash planning; clamp so the
-        # decision is the conservative "exhausted" shape instead.
+        # A corrupted used>max row must not crash planning; clamp so the decision is the conservative "exhausted" shape instead.
         attempts_used=min(attempts_used, task.max_attempts),
     )
     latest = _latest_failure_fact(conn, task.id)
@@ -676,14 +614,7 @@ def _retry_decision(conn: TeamCraftConnection, task: domain.Task,
 
 def retry_gate(conn: TeamCraftConnection,
                task_id: str) -> escalation.AttemptDecision:
-    """Auditable bounded-retry decision for one Task from durable facts.
-
-    Read-only and lease-free (like :func:`scheduler_state`): UNKNOWN never
-    permits a new Attempt, exhaustion maps to NEEDS_HUMAN, and only an
-    explicit durable approval yields ``retry`` with
-    ``new_attempt_permitted=True``.  Callers still must go through the fenced
-    dispatch path — nothing here reserves anything.
-    """
+    """Auditable bounded-retry decision for one Task from durable facts."""
     task = domain.get_task(conn, task_id)
     used = int(conn.execute(
         "SELECT COUNT(*) FROM attempts WHERE task_id = ?", (task.id,),
@@ -701,16 +632,11 @@ def _retry_reservation_allowed(
     if decision.action == "none" and decision.classification is None:
         # Initial dispatch: no Attempt on record; quotas/ownership decide.
         return True, decision
-    # Ambiguity and exhaustion are never dispatchable here, approval or not:
-    # UNKNOWN must be settled by verified reconciliation (M2-05) and an
-    # exhausted budget belongs to a human, not a third silent attempt.
+    # Ambiguity and exhaustion are never dispatchable here, approval or not.
     if decision.reason_code in {"attempt_in_flight", "unknown_never_auto_retry",
                                 "attempt_budget_exhausted"}:
         return False, decision
-    # A durable confirmed ``recovery.retry_approved`` Command is itself the
-    # M2-05 disposition: approve_retry re-derived retryability (including the
-    # missing-report and verifier-failure shapes) under its own gates before
-    # it made the Task READY again.  Honor it at the dispatch boundary too.
+    # A durable confirmed ``recovery.retry_approved`` Command is itself the M2-05 disposition.
     approved = _durable_retry_approval_present(conn, task.id)
     if (approved and decision.classification
             in {"retryable_failure", "unreported", "completed"}):
@@ -718,13 +644,9 @@ def _retry_reservation_allowed(
     return False, decision
 
 
-# ---------------------------------------------------------------------------
-# M5-03 cloud escalation authorization (approval + conservative budget)
-# ---------------------------------------------------------------------------
+# Cloud escalation authorization (approval + conservative budget)
 
-#: Scheduler-owned durable approval Command kind for one cloud route.  The
-#: approval binds the EXACT harness/provider/model selection AND the exact
-#: budget caps it authorizes; a different route or cap needs its own approval.
+# Scheduler-owned durable approval Command kind for one cloud route.
 CLOUD_APPROVAL_COMMAND_KIND = "cloud.escalation_approved"
 CLOUD_APPROVAL_EVENT = "escalation.cloud_approved"
 CLOUD_DECISION_EVENT = "escalation.cloud_decision"
@@ -886,15 +808,7 @@ def approve_cloud_escalation(
     tags: tuple[str, ...] = (),
     required_capabilities: tuple[str, ...] = (),
 ) -> tuple[commands.Command, bool]:
-    """Durable, human, route-bound cloud-escalation approval.
-
-    Returns ``(command, replayed)``.  Mirrors the M2-05 approval discipline:
-    fenced by the project Leader lease, idempotent per key, confirmed with its
-    binding digest, and audited by one event.  ``escalation.CloudApproval``
-    re-validates the audit text (bounded, no credential-shaped content).
-    This records authorization evidence ONLY — it never dispatches, never
-    creates an Attempt, and calls no provider.
-    """
+    """Durable, human, route-bound cloud-escalation approval."""
     if not isinstance(selection, router.RouteSelection):
         raise ValidationError("selection must be a RouteSelection")
     approval = escalation.CloudApproval(selection=selection, actor=actor,
@@ -902,7 +816,7 @@ def approve_cloud_escalation(
     project_id = require_entity_id(project_id)
 
     def _grant() -> tuple[commands.Command, bool]:
-        domain.get_project(conn, project_id)  # uniform NotFound first
+        domain.get_project(conn, project_id)  # Uniform NotFound first
         leader.require_project_lease(conn, lease, project_id, clock=clock)
         task = domain.get_task(conn, task_id)
         if task.project_id != project_id:
@@ -1174,20 +1088,14 @@ def _evaluate_cloud_facts(conn, project_id, task_id, *, selection, locality, lim
     return decision
 
 
-# ---------------------------------------------------------------------------
-# M5-03 durable project cloud budget + reservation-boundary enforcement
-# ---------------------------------------------------------------------------
+# Durable project cloud budget + reservation-boundary enforcement
 
-#: Durable source of truth for the project cloud budget (the wake-budget
-#: precedent, M5-03): the newest ``scheduler.cloud_budget_config`` Event is
-#: authoritative.  The ``scheduler.`` prefix is on M2-09's wake-ingestion
-#: ignore list, so recording or lifting a budget can never wake the CEO.
+# Durable source of truth for the project cloud budget: the newest ``scheduler.cloud_budget_config`` Event is authoritative.
 CLOUD_BUDGET_CONFIG_EVENT = "scheduler.cloud_budget_config"
 _CLOUD_CONFIG_ACTOR_MAX_BYTES = 64
 _CLOUD_CONFIG_REASON_MAX_BYTES = 512
 
-#: The exact cloud-route text sanitizer from the router/escalation convention,
-#: applied to budget-config audit text before persistence.
+# The exact cloud-route text sanitizer from the router/escalation convention, applied to budget-config audit text before persistence.
 _CONFIG_SECRET_TEXT = re.compile(
     r"\bBearer\s+\S+|\bsk-[A-Za-z0-9_-]{8,}|"
     r"\b(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S+",
@@ -1208,13 +1116,7 @@ def _config_audit_text(value: str, field: str, *, limit: int) -> str:
 
 @dataclass(frozen=True)
 class CloudBudgetConfig:
-    """Persisted per-project cloud caps and approval posture.
-
-    ``enabled=False`` is an explicit auditable lift: the reservation-boundary
-    cloud gate stops applying to new dispatches.  A null cap is
-    *unconstrained*, never proven headroom (that distinction is owned by
-    ``escalation.evaluate_budget``).
-    """
+    """Persisted per-project cloud caps and approval posture."""
 
     limits: escalation.BudgetLimits
     require_approval: bool = True
@@ -1249,17 +1151,7 @@ def configure_cloud_budget(
     enabled: bool = True,
     clock: Clock | None = None,
 ) -> CloudBudgetConfig:
-    """Durably set the project cloud budget; the newest record is authoritative.
-
-    One audited ``scheduler.cloud_budget_config`` Event under the project
-    Leader lease — no Command, no transport, no provider.  Because the budget
-    lives in the durable event store, EVERY later :func:`plan` /
-    :func:`dispatch_ready` enforces it even if its caller knows nothing about
-    budget parameters; changing or lifting a budget is itself lease-fenced
-    and actor-attributed, never a silent per-call bypass by omission.
-    Inputs are validated before any write so a bad posture cannot persist
-    halfway.
-    """
+    """Durably set the project cloud budget; the newest record is authoritative."""
     domain.require_head(conn)
     project_id = require_entity_id(project_id)
     if lease.scope != leader.project_scope(project_id):
@@ -1291,11 +1183,7 @@ def configure_cloud_budget(
 def get_cloud_budget(
     conn: TeamCraftConnection, project_id: str,
 ) -> CloudBudgetConfig | None:
-    """Return the newest durable cloud budget, or ``None`` when unset.
-
-    A present-but-invalid record raises (fail closed): dispatch must not
-    silently run unenforced because the audit row could not be understood.
-    """
+    """Return the newest durable cloud budget, or ``None`` when unset."""
     domain.require_head(conn)
     row = conn.execute(
         "SELECT payload_json FROM events WHERE kind = ? AND project_id = ?"
@@ -1322,20 +1210,7 @@ def get_cloud_budget(
 def _durable_token_usage(
     conn: TeamCraftConnection, project_id: str, task_id: str,
 ) -> escalation.TokenUsage:
-    """Durable token usage for one Task, null-aware (M5-04 ledger).
-
-    Aggregates the project's durable usage rows (FINAL WorkerReports,
-    verifier runs) for this Task through
-    :func:`teamcraft.usage.task_token_usage`: a dimension is known only when
-    EVERY contributing record reported it — any NULL keeps the dimension
-    unknown (never summed as zero, never treated as free), and costs only
-    aggregate when every reported cost shares one non-null currency.  With
-    no rows at all the answer is all-NULL (unavailable), so cloud dispatch
-    without usage evidence remains conservatively refused.  All localities
-    count toward the cloud caps: unproven locality is charged rather than
-    excused, because undercounting cloud spend is the direction this gate
-    must never fail in.
-    """
+    """Durable token usage for one Task, null-aware."""
 
     return usage.task_token_usage(conn, project_id, task_id)
 
@@ -1413,7 +1288,7 @@ def _check_reserved_grant(conn, project_id, task_id, attempt_id, grant, clock):
     problem = _grant_problem(conn, task, config, grant, attempt_id=attempt_id)
     if problem:
         raise ConflictError(problem)
-    # P3 only inserts missing-ledger placeholders for terminal attempts.
+    # Only inserts missing-ledger placeholders for terminal attempts.
     used = _durable_token_usage(conn, project_id, task_id)
     decision = _grant_budget(conn, task, grant, config, used)
     if decision.action != "authorized":
@@ -1528,9 +1403,7 @@ def cloud_dispatch_decision(conn, project_id, task_id, *, catalog=(), transports
                                    transports=transports, clock=clock).decision
 
 
-# ---------------------------------------------------------------------------
-# M5-03 CEO wake budget advisory (M2-09 merge windows)
-# ---------------------------------------------------------------------------
+# CEO wake budget advisory
 
 
 def pending_wake_budget_decisions(
@@ -1541,20 +1414,7 @@ def pending_wake_budget_decisions(
     policy: escalation.EscalationPolicy | None = None,
     target_ceo_name: str = "ceo",
 ) -> tuple[tuple[wake.Wake, escalation.WakeDecision], ...]:
-    """Read-only wake-budget decisions for pending CEO wakes (fail-closed).
-
-    ``max_wakes_per_window`` is the operator-set ceiling for one M2-09 merge
-    window.  Rows already in flight/delivered in the same window count
-    against it, and candidates consume the ceiling in delivery order
-    (priority desc, then event order).  An urgent wake that cannot be
-    afforded escalates to ``needs_human`` instead of being silently delayed,
-    and an unreachable CEO session isolates exactly like the M2-09 admission
-    gate — no replacement session is ever implied.
-
-    Advisory ONLY: nothing is admitted or sent.  Actual delivery still
-    requires :func:`teamcraft.wake.admit_pending_wake` (Leader lease +
-    M2-08 initialization), which remains the sole pre-I/O boundary.
-    """
+    """Read-only wake-budget decisions for pending CEO wakes (fail-closed)."""
     if (isinstance(max_wakes_per_window, bool)
             or not isinstance(max_wakes_per_window, int)
             or max_wakes_per_window < 0):
@@ -1575,7 +1435,7 @@ def pending_wake_budget_decisions(
                               states=("pending",))
     consumed: dict[str, int] = {}
     results: list[tuple[wake.Wake, escalation.WakeDecision]] = []
-    for item in pending:  # priority DESC, first_seq ASC, id ASC
+    for item in pending:  # Priority DESC, first_seq ASC, id ASC
         window = item.window_start
         if window not in consumed:
             already_sent = int(conn.execute(
@@ -1602,11 +1462,6 @@ def pending_wake_budget_decisions(
         results.append((item, decision))
     return tuple(results)
 
-
-# ---------------------------------------------------------------------------
-# B3 reservation evidence.  These helpers deliberately live beside the
-# scheduler boundary: a launch is allowed to consume only this immutable
-# four-way evidence, never a mutable Task route field.
 
 CLOUD_RESERVED_EVENT = "scheduler.cloud_reserved"
 

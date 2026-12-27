@@ -1,11 +1,4 @@
-"""Deterministic, caller-driven observation and progress clocks.
-
-This module has no daemon, timer, dispatch, or Herdr side effect.  A caller
-performs any Adapter reads first, creates a :class:`SessionObservation`, then
-asks :func:`record_observation` to commit the resulting facts.  Subscription
-is intentionally only a capability contract: this build implements polling
-semantics and does not claim an unverified subscription is equivalent.
-"""
+"""Deterministic, caller-driven observation and progress clocks."""
 from __future__ import annotations
 
 import hashlib
@@ -36,13 +29,7 @@ class AdapterProbe(Protocol):
 
 @dataclass(frozen=True)
 class SessionObservation:
-    """A sanitized result of one external probe.
-
-    ``identity_verified`` must mean that the caller checked its terminal,
-    pane, and native agent-session identity.  This layer additionally checks
-    the pane/native IDs persisted for the Session.  Log bytes are deliberately
-    absent: log churn is not an activity or progress signal.
-    """
+    """A sanitized result of one external probe."""
 
     session_id: str
     state: str = "unknown"
@@ -101,8 +88,7 @@ def _stable_id(kind: str, payload: Mapping[str, Any]) -> str:
 
 
 def _json(payload: Mapping[str, Any]) -> str:
-    # The payload contains IDs, fixed status words, and digests only.  The
-    # explicit bound keeps a malformed injected provider from smuggling logs.
+    # The payload contains IDs, fixed status words, and digests only.
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     if len(encoded.encode("utf-8")) > 4096:
         raise ValidationError("watcher event payload exceeds 4096 bytes")
@@ -122,8 +108,7 @@ def _append(
 
 
 def _default_brief(conn: TeamCraftConnection, attempt_id: str) -> Any:
-    # M2-03 owns this import.  Keeping it lazy allows independent delivery and
-    # makes a missing/invalid policy fail closed rather than inventing defaults.
+    # Owns this import.
     from .briefs import get_attempt_brief
     return get_attempt_brief(conn, attempt_id)
 
@@ -231,12 +216,7 @@ def _native_value(value: Any) -> str | None:
 
 
 def _default_adapter_probe(adapter: Any, snapshot: Mapping[str, Any]) -> SessionObservation:
-    """Conservative typed-Herdr probe for the runtime member/session binding.
-
-    Any missing profile field, Adapter error, or identity disagreement returns
-    UNKNOWN.  It never treats a readable log, a pane's existence, or an
-    agent name alone as activity.
-    """
+    """Conservative typed-Herdr probe for the runtime member/session binding."""
     sid = str(snapshot["session_id"])
     name, pane_id, terminal_id, native_id = (snapshot.get("member_name"), snapshot.get("pane_id"),
                                                snapshot.get("terminal_id"), snapshot.get("native_session_id"))
@@ -246,7 +226,7 @@ def _default_adapter_probe(adapter: Any, snapshot: Mapping[str, Any]) -> Session
         pane = adapter.get_pane(pane_id)
         agent = adapter.get_agent(name)
         process = adapter.process_info(pane_id)
-    except Exception:  # Adapter normalizes operational failures; probing must fail closed.
+    except Exception:
         return SessionObservation(session_id=sid)
     result = process.get("result") if isinstance(process, Mapping) else None
     if not isinstance(pane, Mapping) or not isinstance(agent, Mapping) or not isinstance(result, Mapping):
@@ -257,9 +237,7 @@ def _default_adapter_probe(adapter: Any, snapshot: Mapping[str, Any]) -> Session
     agent_ok = agent.get("pane_id") == pane_id and _native_value(agent.get("agent_session")) == native_id
     if not (pane_ok and process_ok and agent_ok):
         return SessionObservation(session_id=sid)
-    # Herdr's typed get_agent shape calls this ``agent_status``.  Retain the
-    # older aliases for compatible adapters, but never manufacture a state
-    # when all three are absent/unknown.
+    # Herdr's typed get_agent shape calls this ``agent_status``.
     raw_state = agent.get("agent_status", agent.get("live_state", agent.get("state")))
     state = raw_state if isinstance(raw_state, str) and raw_state in domain.SESSION_STATES else "unknown"
     # A dead process is a liveness fact, not a completion claim.
@@ -275,12 +253,7 @@ def record_observation(
     clock: Clock | None = None, brief_provider: BriefProvider | None = None,
     progress_provider: ProgressProvider | None = None,
 ) -> WatchResult:
-    """Persist one observation and derived clocks, without any external call.
-
-    The injected providers are read before the write transaction.  In a normal
-    caller-driven poll, all Herdr Adapter reads likewise happen before this
-    function.  Only Session state and append-only event facts are committed.
-    """
+    """Persist one observation and derived clocks, without any external call."""
     attempt_id = str(require_entity_id(attempt_id))
     observed = _coerce_observation(observation)
     if str(require_entity_id(observed.session_id)) != observed.session_id:
@@ -293,9 +266,7 @@ def record_observation(
     brief = (brief_provider or _default_brief)(conn, attempt_id)
     task_id, _, deadline_raw, no_progress_timeout, _ = _brief_fields(brief, attempt_id)
     supplied_progress = (progress_provider or _default_progress)(conn, attempt_id)
-    # M2-03 returns all validated records.  A legacy/provider single record is
-    # accepted only for test injection; each fresh record remains its own
-    # durable fact and stable digest-keyed event.
+    # Returns all validated records.
     progress_items = () if supplied_progress is None else (supplied_progress if isinstance(supplied_progress, (list, tuple)) else (supplied_progress,))
     progress_payloads = tuple(_progress_payload(item, task_id=task_id, attempt_id=attempt_id, brief=brief) for item in progress_items)
     deadline = _parse_time(deadline_raw) if deadline_raw is not None else None
@@ -313,10 +284,7 @@ def record_observation(
         identity_ok = _identity_ok(session, attempt, observed)
         state = observed.state if identity_ok else "unknown"
         previous_state = session.state
-        # ``observe_session`` owns legal state transitions.  Its state machine
-        # deliberately rejects a self-transition, so a duplicate poll updates
-        # only the same canonical observation clock in-place; it cannot become
-        # activity/progress or a new event.
+        # ``observe_session`` owns legal state transitions.
         if previous_state == state:
             conn.execute("UPDATE sessions SET last_observed_at = ? WHERE id = ?", (_iso(now), session.id))
         else:
@@ -326,10 +294,7 @@ def record_observation(
             "SELECT event_id FROM events WHERE attempt_id = ? AND kind = 'watch.session_observed' "
             "ORDER BY seq DESC LIMIT 1", (attempt_id,)
         ).fetchone()
-        # A predecessor makes state transitions a durable chain: A→B can
-        # later occur again after B→A without inserting a poll timestamp in
-        # the dedupe key.  A concurrent duplicate sees the committed state
-        # and therefore does not create a second link.
+        # A predecessor makes state transitions a durable chain.
         base = {"session_id": session.id, "from": previous_state, "to": state,
                 "predecessor": None if predecessor is None else str(predecessor[0])}
         if previous_state != state:
@@ -357,9 +322,7 @@ def record_observation(
                 task_id=task_id, attempt_id=attempt_id, payload=activity, clock=clock)
             if did_insert: inserted.append("watch.agent_activity")
 
-        # This is intentionally not M2-03's final report fact.  It says only
-        # that a verified Agent/session is demonstrably executing; no prompt,
-        # log byte, pane liveness, or report submission can create it.
+        # This is intentionally not M2-03's final report fact.
         execution_finished = conn.execute(
             "SELECT 1 FROM events WHERE attempt_id = ? AND kind = 'attempt.execution_finished' LIMIT 1",
             (attempt_id,),
@@ -368,9 +331,7 @@ def record_observation(
             "SELECT 1 FROM events WHERE attempt_id = ? AND kind = 'attempt.executing' LIMIT 1",
             (attempt_id,),
         ).fetchone() is not None
-        # A stale external snapshot may still say working after M2-03 has
-        # atomically recorded its final report and finished the Attempt.  Do
-        # not let that late observation reverse durable execution ordering.
+        # A stale external snapshot may still say working after M2-03 has atomically recorded its final report and finished the Attempt.
         if (identity_ok and state == "working" and attempt.status == "active"
                 and not execution_finished and not execution_started):
             executing = {"brief_digest": str(brief.brief_digest)}
@@ -386,8 +347,7 @@ def record_observation(
 
         last_activity = _latest_event_time(conn, attempt_id, "watch.agent_activity")
         last_progress = _latest_progress_recorded_at(conn, attempt_id)
-        # No inferred progress: no-progress starts at the known Session birth
-        # (or Attempt start when available), while last_progress remains NULL.
+        # No inferred progress: no-progress starts at the known Session birth (or Attempt start when available), while last_progress remains NULL.
         baseline = _parse_time(last_progress) or _parse_time(attempt.started_at) or _parse_time(session.created_at) or now
         stalled = no_progress_timeout is not None and now >= baseline + timedelta(seconds=no_progress_timeout)
         deadline_exceeded = deadline is not None and now >= deadline
@@ -417,15 +377,7 @@ def poll_once(
     observations: Iterable[SessionObservation | Mapping[str, Any]] | None = None, *,
     adapter: Any | None = None, probe: AdapterProbe | None = None, **kwargs: Any,
 ) -> tuple[WatchResult, ...]:
-    """Perform one caller-driven poll, without sleeping or holding DB locks for I/O.
-
-    Passing ``observations`` is the deterministic fake/test path.  The adapter
-    path first snapshots Session identity and ``last_observed_at`` in a short
-    read, releases SQLite, calls the supplied typed-Adapter probe, then calls
-    :func:`record_observation` to re-check identity and commit.  The probe is
-    intentionally explicit because the current HerdrAdapter has no verified
-    universal session-status response or subscription cursor.
-    """
+    """Perform one caller-driven poll, without sleeping or holding DB locks for I/O."""
     if observations is not None:
         if adapter is not None or probe is not None:
             raise ValidationError("pass observations or adapter/probe, not both")

@@ -1,62 +1,5 @@
 #!/usr/bin/env python3
-"""M6-06 — reusable OpenCode LIVE end-to-end runner for a disposable host root.
-
-WHAT THIS IS
-    A repeatable runner for the *harness-host* scenario of
-    ``doc/M6_06_LOCAL_E2E_PREFLIGHT.md`` §3 (S0…S6) with the honesty contract of
-    ``doc/M6_06_HOST_GATE_RESULTS.md``.  It provisions an isolated Git + SQLite
-    world, pins the CEO protocol and one local model, drives the OpenCode leg
-    through Herdr, verifies and delivers locally, and captures **postcondition**
-    evidence — every claim is re-read from an authoritative source (git, SQLite,
-    the Herdr socket, file digests) instead of being asserted from intent.
-
-WHAT IT CANNOT DO (enforced, not merely promised)
-    * ``--plan`` (the DEFAULT) creates nothing, opens no DB, sends no input and
-      issues no Herdr command at all — it only prints the plan and validates
-      arguments and guards.
-    * Topology is operator-owned.  The runner **never** creates, closes, focuses,
-      renames, resizes or attaches panes/tabs/sessions/workspaces: those verbs
-      are refused by :data:`FORBIDDEN_HERDR`.  It can only read identity and,
-      with explicit dispatch consent, submit a prompt to an **existing** agent.
-    * No cloud fallback, ever.  Only a literal-IP loopback oMLX URL is accepted,
-      the pinned model must be present in that loopback catalog, and no credential
-      is read, accepted or propagated.  An unhealthy local route aborts.
-    * Delivery is reported as ``submitted`` (or ``unknown``) and
-      ``human_accepted=false`` unless a *separate* acknowledgement is supplied.
-      The delivery path contains no push at all; the only push in this file is
-      the bootstrap seed → the run's own local bare origin, and ``audit_git``
-      proves that target is local, unforced, and this run's own.
-    * Cleanup removes ONLY what this invocation created, tracked in an on-disk
-      journal, so a crashed run stays precise and pre-existing garbage from other
-      processes is never swept.
-
-USAGE
-    .venv/bin/python scripts/m606_opencode_e2e.py --plan --root /tmp/m606-live-x
-    .venv/bin/python scripts/m606_opencode_e2e.py --preflight --root /tmp/m606-live-x
-    .venv/bin/python scripts/m606_opencode_e2e.py --confirm-live-run --root <root> \
-        --stop-after provision
-    # phase 1 — allocate and hand off (no prompt is submitted here):
-    .venv/bin/python scripts/m606_opencode_e2e.py --confirm-live-run --root <root> \
-        --stop-after allocate --keep-root
-    # operator: cd an existing OpenCode pane into evidence/handoff.json's
-    #           allocated_cwd, confirm it is idle, attest its model, note its
-    #           native session id
-    # phase 2 — re-prove everything, gate the pane, submit ONCE:
-    .venv/bin/python scripts/m606_opencode_e2e.py --confirm-live-run --root <root> \
-        --resume-handoff --consent-dispatch --herdr-pane w3:p2Q \
-        --pane-model-evidence attestation.json --expect-session-id ses_xxxx
-    # offline rehearsal of the whole pipeline, no pane and no model at all:
-    .venv/bin/python scripts/m606_opencode_e2e.py --confirm-live-run --root <root> \
-        --scripted-worker-change
-    # the worker's final report arrived after dispatch was recorded: continue the
-    # attempt to verification/delivery WITHOUT issuing any prompt.  This is the
-    # only supported way past a recorded dispatch — never re-run --consent-dispatch
-    # to "pick up" a dispatched attempt, that sends a second real prompt.
-    .venv/bin/python scripts/m606_opencode_e2e.py --confirm-live-run --root <root> \
-        --resume-handoff --post-dispatch --worker-report-file report.json \
-        --stop-after deliver
-    .venv/bin/python scripts/m606_opencode_e2e.py --cleanup-only --root <root>
-"""
+"""Reusable OpenCode LIVE end-to-end runner for a disposable host root."""
 
 from __future__ import annotations
 
@@ -100,46 +43,38 @@ from teamcraft import (  # noqa: E402  (path bootstrap must precede imports)
     worktrees,
 )
 
-# ---------------------------------------------------------------------------
 # Pins and policy constants
-# ---------------------------------------------------------------------------
 
-#: Canonical CEO protocol (doc/M6_06_LOCAL_E2E_PREFLIGHT.md §1.2).
+# Canonical CEO protocol.
 CANONICAL_PROTOCOL_VERSION = "1.1.0"
 CANONICAL_PROTOCOL_SHA256 = (
     "256baa3f4ba374e654fbcb5344b6fada3906304e7f5d9e004a5c5be4760e6451")
 
-#: Loopback oMLX.  Only a literal IP is acceptable (never ``localhost``): the
-#: trust decision must not depend on mutable hosts/DNS resolution.
+# Loopback oMLX.
 LOOPBACK_OMLX_URL = "http://127.0.0.1:8000/v1"
 
-#: Model pinned for the OpenCode leg; must appear in the loopback catalog.
+# Model pinned for the OpenCode leg; must appear in the loopback catalog.
 DEFAULT_MODEL = "Qwen3.8-Flash-Next-oQ4e-mtp"
 
 RUN_PREFIX = "m606-live-"
 MARKER = "M606-LIVE"
 
-#: M2-01 treats both ``idle`` (OpenCode) and ``done`` (Codex) as settled.  The
-#: runner gates on quiescence, not on one harness's spelling of it.
+# Treats both ``idle`` (OpenCode) and ``done`` (Codex) as settled.
 SETTLED_STATUSES = frozenset({"idle", "done"})
 
-#: CLI stop points: ``ceo`` is deliberately absent — the CEO leg is part of the
-#: phase-2 dispatch phase and has no meaning as a stop point for phase 1.
+# CLI stop points: ``ceo`` is deliberately absent.
 STOP_POINTS = ("provision", "allocate", "dispatch", "deliver", "cleanup", "close")
 
-#: Stage label for the post-dispatch continuation.  It is NOT in :data:`STAGES`:
-#: the continuation re-enters the scenario *after* dispatch, so it must never be
-#: counted as having executed dispatch itself, and an abort during its proof marks
-#: no new stage as executed.
+# Stage label for the post-dispatch continuation.
 CONTINUATION_STAGE = "post-dispatch"
 
-#: Why a continuation exists, stated once and reused in help, plan and manifest.
+# Why a continuation exists, stated once and reused in help, plan and manifest.
 POST_DISPATCH_NOTE = (
     "a dispatched attempt is continued, never re-dispatched: the prompt already "
     "went out once, and resending it would be a second real action against an "
     "agent that may already be working")
 
-#: Read-only Herdr invocations.  Two-token form for subcommand groups.
+# Read-only Herdr invocations. Two-token form for subcommand groups.
 READ_ONLY_HERDR = frozenset({
     ("status", ""), ("session", "list"), ("tab", "list"), ("tab", "get"),
     ("pane", "list"), ("pane", "get"), ("pane", "read"), ("pane", "current"),
@@ -148,62 +83,40 @@ READ_ONLY_HERDR = frozenset({
     ("api", "snapshot"), ("api", "schema"),
 })
 
-#: Consent-gated: submits input into an EXISTING agent.  Never with a new pane.
+# Consent-gated: submits input into an EXISTING agent. Never with a new pane.
 DISPATCH_HERDR = frozenset({("agent", "prompt"), ("agent", "send-keys")})
 
-#: Structurally unavailable: topology mutation, lifecycle and self updates.
+# Structurally unavailable: topology mutation, lifecycle and self updates.
 FORBIDDEN_HERDR = frozenset({
     "create", "close", "focus", "rename", "resize", "zoom", "split", "kill",
     "attach", "detach", "stop", "start", "delete", "add", "remove", "set",
     "new", "update", "reload-config", "reset-keys", "send-text",
 })
 
-#: Git verbs that must never appear in a local-only delivery.
+# Git verbs that must never appear in a local-only delivery.
 FORBIDDEN_GIT = frozenset({
     "push", "pull", "fetch", "clone", "merge", "rebase", "reset", "clean",
     "checkout", "switch", "restore", "prune", "gc", "filter-branch", "tag",
     "notes", "mv",
 })
 
-#: Leg names whose disposition is "submitted" unless separately acknowledged.
+# Leg names whose disposition is "submitted" unless separately acknowledged.
 DELIVERY_SUBMITTED = "submitted"
 DELIVERY_ACCEPTED = "accepted"
 DELIVERY_UNKNOWN = "unknown"
 
-#: Conservative model-id shape, used only to report what a terminal screen shows.
+# Conservative model-id shape, used only to report what a terminal screen shows.
 MODEL_ID_RE = re.compile(r"\b[A-Za-z0-9][A-Za-z0-9._-]*-[A-Za-z0-9._-]+\b")
 
 STAGES = ("provision", "allocate", "ceo", "dispatch", "deliver", "cleanup",
           "close")
 
-#: PG-7 (CEO bootstrap) placement, stated once.
-#:
-#: The canonical-CEO challenge cannot be pre-staged: ``discover_and_issue`` hands
-#: out the nonce plaintext exactly once (only its hash is stored, and it expires),
-#: the fence must be applied immediately before a real prompt, and acceptance pins
-#: the *post-submit* native session id.  So the CEO leg lives in phase 2, after
-#: the operator has designated a live pane — never in phase 1, and never replayed.
+# PG-7 (CEO bootstrap) placement, stated once.
 CEO_STAGE_NOTE = ("PG-7 CEO bootstrap is phase-2 only: the one-shot nonce, the "
                  "pre-prompt fence, and the post-submit session pin all require a "
                  "live designated pane")
 
-#: Why live dispatch is a TWO-PHASE operation, stated once and enforced.
-#:
-#: An attempt worktree does not exist until ``allocate`` creates it, and an
-#: operator cannot cd a pane into a directory that does not exist yet.  So the
-#: gate "the pane's cwd is exactly the allocated worktree" can never be
-#: satisfied inside the invocation that allocates it.  Rather than relax the gate
-#: (which would let a prompt land in the wrong tree) or silently pretend it
-#: passed, live dispatch is refused in a single invocation and the run hands off:
-#:
-#:   phase 1  --confirm-live-run --stop-after allocate …
-#:            → creates the worktree, writes evidence/handoff.json naming the
-#:              exact cwd, branch, base sha and what to attest
-#:   (operator)  cd the existing OpenCode pane into that cwd, note its model
-#:   phase 2  --confirm-live-run --resume-handoff --consent-dispatch
-#:            --herdr-pane <pane> --pane-model-evidence <attestation.json>
-#:            --expect-session-id <session>
-#:            → re-validates everything from durable state, then submits ONCE.
+# Why live dispatch is a TWO-PHASE operation, stated once and enforced.
 HANDOFF_REQUIRED = (
     "live dispatch cannot run in the same invocation that allocates the "
     "worktree: the operator has no window to place the pane in the allocated "
@@ -225,9 +138,7 @@ class CleanupError(RuntimeError):
     """A cleanup target failed validation, or a resource survived cleanup."""
 
 
-# ---------------------------------------------------------------------------
 # Small utilities
-# ---------------------------------------------------------------------------
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -247,11 +158,7 @@ def canonical(obj: Any) -> str:
 
 
 def jsonable(obj: Any) -> Any:
-    """Normalize values so a postcondition can always be written as JSON.
-
-    Sets and Paths appear naturally in git observations; silently dropping them
-    would weaken the record, so they are converted deterministically instead.
-    """
+    """Normalize values so a postcondition can always be written as JSON."""
     if isinstance(obj, (set, frozenset)):
         return sorted(jsonable(v) for v in obj)
     if isinstance(obj, os.PathLike):
@@ -288,19 +195,12 @@ def real(path: Path | str) -> str:
     return os.path.realpath(str(path))
 
 
-#: The placeholder :func:`sanitize` substitutes for the run root in written
-#: artifacts.  An absolute path that left the runner is stored redacted, so a
-#: reader comparing a recorded path to a live one must expand this back first.
+# The placeholder:func:`sanitize` substitutes for the run root in written artifacts.
 ROOT_PLACEHOLDER = "<ROOT>"
 
 
 def unredact_root(value: str, root: Path | str) -> str:
-    """Expand a stored ``<ROOT>/…`` path back against ``root``.
-
-    Sanitization is lossless for the root prefix, so this recovers the exact
-    path the runner recorded; a value that was never redacted passes through
-    unchanged.  Resolution is purely textual — it touches no filesystem.
-    """
+    """Expand a stored ``<ROOT>/…`` path back against ``root``."""
     text = str(value)
     if text == ROOT_PLACEHOLDER:
         return str(root)
@@ -339,9 +239,7 @@ def leak_shapes(text: str) -> list[str]:
     return sorted(set(hits))
 
 
-# ---------------------------------------------------------------------------
 # Isolation guards
-# ---------------------------------------------------------------------------
 
 def guard_outside_repo(path: Path | str, what: str) -> str:
     """Resolve ``path`` and refuse anything at/inside the project repository."""
@@ -372,15 +270,7 @@ def runtime_db_targets(root: Path | str) -> list[str]:
 def validate_root(raw_root: str, *, allow_non_temp: bool,
                   for_cleanup: bool = False,
                   for_resume: bool = False) -> Path:
-    """Validate the explicit isolated root.  Every refusal is pre-I/O.
-
-    The root must be explicitly supplied, absolute, outside this repository,
-    outside any live ``.teamcraft`` runtime, outside the repo's registered
-    worktrees, not a filesystem corner (``/``, ``$HOME``, temp base, ``/tmp``),
-    and either absent or an empty directory.  ``for_cleanup`` relaxes ONLY the
-    emptiness rule, because reclaiming a populated root is the whole point of
-    ``--cleanup-only`` — and even then nothing is deleted without the journal.
-    """
+    """Validate the explicit isolated root."""
     if not raw_root or not raw_root.strip():
         raise GuardError("--root is required and must be an explicit non-empty "
                         "path; there is no default disposable location")
@@ -415,10 +305,7 @@ def validate_root(raw_root: str, *, allow_non_temp: bool,
             raise GuardError(f"--root {resolved} exists and is not a directory")
         leftovers = sorted(p.name for p in Path(resolved).iterdir())
         if leftovers and not (for_cleanup or for_resume):
-            # An allocated phase-1 root is a live handoff, not debris: telling the
-            # operator to reclaim it would invite deleting the very scenario they
-            # are about to continue.  Point at --resume-handoff when we can prove
-            # the root is ours and awaiting phase 2.
+            # An allocated phase-1 root is a live handoff, not debris.
             if (Path(resolved) / "evidence" / "handoff.json").is_file():
                 raise GuardError(
                     f"--root {resolved} is an allocated phase-1 handoff "
@@ -431,8 +318,7 @@ def validate_root(raw_root: str, *, allow_non_temp: bool,
                 f"fresh directory, or use --cleanup-only to reclaim a journalled "
                 f"earlier run")
         if leftovers and (for_cleanup or for_resume):
-            # Reclaim/resume mode still refuses to touch a root we cannot
-            # account for.
+            # Reclaim/resume mode still refuses to touch a root we cannot account for.
             if not (Path(resolved) / "evidence" / "journal.jsonl").is_file():
                 raise GuardError(
                     f"--root {resolved} is populated ({leftovers[:6]}…) but has "
@@ -470,9 +356,7 @@ def validate_loopback(url: str) -> str:
     return url
 
 
-# ---------------------------------------------------------------------------
 # Evidence (postconditions, digests, honest non-claims)
-# ---------------------------------------------------------------------------
 
 def secret_shapes(text: str) -> list[str]:
     """Credential shapes only — applied to every artifact we persist."""
@@ -487,11 +371,7 @@ def secret_shapes(text: str) -> list[str]:
 
 
 def sanitize(text: str, root: str) -> tuple[str, dict[str, int]]:
-    """Rewrite run-root-absolute paths as ``<ROOT>/…`` and mask secrets.
-
-    Redaction is counted and reported in the evidence index: nothing is
-    silently rewritten.
-    """
+    """Rewrite run-root-absolute paths as ``<ROOT>/…`` and mask secrets."""
     counts = {"path_redactions": 0, "secret_redactions": 0}
 
     def path_sub(match: re.Match[str]) -> str:
@@ -514,15 +394,9 @@ def sanitize(text: str, root: str) -> tuple[str, dict[str, int]]:
 
 
 class Evidence:
-    """Writes ``evidence/`` artifacts and records digest-bound postconditions.
+    """Writes ``evidence/`` artifacts and records digest-bound postconditions."""
 
-    Two-tier hygiene: structural artifacts (paths the runner itself chose) are
-    scanned for credential shapes only; artifacts carrying text from outside the
-    runner — harness output, operator acknowledgement, verifier output — are
-    sanitized first, and any surviving secret shape withholds the artifact.
-    """
-
-    #: Content that originated outside this runner.
+    # Content that originated outside this runner.
     UNTRUSTED = frozenset({"dispatch.json", "prompt-ack.json",
                            "verification.json", "wake.json"})
 
@@ -534,9 +408,7 @@ class Evidence:
         self.files: dict[str, str] = {}
         self.redactions: dict[str, dict[str, int]] = {}
         if resume:
-            # Phase 2 of a handoff: the directory and its earlier artifacts are
-            # ours, created by phase 1 of this same scenario; re-attach and keep
-            # appending.  Absent journal ⇒ not ours, so refuse.
+            # Phase 2 of a handoff: the directory and its earlier artifacts are ours, created by phase 1 of this same scenario.
             if not (self.dir / "journal.jsonl").is_file():
                 raise GuardError(
                     f"cannot resume: no journal in {self.dir}; a run may only "
@@ -547,8 +419,7 @@ class Evidence:
             for path in sorted(self.dir.glob("*.json")):
                 self.files[path.name] = sha256_file(path)
         elif self.dir.exists():
-            # The ledger legitimately creates this directory first to hold its
-            # journal. Anything else means we are not the owner: refuse.
+            # The ledger legitimately creates this directory first to hold its journal.
             strays = sorted(p.name for p in self.dir.iterdir()
                            if p.name != "journal.jsonl")
             if strays:
@@ -569,8 +440,7 @@ class Evidence:
             text = (payload if isinstance(payload, str)
                     else json.dumps(payload, sort_keys=True, indent=2) + "\n")
         except TypeError as exc:
-            # An artifact we cannot serialize is a defect in this runner, not a
-            # reason to lose the whole run's report: fail with a clear message.
+            # An artifact we cannot serialize is a defect in this runner, not a reason to lose the whole run's report: fail with a clear message.
             raise PostconditionError(
                 f"evidence {name} is not JSON-serializable ({exc}); the run's "
                 f"report would be incomplete, so it is not claimed") from exc
@@ -591,8 +461,7 @@ class Evidence:
     def post(self, step: str, claim: str, *, expected: Any, observed: Any,
              detail: str = "") -> bool:
         """Record a re-read observation; raise when it contradicts the claim."""
-        # A bool expectation is an assertion about truthiness (expected=False is
-        # a real assertion, not "ignored"); anything else compares by equality.
+        # A bool expectation is an assertion about truthiness (expected=False is a real assertion, not "ignored"); anything else compares by equality.
         ok = (bool(observed) == expected) if isinstance(expected, bool) \
             else (expected == observed)
         entry = {"step": step, "claim": claim, "expected": jsonable(expected),
@@ -600,8 +469,7 @@ class Evidence:
         if detail:
             entry["detail"] = detail
         self.postconditions.append(entry)
-        # Persist on every assertion: a phase that dies mid-way still leaves the
-        # evidence of what it had already proven.
+        # Persist on every assertion: a phase that dies mid-way still leaves the evidence of what it had already proven.
         self.save_postconditions()
         if not ok:
             self.write("postconditions.json", self.postconditions)
@@ -622,20 +490,10 @@ class Evidence:
         })
 
 
-# ---------------------------------------------------------------------------
 # Journal-backed resource ledger: clean exactly what THIS invocation created
-# ---------------------------------------------------------------------------
 
 class Ledger:
-    """Provenance-bound cleanup with an on-disk journal.
-
-    Each created resource is appended to ``journal.jsonl`` *after* it exists, so
-    a crash mid-creation still leaves a precise record.  Removal validates every
-    target against the journal (plus realpath identity and the isolation rules)
-    and refuses anything else, so roots left by OTHER processes are structurally
-    untouchable.  Already-absent resources count as removed, so cleanup is
-    idempotent and safely resumable via ``--cleanup-only``.
-    """
+    """Provenance-bound cleanup with an on-disk journal."""
 
     def __init__(self, root: Path, run_id: str, journal: Path | None = None,
                  *, owns_root: bool = False) -> None:
@@ -647,7 +505,7 @@ class Ledger:
         self.owns_root = owns_root
         self.git_calls: list[list[str]] = []
 
-    # -- journal ------------------------------------------------------------
+    # Journal
 
     def load_journal(self) -> list[dict[str, Any]]:
         """Replay a previous run's journal for --cleanup-only."""
@@ -669,7 +527,7 @@ class Ledger:
         with self.journal.open("a", encoding="utf-8") as handle:
             handle.write(canonical(record) + "\n")
 
-    # -- creation -----------------------------------------------------------
+    # Creation
 
     def adopt_root(self, path: Path) -> Path:
         """Claim a root this invocation created (it was validated empty)."""
@@ -699,7 +557,7 @@ class Ledger:
     def untrack_path(self, path: Path) -> None:
         self.done.add(real(path))
 
-    # -- validation ---------------------------------------------------------
+    # Validation
 
     def _validate(self, target: str) -> None:
         recorded = {real(e["path"]) for e in self.entries}
@@ -726,7 +584,7 @@ class Ledger:
     def root_real(self) -> str:
         return real(self.root)
 
-    # -- removal ------------------------------------------------------------
+    # Removal
 
     def remove_worktrees(self) -> list[str]:
         """Remove git worktrees this run added (never --force), then branches."""
@@ -770,11 +628,7 @@ class Ledger:
             os.remove(target)
 
     def dispose(self) -> dict[str, Any]:
-        """Remove journalled resources in reverse order.  Idempotent.
-
-        Individual failures are collected, not short-circuited: one stuck path
-        must not strand everything after it.
-        """
+        """Remove journalled resources in reverse order."""
         problems: list[str] = []
         worktrees_removed = self.remove_worktrees()
         for entry in reversed(self.entries):
@@ -817,16 +671,10 @@ class Ledger:
         return result
 
 
-# ---------------------------------------------------------------------------
 # Herdr: read-only identity, consent-gated submit
-# ---------------------------------------------------------------------------
 
 class GitAudit:
-    """Runner passed into TeamCraft services so THEIR git calls are auditable.
-
-    Without this, the delivery/cleanup code would issue git commands through its
-    own default runner and the local-only claim would be unverifiable.
-    """
+    """Runner passed into TeamCraft services so THEIR git calls are auditable."""
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
@@ -974,14 +822,7 @@ class Herdr:
                until: tuple[str, ...] = (), timeout_ms: int = 5000,
                expected_agent: str | None = None,
                ) -> dict[str, Any]:
-        """Submit to an EXISTING agent via ``herdr agent prompt <T> <TEXT>``.
-
-        Herdr's own contract is explicit that this "does not track turns" and
-        that ``--wait`` only observes a state after submission — so the result is
-        a *transport observation*, never a host-trusted acknowledgement:
-        ``prompt_ack`` stays ``unknown`` unless the operator supplies evidence.
-        The prompt text itself is not persisted; only its digest and length are.
-        """
+        """Submit to an EXISTING agent via ``herdr agent prompt <T> <TEXT>``."""
         if not self.allow_dispatch:
             raise GuardError("dispatch not consented (see --consent-dispatch)")
         before = self.identity(target, expected_agent=expected_agent)
@@ -991,9 +832,7 @@ class Herdr:
             for state in until:
                 argv += ["--until", state]
             argv += ["--timeout", str(timeout_ms)]
-        # ``--wait --timeout`` may legitimately run for minutes; the subprocess
-        # transport timeout must exceed the Herdr wait, or Python kills it and
-        # the submit is misclassified as unknown.
+        # ``--wait --timeout`` may legitimately run for minutes.
         code, out = self.run(
             *argv, timeout=(timeout_ms / 1000.0) + 60.0 if wait else 30.0)
         after = self.identity(target, expected_agent=expected_agent)
@@ -1010,8 +849,7 @@ class Herdr:
                 outcome = "target_not_found"
         return {
             "submitted_at": now_iso(),
-            # argv shape recorded WITHOUT the prompt text (which may quote repo
-            # content); the digest binds the exact bytes that were sent.
+            # Argv shape recorded WITHOUT the prompt text (which may quote repo content); the digest binds the exact bytes that were sent.
             "argv_shape": ["herdr", "agent", "prompt", target, "<TEXT>"]
             + ([] if not wait else ["--wait", "--timeout", str(timeout_ms)]
                + ([] if not until else ["--until", ",".join(until)])),
@@ -1033,16 +871,10 @@ class Herdr:
         }
 
 
-# ---------------------------------------------------------------------------
 # Host gate checks (loopback only)
-# ---------------------------------------------------------------------------
 
 def check_omlx(url: str, model: str, *, getter: Any = None) -> dict[str, Any]:
-    """Require a healthy loopback oMLX serving the pinned model. No fallback.
-
-    ``getter`` is a transport seam (an HTTP GET) for offline validation; the
-    health, catalog and loopback-source rules are applied identically either way.
-    """
+    """Require a healthy loopback oMLX serving the pinned model."""
     validate_loopback(url)
     snapshot = providers.probe_omlx(url, getter=getter)
     result = {
@@ -1077,9 +909,7 @@ def check_protocol(references_dir: Path, version: str, sha256: str) -> dict[str,
             "references": str(references_dir), "pinned_match": True}
 
 
-# ---------------------------------------------------------------------------
 # The runner
-# ---------------------------------------------------------------------------
 
 class M606LiveRun:
     """Disposable OpenCode live E2E: provision → dispatch → deliver → cleanup."""
@@ -1087,18 +917,11 @@ class M606LiveRun:
     def __init__(self, args: argparse.Namespace, *, herdr: Any = None,
                  omlx_getter: Any = None, harness_runner: Any = None,
                  executable_lookup: Any = None) -> None:
-        """Accept injected host probes for offline validation.
-
-        They replace only the *transport* (a pane, an HTTP GET, a subprocess),
-        never a rule: every snapshot obtained through them is validated by the
-        same loopback / health / model checks, and every pane gate still runs.
-        Offline validation therefore proves real logic, not a stub's compliance.
-        """
+        """Accept injected host probes for offline validation."""
         self.args = args
         self.executable_lookup = executable_lookup or shutil.which
         self.resuming = bool(getattr(args, "resume_handoff", False))
-        #: Post-dispatch continuation: this invocation re-enters a scenario that
-        #: ALREADY dispatched, and is structurally incapable of submitting input.
+        # Post-dispatch continuation: this invocation re-enters a scenario that ALREADY dispatched, and is structurally incapable of submitting input.
         self.continuing = bool(getattr(args, "post_dispatch", False))
         self.root = validate_root(args.root, allow_non_temp=args.allow_non_temp_root,
                                  for_cleanup=bool(args.cleanup_only),
@@ -1122,13 +945,10 @@ class M606LiveRun:
         self.attempt: Any = None
         self.allocation: Any = None
         self.brief: Any = None
-        #: PG-7 leg state: "not-requested" | "executed" | "already-initialized"
-        #: | "refused" — reported in the manifest so a skipped leg is never
-        #: silently counted as an executed stage.
+        # PG-7 leg state: "not-requested" | "executed" | "already-initialized" | "refused".
         self.ceo_stage = "not-requested"
         self.ceo_report: dict[str, Any] | None = None
-        #: one-use secrets (the CEO nonce) that must never reach disk; finalise
-        #: sweeps every persisted artifact for them and reports the result.
+        # One-use secrets (the CEO nonce) that must never reach disk; finalise sweeps every persisted artifact for them and reports the result.
         self._ephemeral: list[str] = []
         self.bootstrap_calls: list[list[str]] = []
         self.git_audit = GitAudit()
@@ -1137,20 +957,17 @@ class M606LiveRun:
         self.worker_report: Any = None
         self.probes: dict[str, Any] = {}
         self.dispatch_state: str | None = None
-        # "live-agent" only once a prompt has actually been submitted; the
-        # scripted harness leg stamps "scripted" so the two can never be confused.
+        # "live-agent" only once a prompt has actually been submitted; the scripted harness leg stamps "scripted" so the two can never be confused.
         self.evidence_class = "none"
-        #: Transport lock held by the post-dispatch continuation: while it is set,
-        #: :meth:`_submit_to_pane` refuses, so this process cannot prompt a pane.
+        # Transport lock held by the post-dispatch continuation.
         self._submit_lock = False
         self._submit_count = 0
-        #: Continuation reporting: how the prior dispatch was proved, how the
-        #: WorkerReport was bound, and how the Task reached ``verifying``.
+        # Continuation reporting: how the prior dispatch was proved, how the WorkerReport was bound, and how the Task reached ``verifying``.
         self.continuation_report: dict[str, Any] | None = None
         self.worker_done: dict[str, Any] = {}
         self.worker_done_projection = "not-attempted"
 
-    # -- helpers ------------------------------------------------------------
+    # Helpers
 
     @property
     def project(self) -> Path:
@@ -1173,14 +990,7 @@ class M606LiveRun:
     def _submit_to_pane(self, pane_id: str, prompt: str, *, wait: bool,
                         until: tuple[str, ...], timeout_ms: int,
                         expected_agent: str | None = None) -> dict[str, Any]:
-        """The ONLY door from this runner to Herdr input, and it can be locked.
-
-        :meth:`Herdr.submit` already refuses without dispatch consent, but a
-        lock held by this object makes the guarantee independent of how the
-        transport was constructed or injected: a post-dispatch continuation
-        physically cannot send a prompt, and ``_submit_count`` proves afterwards
-        that it did not.
-        """
+        """The ONLY door from this runner to Herdr input, and it can be locked."""
         if self._submit_lock:
             raise GuardError(
                 "this invocation is a post-dispatch continuation: it submits no "
@@ -1208,13 +1018,7 @@ class M606LiveRun:
         return url if code == 0 and url else None
 
     def audit_git(self, where: str) -> dict[str, Any]:
-        """Prove local-only behavior from the recorded argv, not from intent.
-
-        Delivery-path calls may not use any powerful verb at all.  Bootstrap
-        calls may ``init``/``clone``/``push`` ONLY against this run's own local
-        bare origin (remote names are resolved before judging), never a URL,
-        and never forced.
-        """
+        """Prove local-only behavior from the recorded argv, not from intent."""
         delivery_used = {c[1] for c in self.ledger.git_calls if len(c) > 1}
         delivery_used |= set(self.git_audit.verbs())
         bad = delivery_used & FORBIDDEN_GIT
@@ -1263,7 +1067,7 @@ class M606LiveRun:
                 "local_origin_only": True,
                 "origin": str(self.origin)}
 
-    # -- G0: read-only host preflight -----------------------------------------
+    # G0: read-only host preflight
 
     def preflight(self) -> dict[str, Any]:
         self.stage = "preflight"
@@ -1281,14 +1085,11 @@ class M606LiveRun:
         if binaries["herdr"] == "absent":
             raise GuardError("herdr is not on PATH; identity cannot be bound")
         if binaries["claude"] != "absent":
-            # Not a blocker, but recorded: Claude legs stay out of scope (PG-1).
             out["claude_present_note"] = ("claude binary present; Claude legs "
                                          "remain out of scope (PG-1)")
         out["herdr_status"] = self.herdr.status()
         status = out["herdr_status"]
-        # G3 transport precondition: matched client/server, compatible protocol,
-        # nothing pending restart. Any of these failing means dispatch evidence
-        # could not be trusted, so the run aborts here rather than mid-leg.
+        # G3 transport precondition: matched client/server, compatible protocol, nothing pending restart.
         required_yes = ("server.endpoint_compatible",
                         "server.private_protocol_compatible",)
         for key in required_yes:
@@ -1317,13 +1118,11 @@ class M606LiveRun:
             stdout=subprocess.PIPE, text=True, check=False).stdout.splitlines())
         return out
 
-    # -- G1: provision -------------------------------------------------------
+    # G1: provision
 
     def provision(self) -> dict[str, Any]:
         self.stage = "provision"
-        # The route gate runs BEFORE anything is created: a dead loopback or an
-        # absent pinned model must abort a pristine filesystem, not leave a
-        # half-built world behind (and never falls back to a cloud route).
+        # The route gate runs BEFORE anything is created.
         route = check_omlx(self.omlx_url, self.model, getter=self.omlx_getter)
         self.root.mkdir(parents=True, exist_ok=False)
         self.ledger.adopt_root(self.root)
@@ -1341,8 +1140,7 @@ class M606LiveRun:
             "created_at": now_iso(), "owns_root": True,
         })
 
-        # Git world: bare origin + seeded base + clone.  Every push/clone here
-        # targets this run's own local paths; the audit below proves it.
+        # Git world: bare origin + seeded base + clone.
         self.bgit(self.root, "init", "-q", "--bare", str(self.origin))
         self.ledger.track(self.origin, "bare-repo")
         seed = self.root / "seed"
@@ -1363,8 +1161,7 @@ class M606LiveRun:
         self.base_sha = git(self.origin, "rev-parse", "refs/heads/main")[1]
         self.bgit(self.root, "clone", "-q", str(self.origin), str(self.project))
         self.ledger.track(self.project, "clone")
-        # An operator's clone has an author identity; delivery refuses to
-        # fabricate one, so it is configured locally (never globally).
+        # An operator's clone has an author identity; delivery refuses to fabricate one, so it is configured locally (never globally).
         git(self.project, "config", "user.name", "M606 Live")
         git(self.project, "config", "user.email", "m606@example.invalid")
         git_audit = self.audit_git("provision")
@@ -1421,11 +1218,7 @@ class M606LiveRun:
         self.project_row = domain.create_project(
             self.conn, f"m606-live-{self.run_id[:8]}", str(self.project))
 
-        # Re-read the route from a fresh probe (the gate above proved it before
-        # any write; this confirms it still holds after the DB exists).
-        # Probes are recorded and bound later in capture_and_bind_capabilities(),
-        # so an Attempt binds to exactly the snapshots that are durably
-        # registered — never to a later re-probe.
+        # Re-read the route from a fresh probe (the gate above proved it before any write; this confirms it still holds after the DB exists).
         provider = self._provider_snapshot()
         ev.post("provision", "provider still loopback oMLX after provisioning",
                 expected="healthy", observed=provider.health)
@@ -1463,8 +1256,7 @@ class M606LiveRun:
                 "claude": "pending:PG-1", "cloud": "not-permitted",
             },
         }
-        # The manifest carries the postconditions recorded SO FAR, so a
-        # provision-only run still shows the evidence it produced.
+        # The manifest carries the postconditions recorded SO FAR, so a provision-only run still shows the evidence it produced.
         ev.post("provision", "root is outside the project repository",
                 expected=False,
                 observed=str(self.root).startswith(str(REPO_ROOT) + os.sep))
@@ -1474,7 +1266,7 @@ class M606LiveRun:
                 "base_sha": self.base_sha, "protocol": self.protocol,
                 "manifest": self.manifest}
 
-    # -- worker leg: real (dispatch) or explicitly scripted --------------------
+    # Worker leg: real (dispatch) or explicitly scripted
 
     def run_worker_leg(self) -> dict[str, Any]:
         return (self.scripted_worker_leg() if self.args.scripted_worker_change
@@ -1505,9 +1297,7 @@ class M606LiveRun:
         self.ledger.track_git_worktree_add(allocation.worktree_path,
                                           allocation.branch,
                                           allocation.base_sha)
-        # Session binding semantics differ by phase, and are never overstated:
-        # the scripted harness genuinely works in-process; a live attempt has no
-        # confirmed pane/session until phase 2 gates and submits it.
+        # Session binding semantics differ by phase, and are never overstated: the scripted harness genuinely works in-process.
         if self.args.scripted_worker_change:
             native, pane_id, state = f"scripted-{attempt.id}", None, "working"
         elif pane:
@@ -1528,11 +1318,7 @@ class M606LiveRun:
         return task, attempt, allocation, brief
 
     def finish_attempt_if_open(self, attempt_id: str) -> str:
-        """Move the attempt to ``finished`` unless the report path did it already.
-
-        ``worker_reported_done`` may itself settle the attempt, so this reads the
-        current state instead of forcing a transition that could be illegal.
-        """
+        """Move the attempt to ``finished`` unless the report path did it already."""
         current = domain.get_attempt(self.conn, attempt_id).status
         if current == "finished":
             return "already-finished"
@@ -1555,12 +1341,7 @@ class M606LiveRun:
         return report
 
     def scripted_worker_leg(self) -> dict[str, Any]:
-        """OFFLINE leg: THIS harness writes the change and reports as the worker.
-
-        Only valid for harness validation. ``evidence_class`` is stamped
-        ``scripted`` so no downstream reader can mistake it for real-agent
-        evidence, and it is mutually exclusive with dispatch consent.
-        """
+        """OFFLINE leg: THIS harness writes the change and reports as the worker."""
         self.stage = "dispatch"
         ev = self._need_evidence()
         marker = self.args.scripted_marker or MARKER
@@ -1612,14 +1393,7 @@ class M606LiveRun:
         return self.worker_report
 
     def _project_worker_done_on_task(self, task: Any) -> str:
-        """Bring the Task to ``verifying`` through the domain's own event.
-
-        ``worker_reported_done`` is refused by :mod:`teamcraft.domain` unless the
-        Task's current Attempt is genuinely ``finished`` — and only a durable FINAL
-        WorkerReport can finish it.  So the projection follows the evidence: no
-        code path here can assert completion that the store does not already
-        support.
-        """
+        """Bring the Task to ``verifying`` through the domain's own event."""
         now = domain.get_task(self.conn, task.id)
         if now.status == "verifying":
             self.worker_done_projection = "already-projected"
@@ -1631,16 +1405,10 @@ class M606LiveRun:
             self.worker_done_projection = f"not-eligible:{now.status}"
         return str(domain.get_task(self.conn, task.id).status)
 
-    # -- phase 1: allocate and hand off ---------------------------------------
+    # Phase 1: allocate and hand off
 
     def allocate(self) -> dict[str, Any]:
-        """Create the attempt worktree, bind capabilities, hand off to a human.
-
-        Nothing is submitted here, and nothing can be: live dispatch requires a
-        separate resumed invocation, because the operator needs the window between
-        phases to place an existing pane in the allocated cwd and to attest the
-        model that pane is actually running.
-        """
+        """Create the attempt worktree, bind capabilities, hand off to a human."""
         self.stage = "allocate"
         ev = self._need_evidence()
         task, attempt, allocation, brief = self.provision_attempt_resources()
@@ -1687,17 +1455,11 @@ class M606LiveRun:
                 expected="none", observed=self.evidence_class)
         return handoff
 
-    # -- phase 2: resume, re-validate, then gate and submit -----------------
+    # Phase 2: resume, re-validate, then gate and submit
 
     def _resume_load(self) -> tuple[Any, Any, Any, Any, dict[str, Any],
                                    dict[str, Any], "Evidence"]:
-        """Re-open the run that already exists on disk and re-prove its facts.
-
-        Returns ``(task, attempt, allocation, brief, binding, handoff, evidence)``.
-        Shared by both phase-2 paths — the dispatching one and the post-dispatch
-        continuation — because both must fail on exactly the same durable drift.
-        Nothing here contacts a pane: the caller decides whether a prompt happens.
-        """
+        """Re-open the run that already exists on disk and re-prove its facts."""
         path = self.root / "evidence" / "handoff.json"
         if not path.is_file():
             raise GuardError(
@@ -1792,9 +1554,7 @@ class M606LiveRun:
                             "--consent-dispatch")}
             prior = self._read_prior_dispatch()
             if prior is not None and prior.get("state") in ("submitted", "unknown"):
-                # Integrity: a rehearsal must never overwrite the record of a
-                # dispatch that already happened — that record is the only proof
-                # the prompt went out exactly once.
+                # Integrity: a rehearsal must never overwrite the record of a dispatch that already happened.
                 report["prior_dispatch_state"] = str(prior["state"])
                 report["overwrote_dispatch_evidence"] = False
                 report["note"] += (
@@ -1807,25 +1567,12 @@ class M606LiveRun:
             return report
         return self._submit_core(task, attempt, allocation, brief, binding, ev)
 
-    # -- post-dispatch continuation ------------------------------------------
-    #
-    # The situation this exists for: dispatch completed and is on record, and the
-    # worker's final report arrives later (an agent finished after the run
-    # returned, or delivery failed after dispatch).  Every alternative would mean
-    # re-running the dispatching invocation, i.e. sending a SECOND prompt to an
-    # agent that may already be doing the work.  So this path:
-    #   * locks its transport (``_submit_lock``) before anything else, so no
-    #     prompt can leave this process by any route;
-    #   * re-proves the prior dispatch from durable artifacts AND the run-local
-    #     database, refusing a missing, unreadable or UNKNOWN record;
-    #   * binds the external final WorkerReport to that exact attempt;
-    #   * then hands over to the ordinary verification/delivery stage.
-    # ----------------------------------------------------------------------
+    # Post-dispatch continuation ------------------------------------------ The situation this exists for.
 
     def resume_post_dispatch(self) -> dict[str, Any]:
         """Continue an already-dispatched attempt WITHOUT submitting anything."""
         self.stage = CONTINUATION_STAGE
-        self._submit_lock = True        # nothing may leave this process
+        self._submit_lock = True  # Nothing may leave this process
         task, attempt, allocation, brief, _binding, handoff, ev = \
             self._resume_load()
         proof: dict[str, Any] = {}
@@ -1835,8 +1582,7 @@ class M606LiveRun:
                                               allocation, brief)
             self._adopt_final_report(ev, task, attempt, brief)
         except Exception as exc:
-            # Record WHY the continuation refused, then let it propagate: the
-            # abort reason must stay the primary one, not be masked by reporting.
+            # Record WHY the continuation refused, then let it propagate: the abort reason must stay the primary one, not be masked by reporting.
             failure = {"type": type(exc).__name__, "message": str(exc)}
             raise
         finally:
@@ -1854,9 +1600,7 @@ class M606LiveRun:
             }
             ev.write("post-dispatch.json", report)
             self.continuation_report = report
-            # The no-prompt invariant is asserted on BOTH paths — even a
-            # continuation that refused its proof submitted nothing, and the
-            # transport lock is what guarantees ``_submit_count`` stayed 0.
+            # The no-prompt invariant is asserted on BOTH paths.
             ev.post("post-dispatch", "this continuation issued zero prompts",
                     expected=0, observed=self._submit_count)
             ev.post("post-dispatch", "the recorded dispatch was not replayed",
@@ -1978,10 +1722,7 @@ class M606LiveRun:
             "identity_fields_match": True,
             "topology_unchanged": True,
         }
-        # Provenance is carried FORWARD, not re-earned: the change was produced
-        # under the earlier dispatch that this method just re-proved.  The
-        # manifest keeps both facts apart — evidence_class names the origin,
-        # ``continuation.prompts_submitted_by_this_invocation`` stays at zero.
+        # Provenance is carried FORWARD, not re-earned: the change was produced under the earlier dispatch that this method just re-proved.
         self.evidence_class = "live-agent"
         self.model_proof = pp
         ev.post("post-dispatch", "dispatch proof is complete and unambiguous",
@@ -1992,12 +1733,7 @@ class M606LiveRun:
 
     def _adopt_final_report(self, ev: Evidence, task: Any, attempt: Any,
                            brief: Any) -> dict[str, Any]:
-        """Bind the externally produced final WorkerReport to this attempt.
-
-        The report is the only thing that may finish the attempt here; the runner
-        never authors a worker's claims in this mode (``--scripted-worker-change``
-        is refused by the argument rules).
-        """
+        """Bind the externally produced final WorkerReport to this attempt."""
         if not self.args.worker_report_file:
             raise GuardError(
                 "post-dispatch: --worker-report-file is required — continuing a "
@@ -2034,12 +1770,7 @@ class M606LiveRun:
             (attempt.id,)).fetchall()}
         already = digest in before
         if already:
-            # The store already holds this exact report, so an earlier pass (this
-            # same attempt) was continued to completion.  Re-submitting would trip
-            # the domain's staleness guard — the Task version moved once worker-done
-            # was projected — so the idempotent action is to recognise the existing
-            # row, NOT replay the write.  Binding was proved against the immutable
-            # brief above, and the prior row is itself proof of acceptance.
+            # The store already holds this exact report, so an earlier pass (this same attempt) was continued to completion.
             progress = None
         else:
             progress = self.ingest_worker_report()
@@ -2063,9 +1794,7 @@ class M606LiveRun:
                 f"post-dispatch: final WorkerReport outcome is "
                 f"{parsed['outcome']!r}; report retained and delivery refused")
 
-        # The Task reaches ``verifying`` only through the domain's own event,
-        # which refuses unless the current Attempt is genuinely finished: the
-        # projection follows the evidence, it never replaces it.
+        # The Task reaches ``verifying`` only through the domain's own event, which refuses unless the current Attempt is genuinely finished.
         status = self._project_worker_done_on_task(task)
         projection = self.worker_done_projection
         task_now = domain.get_task(self.conn, task.id)
@@ -2128,26 +1857,13 @@ class M606LiveRun:
         ev.write("capability-binding-resume.json", binding)
         return binding
 
-    # -- PG-7: canonical CEO identity, one-shot challenge, fenced prompt,
-    #         honest assumed_default acceptance
-    #
-    # Everything below runs against the run-local database only, and reaches a
-    # pane exclusively through the same gated submit path as the worker leg.
-    # -----------------------------------------------------------------------
 
     def _ceo_record(self) -> Any:
         return ceo_initialization.get_initialization(self.conn,
                                                     self.project_row.id)
 
     def gate_ceo_target(self) -> dict[str, Any]:
-        """Prove the designated CEO pane is free, stable, and inside this world.
-
-        The domain's own CEO bindings deliberately do not inspect a pane cwd, so
-        the runner adds the check: a prompt that establishes project-wide CEO
-        authority must not land in an arbitrary directory.  The canonical CEO
-        location is the disposable project root; the allocated worktree is also
-        accepted, but only when the CEO is the very pane the worker leg targets.
-        """
+        """Prove the designated CEO pane is free, stable, and inside this world."""
         pane = self.args.ceo_pane
         if not pane:
             raise GuardError("--ceo-pane is required for the PG-7 CEO leg")
@@ -2197,13 +1913,7 @@ class M606LiveRun:
                 "was_idle": True, "session_stable": True}
 
     def _ceo_team_state(self, gate: dict[str, Any]) -> dict[str, Any]:
-        """Authoritative runtime state for the canonical CEO member.
-
-        Built from this run's facts plus the just-gated live pane identity, then
-        written through :func:`teamcraft.runtime_adapter.sync_state` — the only
-        sanctioned writer, which enforces team-identity immutability, one CEO per
-        project, and legal Task/Attempt/Session lineage.  No row is hand-rolled.
-        """
+        """Authoritative runtime state for the canonical CEO member."""
         name = self.args.ceo_name
         native = str(gate["session_id"])
         herdr_session = {
@@ -2232,9 +1942,7 @@ class M606LiveRun:
                              "value": native},
             "agent_args": [], "direction": None,
             "start_timeout_ms": 30_000,
-            # ``pane_created`` is the earliest lineage phase that creates the
-            # Attempt and registers the Session: it asserts that a pane exists and
-            # is occupied, which is exactly what was observed — nothing more.
+            # ``pane_created`` is the earliest lineage phase that creates the Attempt and registers the Session.
             "phase": "pane_created", "prompt_may_have_been_delivered": False,
             "live_state": "idle", "error": None,
             "task_id": None, "attempt_id": None, "session_id": None,
@@ -2249,21 +1957,7 @@ class M606LiveRun:
         }
 
     def ceo_bootstrap_leg(self) -> dict[str, Any]:
-        """One PG-7 bootstrap: identity -> challenge -> fence -> prompt -> accept.
-
-        Honest by construction:
-
-        * acceptance records ``assumed_default`` — the domain's explicit temporary
-          default — and never ``host_verified``; the column is immutable after it
-          is written, so this cannot be quietly upgraded later;
-        * the nonce plaintext is used to build the prompt and is never persisted
-          (only its digest, which is what the database itself stores);
-        * the challenge is fenced to ``unknown`` BEFORE the prompt, so a crash or
-          a lost submit leaves a durable, non-replayable fact rather than an
-          invitation to resend;
-        * an agent self-claim is retained as unverified audit material that can
-          neither initialize the project nor upgrade the receipt.
-        """
+        """One PG-7 bootstrap: identity -> challenge -> fence -> prompt -> accept."""
         ev = self._need_evidence()
         name = self.args.ceo_name
         pid = self.project_row.id
@@ -2296,8 +1990,7 @@ class M606LiveRun:
 
         existing = self._ceo_record()
         if existing is not None and existing.state == "initialized":
-            # An initialized CEO is never re-bootstrapped, and a challenge is
-            # never re-issued for it: report and move on without any prompt.
+            # An initialized CEO is never re-bootstrapped, and a challenge is never re-issued for it: report and move on without any prompt.
             self.ceo_stage = "already-initialized"
             report = {"stage": "ceo", "action": "not-replayed",
                       "state": existing.state,
@@ -2343,8 +2036,7 @@ class M606LiveRun:
                 expected=True,
                 observed=str(stored[1]) > now_iso(), detail=str(stored[1]))
 
-        # Fence first: the durable pre-I/O boundary makes a lost submit provably
-        # recoverable instead of resendable.
+        # Fence first: the durable pre-I/O boundary makes a lost submit provably recoverable instead of resendable.
         runtime_adapter.admit_ceo_bootstrap_effect(self.conn, pid, nonce,
                                                   lease=lease)
         fenced = self._ceo_record()
@@ -2383,8 +2075,7 @@ class M606LiveRun:
         session_state = {"idle": "idle", "done": "idle",
                          "working": "working"}.get(status)
         if transport != "submitted" or not same_occupant or session_state is None:
-            # The challenge stays fenced at 'unknown'.  Nothing is assumed, no
-            # acceptance is recorded, and no further prompt may be sent here.
+            # The challenge stays fenced at 'unknown'.
             self.ceo_stage = "refused"
             report = {"stage": "ceo", "action": "halted", "transport": transport,
                       "occupant_same": same_occupant,
@@ -2428,8 +2119,7 @@ class M606LiveRun:
                         and self.db != REPO_ROOT / ".teamcraft" / "teamcraft.db"),
                 detail=str(self.db))
 
-        # A consumed challenge must be inert.  This probe is safe precisely
-        # because the record is initialized: the API refuses before any write.
+        # A consumed challenge must be inert.
         refused: str | None = None
         try:
             runtime_adapter.record_ceo_bootstrap_submission_assumed(
@@ -2498,15 +2188,10 @@ class M606LiveRun:
         self.ceo_report = report
         return report
 
-    # -- G2: live dispatch ---------------------------------------------------
+    # G2: live dispatch
 
     def dispatch(self) -> dict[str, Any]:
-        """LIVE dispatch: only reachable as phase 2 (``--resume-handoff``).
-
-        This refusal is deliberate, not a limitation to design away: in the same
-        invocation that allocates the worktree, no operator could have placed a
-        pane in that cwd, so the cwd gate could not be honestly satisfied.
-        """
+        """LIVE dispatch: only reachable as phase 2 (``--resume-handoff``)."""
         if not self.resuming:
             raise GuardError(HANDOFF_REQUIRED)
         return self.resume()
@@ -2515,14 +2200,9 @@ class M606LiveRun:
                     brief: Any, binding: dict[str, Any],
                     ev: Evidence) -> dict[str, Any]:
         topology_before = self.herdr.topology_digest()
-        # PG-7 first: the Wake admission below requires an open CEO gate, and a
-        # bootstrap whose transport is unresolved halts the whole leg before the
-        # worker prompt is ever considered.
         if self.args.ceo_pane:
             self.ceo_bootstrap_leg()
-        # Gate FIRST, and reuse the identity the gate verified.  A separate
-        # pre-gate read would shift the observation window and could mask a
-        # session that flickers exactly when it matters.
+        # Gate FIRST, and reuse the identity the gate verified.
         gate = self.gate_dispatch_target()
         identity_before = {k: gate[k] for k in
                           ("pane_id", "terminal_id", "agent", "agent_status",
@@ -2538,16 +2218,13 @@ class M606LiveRun:
                   f" what pane {gate['pane_id']} has selected — refusing to "
                   f"submit rather than assuming the model")
 
-        # Now the pane is proven idle, in the allocated cwd, on the pinned model:
-        # record the CONFIRMED session binding (phase 1 could only record an
-        # unconfirmed placeholder, since no pane had been designated yet).
+        # Now the pane is proven idle, in the allocated cwd, on the pinned model.
         domain.register_session(
             self.conn, attempt.id, "opencode",
             native_session_id=gate["session_id"], pane_id=gate["pane_id"],
             state="idle")
 
-        # The prompt carries the allocation it belongs to: an agent told to edit
-        # "src/feature.py" without the worktree path can act in the wrong tree.
+        # The prompt carries the allocation it belongs to: an agent told to edit "src/feature.py" without the worktree path can act in the wrong tree.
         prompt = "\n".join([
             f"M6-06 disposable task {task.id} / attempt {attempt.id}",
             f"Allocated worktree (work ONLY here): {allocation.worktree_path}",
@@ -2619,8 +2296,7 @@ class M606LiveRun:
                 expected="unknown",
                 observed="unknown" if not self.args.ack_evidence_file
                 else "acknowledged-by-operator")
-        # Prove the prompt carried its allocation WITHOUT persisting the text:
-        # the digests below are recomputed from the same string that was sent.
+        # Prove the prompt carried its allocation WITHOUT persisting the text: the digests below are recomputed from the same string that was sent.
         prompt_binding = {
             "prompt_sha256": submit["prompt_sha256"],
             "prompt_chars": submit["prompt_chars"],
@@ -2659,19 +2335,7 @@ class M606LiveRun:
                 "branch": allocation.branch}
 
     def wake_leg(self, ev: Evidence, submit_state: str) -> dict[str, Any]:
-        """One ``ceo.wake``: intake -> admit -> (optionally) deliver -> record.
-
-        Three things this refuses to do, deliberately:
-
-        * it never borrows the *worker* prompt's transport outcome as the Wake's
-          outcome — admission is a durable pre-I/O boundary, not a delivery;
-        * it never calls ``acknowledge_wake``: CEO acknowledgement requires an
-          explicit CEO response, and Herdr 0.9.3 reports ``prompt_ack`` and
-          ``event_stream`` as unsupported, so ``ceo_acknowledged`` stays false and
-          the acknowledgement cursor must stay where it was;
-        * it never resends: an undelivered Wake is left in its durable state for a
-          sender to reconcile.
-        """
+        """One ``ceo.wake``: intake -> admit -> (optionally) deliver -> record."""
         lease = self.lease()
         try:
             ingested = wake.ingest_events(self.conn, self.project_row.id, lease)
@@ -2720,8 +2384,7 @@ class M606LiveRun:
         deferred = getattr(admission, "deferred_reason", None)
         cursor_before = wake.get_cursor(self.conn, self.project_row.id)
         if bound != "sending":
-            # Budget/policy deferred it: no Command was bound, so there is no
-            # transport to record and nothing may be reported as sent.
+            # Budget/policy deferred it: no Command was bound, so there is no transport to record and nothing may be reported as sent.
             report = {"wake_id": wake_id, "state": bound,
                       "deferred_reason": deferred,
                       "decision_digest": getattr(admission, "decision_digest",
@@ -2758,10 +2421,7 @@ class M606LiveRun:
             self._assert_no_fake_ack(ev, report)
             return report
 
-        # The PG-7 bootstrap prompt necessarily leaves the CEO working.  M2-09
-        # defers a Wake while the CEO is busy, so wait bounded for it to settle
-        # instead of aborting the whole run; if it never settles, record an
-        # honest deferral and leave the durable Wake pending.
+        # The PG-7 bootstrap prompt necessarily leaves the CEO working.
         deadline = time.monotonic() + 120.0
         while True:
             status = self.herdr.identity(
@@ -2840,11 +2500,7 @@ class M606LiveRun:
         return report
 
     def _assert_no_fake_ack(self, ev: Evidence, report: dict[str, Any]) -> None:
-        """Prove no acknowledgement was fabricated: the cursor must not have moved.
-
-        ``acknowledged_seq`` only advances through ``acknowledge_wake``, which the
-        runner never calls.  If it ever moved, an ack was invented somewhere.
-        """
+        """Prove no acknowledgement was fabricated: the cursor must not have moved."""
         cursor = wake.get_cursor(self.conn, self.project_row.id)
         acked = None if cursor is None else int(getattr(cursor,
                                                        "acknowledged_seq", 0))
@@ -2854,7 +2510,7 @@ class M606LiveRun:
                 detail=f"wake state: {report.get('state')}, "
                      f"transport: {report.get('transport')}")
 
-    # -- capability probes: durable BEFORE bind -------------------------------
+    # Capability probes: durable BEFORE bind
 
     def _provider_snapshot(self) -> Any:
         return providers.probe_omlx(self.omlx_url, getter=self.omlx_getter)
@@ -2872,13 +2528,7 @@ class M606LiveRun:
         return {str(r[0]) for r in rows}
 
     def capture_and_bind_capabilities(self, attempt_id: str) -> dict[str, Any]:
-        """Probe → persist durably → prove durability → bind. Never bind first.
-
-        ``bind_attempt_capabilities`` only accepts snapshots whose digests are
-        already registered as probe events, so recording and binding must reuse
-        the SAME objects: re-probing in between would produce different TTL
-        timestamps and a different digest, and the bind would fail closed.
-        """
+        """Probe → persist durably → prove durability → bind."""
         provider = self._provider_snapshot()
         harness = self._harness_snapshot()
         providers.record_capability_probe(self.conn, self.project_row.id, provider)
@@ -2919,15 +2569,10 @@ class M606LiveRun:
         self._need_evidence().write("capability-binding.json", binding)
         return binding
 
-    # -- pane gating before any prompt -----------------------------------------
+    # Pane gating before any prompt
 
     def gate_dispatch_target(self) -> dict[str, Any]:
-        """Prove the pane is idle, stable, and bound to THIS run's worktree.
-
-        Prompts are never injected into a busy pane, a different directory, or a
-        session whose identity flickers between reads: any failure here is
-        fail-closed BEFORE submission, so nothing needs unwinding.
-        """
+        """Prove the pane is idle, stable, and bound to THIS run's worktree."""
         pane = self.args.herdr_pane
         if not pane:
             raise GuardError("--herdr-pane is required before dispatch")
@@ -2971,14 +2616,7 @@ class M606LiveRun:
         return gate
 
     def pane_model_proof(self, binding: dict[str, Any]) -> dict[str, Any]:
-        """Prove the pane itself is on the pinned local model, else fail closed.
-
-        The loopback HTTP catalog proves what the SERVER serves, never what this
-        pane has selected, so catalog presence alone is insufficient: dispatch
-        requires an operator attestation whose pane/terminal/session fields match
-        the live identity we just read. The result is recorded as
-        ``operator-attested`` — explicitly NOT host-trusted.
-        """
+        """Prove the pane itself is on the pinned local model, else fail closed."""
         evidence = self._need_evidence()
         raw_path = self.args.pane_model_evidence
         observation: dict[str, Any] = {}
@@ -3054,14 +2692,10 @@ class M606LiveRun:
         evidence.write("pane-model-proof.json", proof)
         return proof
 
-    # -- deliver ------------------------------------------------------------
+    # Deliver
 
     def approve_profiles(self) -> None:
-        """Approve local ``lint``/``test`` profiles that read REPO FACTS.
-
-        The verdict therefore comes from the repository, not from the worker's
-        self-report: a WorkerReport claiming more than the tree proves loses.
-        """
+        """Approve local ``lint``/``test`` profiles that read REPO FACTS."""
         lint = (
             "import pathlib,sys;"
             "p=pathlib.Path('src/feature.py');"
@@ -3092,8 +2726,7 @@ class M606LiveRun:
                 "never invents a workspace")
         attempt_id = self.attempt.id
 
-        # Delivery needs the worker's own durable final report; nothing here
-        # fabricates one on the worker's behalf.
+        # Delivery needs the worker's own durable final report; nothing here fabricates one on the worker's behalf.
         if self.worker_report is None:
             self.ingest_worker_report()
         if self.worker_report is None:
@@ -3108,9 +2741,7 @@ class M606LiveRun:
             raise GuardError(
                 f"attempt {attempt_id} is {attempt_now.status!r}, not finished; "
                 f"verification and delivery require a finished attempt")
-        # The Task reaches ``verifying`` only through the domain's own event, and
-        # that event needs the finished Attempt above: a durable final WorkerReport
-        # is what authorises verification, in either phase-2 path.
+        # The Task reaches ``verifying`` only through the domain's own event, and that event needs the finished Attempt above.
         task_status = self._project_worker_done_on_task(self.task)
         if task_status != "verifying":
             raise GuardError(
@@ -3153,8 +2784,7 @@ class M606LiveRun:
             lease=self.lease(), run_git=self.git_audit)
         git_audit = self.audit_git("deliver")
 
-        # Default posture: SUBMITTED, not accepted. Acceptance requires a
-        # separate, attributed acknowledgement.
+        # Default posture: SUBMITTED, not accepted.
         disposition = DELIVERY_SUBMITTED
         accepted = False
         ack_source: str | None = None
@@ -3208,19 +2838,10 @@ class M606LiveRun:
                 refs[ref] = sha
         return refs
 
-    # -- cleanup ------------------------------------------------------------
+    # Cleanup
 
     def cleanup(self) -> dict[str, Any]:
-        """Reclaim the attempt workspace ONLY if the domain grants eligibility.
-
-        ``evaluate_cleanup_eligibility`` requires a terminal attempt, a CLEANABLE
-        workspace and a ``done`` task.  A merely *submitted* delivery is not
-        accepted work, so its workspace is PRESERVED — that is the safe outcome,
-        not a failure, and this stage reports it as such instead of forcing
-        removal.  Root removal is then skipped too, because the preserved
-        workspace lives inside it and stays available for inspection; an operator
-        can still reclaim the whole root explicitly via ``--cleanup-only``.
-        """
+        """Reclaim the attempt workspace ONLY if the domain grants eligibility."""
         self.stage = "cleanup"
         ev = self._need_evidence()
         attempt_id = self.attempt.id
@@ -3274,7 +2895,7 @@ class M606LiveRun:
                                "disposition": result["disposition"], "refs": refs}
         return self.cleanup_report
 
-    # -- close --------------------------------------------------------------
+    # Close
 
     def finalise(self) -> dict[str, Any]:
         ev = self.evidence
@@ -3286,8 +2907,7 @@ class M606LiveRun:
         self.manifest["stage_matrix"].update(
             {s: "executed" for i, s in enumerate(STAGES)
              if i <= reached and s != "ceo"})
-        # The CEO leg is not implied by reaching dispatch: it runs only when the
-        # operator designated a CEO pane, and its own outcome is reported.
+        # The CEO leg is not implied by reaching dispatch: it runs only when the operator designated a CEO pane, and its own outcome is reported.
         self.manifest["stage_matrix"]["ceo"] = self.ceo_stage
         self.manifest["ceo"] = self.ceo_report or {
             "stage": "ceo", "action": self.ceo_stage,
@@ -3301,8 +2921,7 @@ class M606LiveRun:
             "ack_source": ("human" if disposition == DELIVERY_ACCEPTED else None),
         }
         self.manifest["evidence_class"] = self.evidence_class
-        # A continuation changes what was DONE, never what was SENT: keep the two
-        # facts visibly separate so no reader can mistake delivery for dispatch.
+        # A continuation changes what was DONE, never what was SENT.
         self.manifest["continuation"] = self.continuation_report or {
             "mode": ("post-dispatch" if self.continuing else "none"),
             "prompts_submitted_by_this_invocation": self._submit_count,
@@ -3344,8 +2963,7 @@ class M606LiveRun:
             "wake_transport": wake_claim,
             "pg7": ("bootstrap+wake-executed" if self.ceo_stage == "executed"
                    else f"open:{self.ceo_stage}"),
-            # A continuation is defined by what it did NOT do; state both facts
-            # so no reader mistakes verification/delivery for a fresh dispatch.
+            # A continuation is defined by what it did NOT do; state both facts so no reader mistakes verification/delivery for a fresh dispatch.
             "dispatch_replay": (
                 "none — a continuation submits no prompt" if self.continuing
                 else "one-dispatch-per-attempt-by-construction"),
@@ -3353,8 +2971,7 @@ class M606LiveRun:
                                  if self.worker_report is not None or self.worker_done
                                  else "no worker report on record"),
         }
-        # One-use secrets must never reach disk.  Tokens are named only by digest
-        # prefix in the report, so the sweep itself cannot leak them.
+        # One-use secrets must never reach disk.
         ephemeral: dict[str, Any] = {}
         for token in self._ephemeral:
             hits = [name for name in sorted(ev.files)
@@ -3406,7 +3023,7 @@ class M606LiveRun:
             if self.conn is not None:
                 try:
                     self.conn.close()
-                except Exception:      # cleanup must proceed regardless
+                except Exception:  # Cleanup must proceed regardless
                     pass
             if remove_roots:
                 report["ledger"] = self.ledger.dispose()
@@ -3421,21 +3038,16 @@ class M606LiveRun:
                             "(--stop-after provision or earlier)")
         return self.evidence
 
-    # -- orchestration ------------------------------------------------------
+    # Orchestration
 
     def execute(self) -> dict[str, Any]:
-        """Run the stages, always closing, and never losing the primary reason.
-
-        Cleanup runs even when a stage aborts, but a cleanup problem can never
-        mask the abort that caused it: both are reported, and ``ok`` says so.
-        """
+        """Run the stages, always closing, and never losing the primary reason."""
         report: dict[str, Any] = {"run_id": self.run_id, "root": str(self.root),
                                  "mode": "live", "ok": False}
 
         def stages() -> None:
             if self.resuming:
                 # Phase 2: the world already exists; every fact is re-proved.
-                # A continuation takes the no-prompt path instead of dispatching.
                 if self.continuing:
                     report["continuation"] = self.resume_post_dispatch()
                 else:
@@ -3450,8 +3062,7 @@ class M606LiveRun:
                 report["handoff"] = str(self.root / "evidence" / "handoff.json")
                 if self.args.stop_after == "allocate":
                     return
-                # Reaching here without resuming means a live dispatch was asked
-                # for in the allocating invocation: run_worker_leg refuses it.
+                # Reaching here without resuming means a live dispatch was asked for in the allocating invocation: run_worker_leg refuses it.
                 self.run_worker_leg()
             if self.args.stop_after == "dispatch":
                 return
@@ -3470,10 +3081,6 @@ class M606LiveRun:
                                 "stage": self.stage}
         try:
             # Provenance rule: an invocation may remove only what IT created.
-            # A resumed phase-2 never created the root, so it leaves the world
-            # (and its evidence) in place — a refused gate must not destroy the
-            # scenario the operator is mid-way through.  Explicit reclaim stays
-            # available via --cleanup-only.
             keep = (self.args.keep_root
                    or bool(getattr(self, "cleanup_preserved", False))
                    or self.resuming)
@@ -3490,9 +3097,7 @@ class M606LiveRun:
         return report
 
 
-# ---------------------------------------------------------------------------
 # CLI
-# ---------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -3633,16 +3238,10 @@ def validate_pins(version: str, sha: str) -> dict[str, str]:
 
 
 def validate_arg_combinations(args: argparse.Namespace) -> dict[str, Any]:
-    """Refuse unsafe flag combinations in EVERY mode, before any I/O.
-
-    These are the acceptance gates expressed as argument rules, so an
-    under-specified invocation fails at parse time rather than mid-run.
-    """
+    """Refuse unsafe flag combinations in EVERY mode, before any I/O."""
     notes: list[str] = []
     if args.post_dispatch:
-        # A continuation is defined by what it cannot do: it submits nothing.  Any
-        # flag that implies a prompt, or that would author the evidence it is meant
-        # to consume, contradicts the mode and is refused before any I/O.
+        # A continuation is defined by what it cannot do: it submits nothing.
         if not args.confirm_live_run:
             raise GuardError("--post-dispatch writes to the disposable run, so it"
                             " requires --confirm-live-run")
@@ -3679,9 +3278,7 @@ def validate_arg_combinations(args: argparse.Namespace) -> dict[str, Any]:
                     " be durably 'submitted', external FINAL WorkerReport must bind"
                     " this attempt exactly (no duplicate dispatch, no UNKNOWN)")
     if args.ceo_pane:
-        # PG-7 leg: it submits a prompt, so it inherits every consent rule and
-        # adds its own.  A scripted leg has no real pane and no real agent, so
-        # recording an initialization against it would fabricate PG-7 evidence.
+        # PG-7 leg: it submits a prompt, so it inherits every consent rule and adds its own.
         if not args.confirm_live_run:
             raise GuardError("--ceo-pane runs the PG-7 CEO bootstrap, which "
                             "submits a prompt; it requires --confirm-live-run")
@@ -3864,8 +3461,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.json else (lambda obj: [print(f"{k}: {v}")
                                        for k, v in obj.items()])
     try:
-        # Guards run in EVERY mode, including the inert default: validation is
-        # pure computation, so an unsafe target is refused before anything else.
+        # Guards run in EVERY mode, including the inert default: validation is pure computation, so an unsafe target is refused before anything else.
         validate_pins(args.protocol_version, args.protocol_sha256)
         validated_root = validate_root(args.root,
                                       allow_non_temp=args.allow_non_temp_root,
@@ -3887,8 +3483,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.cleanup_only:
             if not validated_root.exists():
-                # Nothing to remove and nothing was ever removed by someone else
-                # in a way we can see: report success without deleting anything.
+                # Nothing to remove and nothing was ever removed by someone else in a way we can see: report success without deleting anything.
                 emit({"mode": "cleanup-only", "already_cleaned": True,
                     "root": str(validated_root), "removed": [],
                     "note": "the run root is already absent; no deletion was "
