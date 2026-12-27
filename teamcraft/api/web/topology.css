@@ -420,13 +420,18 @@
 
 .topo-task-text {
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: 9.8px;
   fill: var(--ink-secondary);
+}
+
+.topo-ceo-stage-line {
+  font-weight: 600;
+  fill: var(--role-ceo-fg, var(--ink));
 }
 
 .topo-task-status {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   fill: var(--muted);
 }

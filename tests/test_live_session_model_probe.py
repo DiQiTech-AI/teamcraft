@@ -556,6 +556,129 @@ console.log("pill-ok");
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "pill-ok")
 
+    def test_worker_prompt_summary_strips_member_name_and_wraps_multiline(self) -> None:
+        script = f"""
+const assert = require("assert");
+const topo = require({json.dumps(str(TOPOLOGY_JS))});
+assert.strictEqual(typeof topo.extractPromptSummary, "function");
+assert.strictEqual(typeof topo.buildMemberTaskOverview, "function");
+assert.strictEqual(typeof topo.wrapTextLines, "function");
+
+const trZh = (k, vars) => {{
+  const map = {{
+    "topo.unlinkedTask": "未关联任务",
+    "topo.ceo.stage": "阶段：{{title}}",
+    "topo.ceo.stageProgress": "阶段：{{title}} ({{done}}/{{total}})",
+    "topo.ceo.phaseAttention": "处理异常 {{count}} 项：{{detail}}",
+    "topo.ceo.phaseAttentionOnly": "处理阻塞/待确认（{{count}} 项）",
+    "topo.ceo.phaseVerifying": "验收复核中（{{verifying}} 待验 / {{idle}} 待收口）",
+    "topo.ceo.phaseVerifyingOnly": "验收复核中（{{count}} 项待验）",
+    "topo.ceo.phaseCloseout": "待复核收口（{{count}} 名空闲成员）",
+    "topo.ceo.phaseOrchestrating": "统筹推进（{{working}} 成员工作中）：{{detail}}",
+    "topo.ceo.phaseOrchestratingOnly": "统筹推进（{{working}} 成员工作中）",
+    "topo.ceo.phaseDispatching": "待派发 {{count}} 项就绪任务",
+    "topo.ceo.phasePlanning": "正在拆解需求与规划阶段任务",
+    "topo.ceo.phaseDone": "当前阶段已全部完成，待命接收新目标",
+    "topo.ceo.phaseStandby": "待命 · 等待分配下一阶段目标"
+  }};
+  let out = map[k] || k;
+  if (vars) {{
+    for (const [vk, vv] of Object.entries(vars)) out = out.replace(new RegExp("\\\\{{" + vk + "\\\\}}", "g"), String(vv));
+  }}
+  return out;
+}};
+
+// 1. Worker card strips repeated member name prefix & markdown noise
+const worker = {{
+  name: "dev_ui2_neon",
+  role: "developer",
+  role_key: "dev",
+  task_title: "dev_ui2_neon: 执行待办任务 **`[UI-2]`**：基于既有后端 API 实现任务依赖页新建任务",
+  task: "执行待办任务 **`[UI-2]`**：基于既有后端 API，在 Next 控制台「任务依赖」页面实现新建任务与管理前置依赖（`depends_on`）功能，实时联动刷新 DAG 图与任务表。\\n\\n### 严格文件归属\\n- app.js"
+}};
+const workerOv = topo.buildMemberTaskOverview(worker, {{}}, trZh);
+assert.ok(!workerOv.fullText.includes("dev_ui2_neon"), "must not repeat member name: " + workerOv.fullText);
+assert.ok(!workerOv.fullText.includes("**"), "must strip markdown bold: " + workerOv.fullText);
+assert.ok(workerOv.fullText.includes("[UI-2]"), "must keep task ID: " + workerOv.fullText);
+assert.ok(workerOv.fullText.includes("任务依赖"), "must preserve core description: " + workerOv.fullText);
+
+// Multi-line wrapping: 3 lines without alert, 2 lines with alert
+const lines3 = topo.wrapTextLines(workerOv.lines, 42, 3);
+assert.ok(lines3.length >= 2 && lines3.length <= 3, "expected 2-3 wrapped lines, got " + lines3.length);
+const lines2 = topo.wrapTextLines(workerOv.lines, 42, 2);
+assert.strictEqual(lines2.length, 2);
+assert.ok(lines2[1].endsWith("…"));
+
+// 2. CEO live stage summary: active milestone + working workers
+const now = Date.now();
+const freshIso = new Date(now - 5000).toISOString();
+const ceoMember = {{
+  name: "ceo",
+  role: "ceo",
+  role_key: "ceo",
+  task: "担任项目 CEO。初始化后等待我分配任务。",
+  session_state: "working",
+  observation_state: "working",
+  observation_time: freshIso
+}};
+const ctxActive = {{
+  nowMs: now,
+  milestones: [
+    {{ stage: {{ id: "m1", title: "M1 基础架构", status: "completed" }}, counts: {{ done: 3, effective_total: 3 }} }},
+    {{ stage: {{ id: "m2", title: "M2 指标计算引擎", status: "active" }}, counts: {{ done: 2, effective_total: 5 }} }}
+  ],
+  members: [
+    ceoMember,
+    {{ name: "dev_calc", role: "developer", role_key: "dev", session_state: "working", task: "实现延迟分位数指标计算模块" }}
+  ],
+  nodes: [{{ id: "t1", title: "延迟计算", status: "running" }}]
+}};
+const ceoActive = topo.buildMemberTaskOverview(ceoMember, ctxActive, trZh);
+assert.strictEqual(ceoActive.lines.length, 2);
+assert.strictEqual(ceoActive.lines[0], "阶段：M2 指标计算引擎 (2/5)");
+assert.ok(ceoActive.lines[1].includes("统筹推进（1 成员工作中）"), ceoActive.lines[1]);
+assert.ok(ceoActive.lines[1].includes("实现延迟分位数"), ceoActive.lines[1]);
+assert.ok(!ceoActive.fullText.includes("初始化后等待"), "must not show static bootstrap prompt");
+
+// 3. CEO live stage summary: verifying + idle workers awaiting closeout
+const ctxVerify = {{
+  nowMs: now,
+  milestones: [{{ stage: {{ id: "m2", title: "M2 指标计算引擎", status: "active" }}, counts: {{ done: 4, effective_total: 5 }} }}],
+  members: [
+    ceoMember,
+    {{ name: "qa_1", role: "tester", role_key: "test", session_state: "idle", task: "回归验收" }}
+  ],
+  nodes: [{{ id: "t2", title: "验收报告", status: "verifying" }}]
+}};
+const ceoVerify = topo.buildMemberTaskOverview(ceoMember, ctxVerify, trZh);
+assert.ok(ceoVerify.lines[1].includes("验收复核中（1 待验 / 1 待收口）"), ceoVerify.lines[1]);
+
+// 4. CEO live stage summary: fresh project with no milestones/workers while CEO is working
+const ceoPlanning = topo.buildMemberTaskOverview(ceoMember, {{ nowMs: now, milestones: [], members: [ceoMember], nodes: [] }}, trZh);
+assert.strictEqual(ceoPlanning.lines[0], "正在拆解需求与规划阶段任务");
+
+// 5. CEO live stage summary: all milestones completed
+const ctxDone = {{
+  nowMs: now,
+  milestones: [{{ stage: {{ id: "m80", title: "Milestone 80", status: "completed" }}, counts: {{ done: 8, effective_total: 8 }} }}],
+  members: [ceoMember],
+  nodes: [{{ id: "t8", title: "收官", status: "done" }}]
+}};
+const ceoDone = topo.buildMemberTaskOverview(ceoMember, ctxDone, trZh);
+assert.strictEqual(ceoDone.lines[0], "阶段：Milestone 80 (8/8)");
+assert.strictEqual(ceoDone.lines[1], "当前阶段已全部完成，待命接收新目标");
+
+console.log("overview-ok");
+"""
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "overview-ok")
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

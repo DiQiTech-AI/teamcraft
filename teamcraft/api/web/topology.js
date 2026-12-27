@@ -6,8 +6,8 @@
 
   const SVG_NS = ["http", "://www.w3.org/2000/svg"].join("");
 
-  const NODE_W = 256;
-  const NODE_H = 122;
+  const NODE_W = 268;
+  const NODE_H = 138;
   const H_GAP = 44;
   const V_GAP = 72;
   const PAD_X = 36;
@@ -52,6 +52,19 @@
     "topo.unconfigured": "Unconfigured",
     "topo.modelUnset": "Model unset",
     "topo.effortUnset": "Effort unset",
+    "topo.ceo.stage": "Stage: {title}",
+    "topo.ceo.stageProgress": "Stage: {title} ({done}/{total})",
+    "topo.ceo.phaseAttention": "Handling {count} attention item(s): {detail}",
+    "topo.ceo.phaseAttentionOnly": "Handling {count} attention item(s)",
+    "topo.ceo.phaseVerifying": "Reviewing ({verifying} verifying, {idle} idle)",
+    "topo.ceo.phaseVerifyingOnly": "Reviewing {count} item(s) awaiting verification",
+    "topo.ceo.phaseCloseout": "Awaiting closeout ({count} idle worker(s))",
+    "topo.ceo.phaseOrchestrating": "Orchestrating ({working} working): {detail}",
+    "topo.ceo.phaseOrchestratingOnly": "Orchestrating ({working} active worker(s))",
+    "topo.ceo.phaseDispatching": "{count} ready task(s) to dispatch",
+    "topo.ceo.phasePlanning": "Decomposing requirements & planning stage",
+    "topo.ceo.phaseDone": "All current stages complete; standing by",
+    "topo.ceo.phaseStandby": "Standby · Awaiting next objective",
     "topo.svgAria": "Team member status and relationship topology",
     "topo.legend.spawn": "Spawn lineage",
     "topo.legend.spawnBridged": "Bridged lineage",
@@ -664,7 +677,309 @@
     return parts.join(" · ");
   }
 
-  function renderListView(layout, tr, labelOfStatus, onSelectMember) {
+  function escapeRegExp(text) {
+    return String(text || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function cleanMarkdownFragment(raw) {
+    if (!raw) return "";
+    let text = String(raw);
+    // Strip markdown links [label](url) -> label
+    text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    // Strip heading prefixes and list bullets
+    text = text.replace(/^\s{0,3}#{1,6}\s+/, "");
+    text = text.replace(/^\s*[-*+]\s+/, "");
+    // Strip emphasis and inline code delimiters
+    text = text.replace(/[*_`~]+/g, "");
+    return text.replace(/\s+/g, " ").trim();
+  }
+
+  function stripMemberNamePrefix(text, memberName) {
+    if (!text) return "";
+    let cleaned = String(text).trim();
+    if (memberName) {
+      const escaped = escapeRegExp(String(memberName).trim());
+      if (escaped) {
+        const prefixRe = new RegExp("^" + escaped + "\\s*[:\\uFF1A\\-\\u2014|\\u00B7]\\s*", "i");
+        cleaned = cleaned.replace(prefixRe, "");
+        const parenRe = new RegExp("[\\(\\uFF08]\\s*" + escaped + "\\s*[\\)\\uFF09]", "gi");
+        cleaned = cleaned.replace(parenRe, "");
+      }
+    }
+    return cleaned.trim();
+  }
+
+  function extractPromptSummary(raw, memberName) {
+    if (!raw) return "";
+    const strippedRaw = stripMemberNamePrefix(String(raw), memberName);
+    const lines = strippedRaw.split(/\r?\n/);
+    const collected = [];
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        if (collected.length) break;
+        continue;
+      }
+      if (/^[-=*_]{3,}$/.test(trimmed)) continue;
+      if (collected.length && /^#{2,6}\s+/.test(trimmed)) break;
+      const lineClean = cleanMarkdownFragment(stripMemberNamePrefix(trimmed, memberName));
+      if (!lineClean) continue;
+      collected.push(lineClean);
+      if (collected.join(" ").length >= 110 || collected.length >= 2) break;
+    }
+    let summary = collected.join(" ").replace(/\s+/g, " ").trim();
+    // Strip common task-prompt boilerplate prefixes while preserving concrete work IDs & goals
+    const boilerplatePrefixes = [
+      /^(?:\u72EC\u7ACB)?(?:\u53EA\u8BFB)?(?:\u5168\u91CF)?\u9A8C\u6536\u4EFB\u52A1\s*[:\uFF1A]\s*/,
+      /^\u6267\u884C\u5F85\u529E\u4EFB\u52A1\s*/,
+      /^\u4EFB\u52A1(?:\u76EE\u6807|\u8BF4\u660E|\u6982\u8FF0)?\s*[:\uFF1A]\s*/,
+      /^(?:task|assignment|objective)\s*:\s*/i
+    ];
+    for (const re of boilerplatePrefixes) {
+      const next = summary.replace(re, "").trim();
+      if (next.length >= 6) summary = next;
+    }
+    // Tidy leading colon left after stripping inline tag prefixes like "[UI-2]: ..."
+    summary = summary.replace(/^[:\uFF1A]\s*/, "").trim();
+    return summary;
+  }
+
+  function isGenericCeoBootstrap(text) {
+    if (!text) return true;
+    const lowered = String(text).toLowerCase();
+    return (
+      lowered.includes("ceo_protocol.md") ||
+      /\u62C5\u4EFB\u9879\u76EE\s*ceo/.test(lowered) ||
+      /\u521D\u59CB\u5316\u540E\u7B49\u5F85/.test(lowered) ||
+      /\u63A5\u7BA1.*ceo\s*\u804C\u8D23/.test(lowered) ||
+      /wait(?:ing)? for (?:my|your|the) (?:task|objective|assignment)/i.test(lowered)
+    );
+  }
+
+  function buildCeoStageSummary(member, context, tr) {
+    const ctx = context && typeof context === "object" ? context : {};
+    const allMembers = Array.isArray(ctx.members) ? ctx.members : [];
+    const nodes = Array.isArray(ctx.nodes) ? ctx.nodes : [];
+    const milestones = Array.isArray(ctx.milestones) ? ctx.milestones : [];
+    const nowMs = typeof ctx.nowMs === "number" ? ctx.nowMs : Date.now();
+
+    // 1. Current stage/milestone line
+    let stageEntry = milestones.find(item => item && item.stage && item.stage.status === "active");
+    if (!stageEntry) {
+      stageEntry = milestones.find(item => item && item.stage && item.stage.status === "planned");
+    }
+    const allStagesDone = milestones.length > 0 && milestones.every(
+      item => item && item.stage && item.stage.status === "completed"
+    );
+    if (!stageEntry && allStagesDone) {
+      stageEntry = milestones[milestones.length - 1];
+    }
+
+    let stageLine = "";
+    if (stageEntry && stageEntry.stage && stageEntry.stage.title) {
+      const cleanTitle = cleanMarkdownFragment(stageEntry.stage.title);
+      const c = stageEntry.counts || {};
+      const effTotal = typeof c.effective_total === "number" ? c.effective_total : (c.total || 0);
+      const done = typeof c.done === "number" ? c.done : 0;
+      stageLine = effTotal > 0
+        ? tr("topo.ceo.stageProgress", { title: cleanTitle, done, total: effTotal })
+        : tr("topo.ceo.stage", { title: cleanTitle });
+    }
+
+    // 2. Live coordination phase from active workers & tasks
+    const otherActive = allMembers.filter(
+      other => other && other.name !== member.name && normalizeRoleInfo(other).key !== "ceo" && isMemberActive(other, nowMs)
+    );
+    const workingWorkers = [];
+    const idleWorkers = [];
+    const blockedWorkers = [];
+    for (const w of otherActive) {
+      const st = resolveMemberStatus(w, nowMs);
+      if (st.state === "working" || st.state === "active" || st.state === "starting" || st.state === "sending" || st.state === "running") {
+        workingWorkers.push(w);
+      } else if (st.state === "blocked" || st.state === "failed" || st.state === "needs_human") {
+        blockedWorkers.push(w);
+      } else if (st.state === "idle" || st.state === "done") {
+        idleWorkers.push(w);
+      }
+    }
+
+    const attentionTasks = nodes.filter(
+      n => n && (["needs_human", "blocked", "failed"].includes(n.status) || n.blocked_by_dependencies)
+    );
+    const verifyingTasks = nodes.filter(n => n && n.status === "verifying");
+    const runningTasks = nodes.filter(n => n && n.status === "running");
+    const readyTasks = nodes.filter(n => n && n.status === "ready");
+    const nonCancelledTasks = nodes.filter(n => n && n.status !== "cancelled");
+    const allTasksDone = nonCancelledTasks.length > 0 && nonCancelledTasks.every(n => n.status === "done");
+
+    let phaseLine = "";
+    const attentionCount = Math.max(attentionTasks.length, blockedWorkers.length);
+    if (attentionCount > 0) {
+      const detail = attentionTasks.length
+        ? extractPromptSummary(attentionTasks[0].title, "")
+        : extractPromptSummary(blockedWorkers[0].task || blockedWorkers[0].task_title, blockedWorkers[0].name);
+      phaseLine = detail
+        ? tr("topo.ceo.phaseAttention", { count: attentionCount, detail })
+        : tr("topo.ceo.phaseAttentionOnly", { count: attentionCount });
+    } else if (verifyingTasks.length > 0 && idleWorkers.length > 0) {
+      phaseLine = tr("topo.ceo.phaseVerifying", {
+        verifying: verifyingTasks.length,
+        idle: idleWorkers.length
+      });
+    } else if (verifyingTasks.length > 0) {
+      phaseLine = tr("topo.ceo.phaseVerifyingOnly", { count: verifyingTasks.length });
+    } else if (workingWorkers.length > 0) {
+      const snippets = workingWorkers
+        .slice(0, 2)
+        .map(w => clipDisplayText(extractPromptSummary(w.task || w.task_title, w.name), 16))
+        .filter(Boolean);
+      phaseLine = snippets.length
+        ? tr("topo.ceo.phaseOrchestrating", { working: workingWorkers.length, detail: snippets.join(" / ") })
+        : tr("topo.ceo.phaseOrchestratingOnly", { working: workingWorkers.length });
+    } else if (idleWorkers.length > 0) {
+      phaseLine = tr("topo.ceo.phaseCloseout", { count: idleWorkers.length });
+    } else if (runningTasks.length > 0) {
+      const firstRunning = extractPromptSummary(runningTasks[0].title, "");
+      phaseLine = firstRunning
+        ? tr("topo.ceo.phaseOrchestrating", { working: runningTasks.length, detail: clipDisplayText(firstRunning, 22) })
+        : tr("topo.ceo.phaseOrchestratingOnly", { working: runningTasks.length });
+    } else if (readyTasks.length > 0) {
+      phaseLine = tr("topo.ceo.phaseDispatching", { count: readyTasks.length });
+    } else if (allStagesDone || allTasksDone) {
+      phaseLine = tr("topo.ceo.phaseDone");
+    } else {
+      const ceoStatus = resolveMemberStatus(member, nowMs);
+      const rawTask = member.task || member.task_title || "";
+      const cleanedCeoTask = extractPromptSummary(rawTask, member.name);
+      if (cleanedCeoTask && !isGenericCeoBootstrap(rawTask)) {
+        phaseLine = cleanedCeoTask;
+      } else if (ceoStatus.state === "working" || ceoStatus.state === "active" || ceoStatus.state === "starting") {
+        phaseLine = tr("topo.ceo.phasePlanning");
+      } else {
+        phaseLine = tr("topo.ceo.phaseStandby");
+      }
+    }
+
+    if (stageLine && phaseLine) {
+      return { lines: [stageLine, phaseLine], fullText: stageLine + " · " + phaseLine };
+    }
+    const single = stageLine || phaseLine || tr("topo.unlinkedTask");
+    return { lines: [single], fullText: single };
+  }
+
+  function buildMemberTaskOverview(member, context, tr) {
+    if (!member) return { lines: [tr("topo.unlinkedTask")], fullText: tr("topo.unlinkedTask") };
+    const roleKey = normalizeRoleInfo(member).key;
+    if (roleKey === "ceo") {
+      return buildCeoStageSummary(member, context, tr);
+    }
+    const rawTitle = String(member.task_title || "").trim();
+    const cleanedTitle = extractPromptSummary(rawTitle, member.name);
+    const cleanedTask = extractPromptSummary(member.task, member.name);
+    const titleHadNamePrefix = Boolean(
+      member.name && rawTitle && stripMemberNamePrefix(rawTitle, member.name) !== rawTitle
+    );
+    let chosen = "";
+    if (cleanedTitle && cleanedTask) {
+      // Auto-generated task titles carry the member-name prefix or truncate the prompt; prefer the fuller prompt summary.
+      const titleHead = cleanedTitle.slice(0, 20);
+      chosen = (titleHadNamePrefix || cleanedTask.startsWith(titleHead)) ? cleanedTask : cleanedTitle;
+    } else {
+      chosen = cleanedTask || cleanedTitle;
+    }
+    const finalText = chosen || tr("topo.unlinkedTask");
+    return { lines: [finalText], fullText: finalText };
+  }
+
+  function charDisplayUnits(ch) {
+    const code = ch.charCodeAt(0);
+    if (
+      (code >= 0x1100 && code <= 0x115f) ||
+      (code >= 0x2e80 && code <= 0xa4cf) ||
+      (code >= 0xac00 && code <= 0xd7a3) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xfe10 && code <= 0xfe6f) ||
+      (code >= 0xff00 && code <= 0xff60) ||
+      (code >= 0xffe0 && code <= 0xffe6)
+    ) {
+      return 1.85;
+    }
+    return 1;
+  }
+
+  function clipDisplayText(text, maxUnits) {
+    const str = String(text || "");
+    let units = 0;
+    let out = "";
+    for (const ch of str) {
+      const w = charDisplayUnits(ch);
+      if (units + w > maxUnits) {
+        return out.trimEnd() + "\u2026";
+      }
+      units += w;
+      out += ch;
+    }
+    return out;
+  }
+
+  function wrapTextLines(inputLines, maxUnitsPerLine, maxLines) {
+    const paragraphs = Array.isArray(inputLines) ? inputLines : [String(inputLines || "")];
+    const result = [];
+    for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+      const text = String(paragraphs[pIdx] || "").trim();
+      if (!text) continue;
+      let cursor = 0;
+      const chars = Array.from(text);
+      while (cursor < chars.length && result.length < maxLines) {
+        const isLastLine = result.length === maxLines - 1;
+        let units = 0;
+        let end = cursor;
+        let lastSpace = -1;
+        while (end < chars.length) {
+          const ch = chars[end];
+          const w = charDisplayUnits(ch);
+          const budget = isLastLine ? maxUnitsPerLine - 1.5 : maxUnitsPerLine;
+          if (units + w > budget) break;
+          units += w;
+          if (ch === " ") lastSpace = end;
+          end++;
+        }
+        if (end >= chars.length) {
+          const segment = chars.slice(cursor, end).join("").trim();
+          if (segment) result.push(segment);
+          cursor = end;
+        } else if (isLastLine) {
+          let cut = end;
+          if (cut <= cursor) cut = Math.min(cursor + 1, chars.length);
+          const segment = chars.slice(cursor, cut).join("").trimEnd();
+          result.push(segment + "\u2026");
+          cursor = chars.length;
+        } else {
+          let cut = end;
+          if (lastSpace > cursor && end - lastSpace <= 12) {
+            cut = lastSpace;
+          }
+          if (cut <= cursor) cut = Math.min(cursor + 1, chars.length);
+          const segment = chars.slice(cursor, cut).join("").trim();
+          if (segment) result.push(segment);
+          cursor = cut;
+          while (cursor < chars.length && chars[cursor] === " ") cursor++;
+        }
+      }
+      if (result.length >= maxLines) {
+        // If there are remaining paragraphs after reaching maxLines, mark truncation on last line.
+        const hasMoreParagraphs = paragraphs.slice(pIdx + 1).some(p => String(p || "").trim());
+        if (hasMoreParagraphs && result.length && !result[result.length - 1].endsWith("\u2026")) {
+          result[result.length - 1] = clipDisplayText(result[result.length - 1], maxUnitsPerLine - 1.5);
+        }
+        break;
+      }
+    }
+    return result;
+  }
+
+  function renderListView(layout, tr, labelOfStatus, onSelectMember, overviewContext) {
     const wrap = domEl("div", "topo-list-wrap");
     if (!layout.nodes.length) {
       wrap.append(domEl("p", "empty", tr("topo.empty")));
@@ -703,10 +1018,11 @@
       );
       header.append(left, tag);
 
+      const taskOverview = buildMemberTaskOverview(m, overviewContext, tr);
       const meta = domEl("div", "topo-list-meta");
       meta.append(
         domEl("code", "topo-list-config", buildConfigPillText(m, tr)),
-        domEl("span", "topo-list-task", m.task_title || m.task || tr("topo.unlinkedTask"))
+        domEl("span", "topo-list-task", taskOverview.fullText)
       );
 
       const alertBanner = nodeItem.alertKind
@@ -746,6 +1062,7 @@
     const options = opts && typeof opts === "object" ? opts : {};
     const members = Array.isArray(options.members) ? options.members : [];
     const graph = options.graph || { nodes: [] };
+    const milestones = Array.isArray(options.milestones) ? options.milestones : [];
     const tr = makeTranslator(options.translate);
     const labelOfStatus = typeof options.labelOf === "function" ? options.labelOf : (s => s || "");
     const onSelectMember = typeof options.onSelectMember === "function" ? options.onSelectMember : null;
@@ -885,8 +1202,14 @@
         return;
       }
 
+      const overviewContext = {
+        members,
+        nodes: Array.isArray(graph.nodes) ? graph.nodes : [],
+        milestones,
+        nowMs: Date.now()
+      };
       if (state.viewMode === "list") {
-        bodySlot.append(renderListView(layout, tr, labelOfStatus, onSelectMember));
+        bodySlot.append(renderListView(layout, tr, labelOfStatus, onSelectMember, overviewContext));
         return;
       }
 
@@ -1068,35 +1391,50 @@
           class: "topo-config-text",
           x: 21,
           y: 50.5
-        }, clipText(configPillFull, 32));
+        }, clipText(configPillFull, 34));
         configTextEl.appendChild(svgEl("title", {}, configPillFull));
         g.appendChild(configTextEl);
 
-        // Bottom row: current task title + task status label
-        const taskY = nodeItem.alertKind ? 75 : 86;
-        const taskTitle = m.task_title || m.task || tr("topo.unlinkedTask");
+        // Bottom area: compact multi-line task/stage overview (smaller font, no member name repeat)
+        const hasAlert = Boolean(nodeItem.alertKind && alertText);
+        const taskOverview = buildMemberTaskOverview(m, overviewContext, tr);
+        const maxLines = hasAlert ? 2 : 3;
+        const wrappedLines = wrapTextLines(taskOverview.lines, 42, maxLines);
         const taskStatusText = m.task_status ? (labelOfStatus(m.task_status) || m.task_status) : "";
-        g.appendChild(svgEl("text", {
-          class: "topo-task-text",
-          x: 15,
-          y: taskY
-        }, clipText(taskTitle, taskStatusText ? 20 : 30)));
 
-        if (taskStatusText) {
+        const taskTextEl = svgEl("text", {
+          class: "topo-task-text" + (nodeItem.roleKey === "ceo" ? " topo-task-ceo" : ""),
+          x: 15,
+          y: 72
+        });
+        wrappedLines.forEach((lineText, idx) => {
+          const tspan = svgEl("tspan", {
+            x: 15,
+            dy: idx === 0 ? 0 : 14
+          }, lineText);
+          if (nodeItem.roleKey === "ceo" && idx === 0 && taskOverview.lines.length > 1) {
+            tspan.setAttribute("class", "topo-ceo-stage-line");
+          }
+          taskTextEl.appendChild(tspan);
+        });
+        taskTextEl.appendChild(svgEl("title", {}, taskOverview.fullText));
+        g.appendChild(taskTextEl);
+
+        if (taskStatusText && !hasAlert) {
           g.appendChild(svgEl("text", {
             class: "topo-task-status",
             x: nodeItem.w - 12,
-            y: taskY,
+            y: nodeItem.h - 10,
             "text-anchor": "end"
-          }, clipText(taskStatusText, 10)));
+          }, clipText(taskStatusText, 12)));
         }
 
         // Alert hint bar for attention / failure states (zero overlap with config/task rows)
-        if (nodeItem.alertKind && alertText) {
+        if (hasAlert) {
           g.appendChild(svgEl("rect", {
             class: "topo-alert-pill topo-alert-" + nodeItem.statusTone,
             x: 14,
-            y: 86,
+            y: 104,
             width: nodeItem.w - 28,
             height: 24,
             rx: 5
@@ -1104,8 +1442,8 @@
           g.appendChild(svgEl("text", {
             class: "topo-alert-text topo-alert-" + nodeItem.statusTone,
             x: 22,
-            y: 101.5
-          }, clipText(alertText, 40)));
+            y: 119.5
+          }, clipText(alertText, 42)));
         }
 
         const activate = () => {
@@ -1223,7 +1561,16 @@
     return cardEl;
   }
 
-  const api = { computeLayout, render, isMemberActive, resolveMemberStatus, buildConfigPillText };
+  const api = {
+    computeLayout,
+    render,
+    isMemberActive,
+    resolveMemberStatus,
+    buildConfigPillText,
+    extractPromptSummary,
+    buildMemberTaskOverview,
+    wrapTextLines
+  };
   if (typeof root !== "undefined" && root) {
     root.teamTopology = api;
   }
