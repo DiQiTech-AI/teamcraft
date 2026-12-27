@@ -668,9 +668,7 @@ class NextMilestoneSyncAndTopologyChromeE2ETests(m306._E2EBase):
                 ceoBgFill: getComputedStyle(ceoBg).fill,
                 testNameFill: getComputedStyle(testName).fill,
                 testStripeFill: getComputedStyle(testStripe).fill,
-                testBgFill: getComputedStyle(testBg).fill,
-                tableCeo: document.querySelector('main table button.link.role-name.role-ceo') !== null,
-                tableTest: document.querySelector('main table button.link.role-name.role-test') !== null
+                testBgFill: getComputedStyle(testBg).fill
               };
             })()"""
         )
@@ -678,14 +676,14 @@ class NextMilestoneSyncAndTopologyChromeE2ETests(m306._E2EBase):
         self.assertEqual(topo_colors["testNameFill"], topo_colors["testStripeFill"])
         self.assertNotEqual(topo_colors["ceoNameFill"], topo_colors["testNameFill"])
         self.assertNotEqual(topo_colors["ceoBgFill"], topo_colors["testBgFill"])
-        self.assertTrue(topo_colors["tableCeo"])
-        self.assertTrue(topo_colors["tableTest"])
 
-        # Switch to Members view and confirm Relationships cards also carry fixed role colors
+        # Switch to Members view and confirm Members table & Relationships cards carry fixed role colors
         self.page.js("document.querySelector('#nav [data-view=agents]').click()")
         self.page.wait(
+            "document.querySelector('main table button.link.role-name.role-ceo') !== null && "
+            "document.querySelector('main table button.link.role-name.role-test') !== null && "
             "document.querySelector('.relation-endpoint.role-card.role-ceo strong.role-name.role-ceo') !== null",
-            what="relationships endpoint card uses fixed role color",
+            what="members table and relationships endpoint cards use fixed role colors",
         )
         self.assertFalse(self.page.exceptions, self.page.exceptions)
 
