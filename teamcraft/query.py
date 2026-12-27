@@ -681,6 +681,23 @@ _ROLE_KEY_MAP: dict[str, str] = {
 }
 
 _MODEL_EFFORT_SUFFIXES = ("xhigh", "high", "medium", "low")
+_SAFE_OBSERVED_IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}\Z")
+
+
+def _safe_observed_identifier(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if stripped and _SAFE_OBSERVED_IDENTIFIER_RE.fullmatch(stripped):
+        return stripped
+    return None
+
+
+def _safe_observed_effort(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    lowered = value.strip().lower()
+    return lowered if lowered in _MODEL_EFFORT_SUFFIXES else None
 
 
 def _normalize_role_key(role: str | None) -> str:
@@ -1854,6 +1871,24 @@ class QueryService:
                         selected = {}
                         records = []
                         frozen_locality = None
+                observation = observations.get(member["name"])
+                observation_matched = bool(
+                    observation
+                    and observation.get("pane_id") == member["pane_id"]
+                    and observation.get("terminal_id") == member["terminal_id"]
+                )
+                observed_model = (
+                    _safe_observed_identifier(observation.get("observed_model"))
+                    if observation_matched else None
+                )
+                observed_provider = (
+                    _safe_observed_identifier(observation.get("observed_provider"))
+                    if observation_matched else None
+                )
+                observed_effort = (
+                    _safe_observed_effort(observation.get("observed_effort"))
+                    if observation_matched else None
+                )
                 observed = next((record for record in reversed(records) if record.model), None)
                 reported = observed.model if observed else None
                 if launch_configured:
@@ -1868,29 +1903,50 @@ class QueryService:
                 else:
                     configured = None
                     configured_model_source = None
+                effective_observed_model = None if degraded else observed_model
+                effective_model = None if degraded else (
+                    reported or configured or effective_observed_model
+                )
                 if effort is None and configured:
                     suffix_effort = _effort_from_model_suffix(configured)
                     if suffix_effort is not None:
                         effort = suffix_effort
                         effort_source = "model_suffix"
+                if effort is None and not degraded and reported:
+                    suffix_effort = _effort_from_model_suffix(reported)
+                    if suffix_effort is not None:
+                        effort = suffix_effort
+                        effort_source = "model_suffix"
+                if effort is None and not degraded:
+                    if observed_effort is not None:
+                        effort = observed_effort
+                        effort_source = "observed_session"
+                    elif effective_observed_model:
+                        suffix_effort = _effort_from_model_suffix(effective_observed_model)
+                        if suffix_effort is not None:
+                            effort = suffix_effort
+                            effort_source = "model_suffix"
                 provider = ((observed and observed.provider) or selected.get("provider")
-                            or (runtime and runtime["agent_provider"]))
-                if not provider and row["kind"] == "opencode" and configured and "/" in configured:
-                    provider = configured.split("/", 1)[0]
+                            or (runtime and runtime["agent_provider"])
+                            or (None if degraded else observed_provider))
+                model_for_provider = configured or effective_model
+                if not provider and row["kind"] == "opencode" and model_for_provider and "/" in model_for_provider:
+                    provider = model_for_provider.split("/", 1)[0]
                 elif not provider and row["kind"] == "agy" and (
-                        not configured or "/" not in configured
-                        or configured.split("/", 1)[0] == "google"):
+                        not model_for_provider or "/" not in model_for_provider
+                        or model_for_provider.split("/", 1)[0] == "google"):
                     provider = "google"
                 elif not provider and row["kind"] == "claude" and (
-                        not configured or "/" not in configured
-                        or configured.split("/", 1)[0] == "anthropic"):
+                        not model_for_provider or "/" not in model_for_provider
+                        or model_for_provider.split("/", 1)[0] == "anthropic"):
                     provider = "anthropic"
                 member.update(
                     role_key=_normalize_role_key(row["role"]),
                     configured_model=configured,
                     configured_model_source=configured_model_source,
                     reported_model=reported,
-                    model=None if degraded else (reported or configured),
+                    observed_model=effective_observed_model,
+                    model=effective_model,
                     provider=None if degraded else provider,
                     locality=None if degraded else frozen_locality,
                     reasoning_effort=effort,
@@ -1908,11 +1964,9 @@ class QueryService:
                 for field in ("attempt_status", "started_at", "finished_at", "branch",
                               "session_state", "last_observed_at", "last_report_at"):
                     member[field] = runtime[field] if runtime else None
-                observation = observations.get(member["name"])
                 member["observation_state"] = None
                 member["observation_time"] = None
-                if (observation and observation.get("pane_id") == member["pane_id"]
-                        and observation.get("terminal_id") == member["terminal_id"]):
+                if observation_matched:
                     live = observation.get("agent_state")
                     member["observation_state"] = (
                         live if isinstance(live, str) and live in {

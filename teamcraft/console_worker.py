@@ -13,6 +13,8 @@ import sys
 from threading import Event
 from collections.abc import Callable
 
+from . import session_probe
+
 
 OBSERVATION_FILE = "console-observation.json"
 # Worker-side hard cap (seconds) for one ``teamctl wake-dispatch`` run.
@@ -54,7 +56,16 @@ def _observation(payload: object, project_root: Path) -> dict[str, object]:
     for member in members:
         if not isinstance(member, dict):
             continue
-        clean.append({key: member.get(key) for key in ("name", "pane_id", "terminal_id", "agent_state") if isinstance(member.get(key), str)} | {"inspection_error": bool(member.get("inspection_error"))})
+        item: dict[str, object] = {
+            key: member.get(key)
+            for key in (
+                "name", "pane_id", "terminal_id", "agent_state",
+                "observed_model", "observed_provider", "observed_effort",
+            )
+            if isinstance(member.get(key), str) and member.get(key)
+        }
+        item["inspection_error"] = bool(member.get("inspection_error"))
+        clean.append(item)
     base["members"] = clean
     return base
 
@@ -74,6 +85,25 @@ def observe(teamctl: Path, project_root: Path, timeout: float, *,
     result = _observation(payload, project_root)
     if code != 0:
         result["error_kind"] = "teamctl_failed"
+    elif result["session_match"] is True and not result["error_kind"]:
+        observed_members = result.get("members")
+        if isinstance(observed_members, list) and observed_members:
+            try:
+                probed = session_probe.probe_project_members(
+                    project_root, observed_members
+                )
+            except Exception:
+                probed = {}
+            if probed:
+                for item in observed_members:
+                    if not isinstance(item, dict):
+                        continue
+                    name = item.get("name")
+                    if not isinstance(name, str) or name not in probed:
+                        continue
+                    for key, value in probed[name].items():
+                        if key not in item and isinstance(value, str) and value:
+                            item[key] = value
     path = project_root / ".teamcraft" / OBSERVATION_FILE
     # Review #3: a unique temp name keeps concurrent observers from sharing (and clobbering) one fixed ".tmp" file; os.replace stays atomic.
     descriptor, temporary = tempfile.mkstemp(

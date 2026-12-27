@@ -50,6 +50,8 @@
     "topo.action.showHistory": "Include history",
     "topo.unlinkedTask": "No linked task",
     "topo.unconfigured": "Unconfigured",
+    "topo.modelUnset": "Model unset",
+    "topo.effortUnset": "Effort unset",
     "topo.svgAria": "Team member status and relationship topology",
     "topo.legend.spawn": "Spawn lineage",
     "topo.legend.spawnBridged": "Bridged lineage",
@@ -650,16 +652,16 @@
   }
 
   function buildConfigPillText(member, tr) {
+    const kind = member && member.kind ? String(member.kind).trim() : "";
+    const rawModel = member ? (member.configured_model || member.model || "") : "";
+    const model = rawModel ? String(rawModel).trim() : "";
+    const effort = member && member.reasoning_effort ? String(member.reasoning_effort).trim() : "";
+    if (!kind && !model && !effort) return tr("topo.unconfigured");
     const parts = [];
-    if (member.kind) parts.push(member.kind);
-    const model = member.configured_model || member.model;
-    if (model) parts.push(model);
-    if (member.reasoning_effort) {
-      parts.push(member.reasoning_effort);
-    } else if (parts.length) {
-      parts.push(tr("topo.unconfigured"));
-    }
-    return parts.length ? parts.join(" · ") : tr("topo.unconfigured");
+    if (kind) parts.push(kind);
+    parts.push(model || tr("topo.modelUnset"));
+    parts.push(effort || tr("topo.effortUnset"));
+    return parts.join(" · ");
   }
 
   function renderListView(layout, tr, labelOfStatus, onSelectMember) {
@@ -1061,11 +1063,14 @@
           height: 22,
           rx: 6
         }));
-        g.appendChild(svgEl("text", {
+        const configPillFull = buildConfigPillText(m, tr);
+        const configTextEl = svgEl("text", {
           class: "topo-config-text",
           x: 21,
           y: 50.5
-        }, clipText(buildConfigPillText(m, tr), 32)));
+        }, clipText(configPillFull, 32));
+        configTextEl.appendChild(svgEl("title", {}, configPillFull));
+        g.appendChild(configTextEl);
 
         // Bottom row: current task title + task status label
         const taskY = nodeItem.alertKind ? 75 : 86;
@@ -1218,7 +1223,7 @@
     return cardEl;
   }
 
-  const api = { computeLayout, render, isMemberActive, resolveMemberStatus };
+  const api = { computeLayout, render, isMemberActive, resolveMemberStatus, buildConfigPillText };
   if (typeof root !== "undefined" && root) {
     root.teamTopology = api;
   }
