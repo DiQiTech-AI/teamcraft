@@ -16,4 +16,6 @@ For cloud escalation, follow the two decision branches in the protocol. Use `tea
 
 For each launched or adopted member, resolve its canonical `pane_id` from the `launch`, `resume`, or `status` output and label the pane with `herdr pane rename <pane_id> "<member name> | <short current task summary>"`. Keep the summary concise and update the label whenever the member's task changes.
 
+Promptly close out settled (`idle`/`done`) workers once their deliverables and verification evidence have been reviewed and accepted (or when a worker is no longer needed): run `python3 .agents/skills/teamcraft/scripts/teamctl.py complete <member> --close-pane` to mark the member `completed`, release its ownership, and close its idle Herdr pane. Do not leave finished worker panes lingering idle, and never close panes of `working`/`blocked` members or the CEO's own pane.
+
 The shared `.agents/skills/teamcraft-ceo/` path is used by Codex and OpenCode. Do not copy the protocol into `AGENTS.md`, `CLAUDE.md`, or Harness-specific agent prompts. Claude Code installation is not part of this release.

@@ -1653,6 +1653,7 @@ def build_prompt(member: dict[str, Any], brief: dict[str, Any] | None = None,
                 f"Read and follow the CEO protocol Skill at {CEO_SKILL_PATH} first.",
                 f"Read and follow the team skill at {SKILL_PATH} for Herdr operations.",
                 "Create only needed workers. Give each concrete deliverables, acceptance criteria, and non-overlapping ownership; review evidence before integration.",
+                "Promptly review settled (idle/done) workers; once their deliverables are verified and accepted (or no longer needed), immediately mark them completed and close their idle panes with `python3 .agents/skills/teamcraft/scripts/teamctl.py complete <member> --close-pane` (never close active working/blocked panes or the CEO's own pane).",
             ]
         )
         if ceo_bootstrap is not None:
@@ -5320,9 +5321,20 @@ def _finish_member_operation(args: argparse.Namespace) -> int:
     require_herdr()
     root = resolve_project_root(args.cwd)
     store, session, state, member = load_member_for_mutation(root, args.name)
-    agent = None
+    close_pane = bool(getattr(args, "close_pane", False))
+    if close_pane:
+        if member.get("role") == "ceo":
+            raise TeamctlError(
+                "refusing --close-pane on CEO member; exit CEO explicitly instead"
+            )
+        caller_pane = os.environ.get("HERDR_PANE_ID")
+        if caller_pane and member.get("pane_id") == caller_pane:
+            raise TeamctlError(
+                "refusing --close-pane on the caller's own pane"
+            )
+    pane, agent = None, None
     if member.get("pane_id"):
-        _, agent = verify_recorded_occupant(member)
+        pane, agent = verify_recorded_occupant(member)
     current_state = live_state(agent)
     if current_state in {"working", "blocked", "unknown"} and not args.force:
         raise TeamctlError(
@@ -5340,6 +5352,17 @@ def _finish_member_operation(args: argparse.Namespace) -> int:
         store.release_lease(lease)
     output = member_output(state, member, agent)
     output["pane_closed"] = False
+    if close_pane:
+        pane_id = member.get("pane_id")
+        if not pane_id or pane is None:
+            output["pane_already_absent"] = True
+        else:
+            try:
+                _herdr_adapter().close_pane(str(pane_id))
+                output["pane_closed"] = True
+            except (HerdrCommandError, HerdrError, TeamctlError, OSError) as exc:
+                output["pane_closed"] = False
+                output["pane_close_error"] = str(exc)
     if phase == "completed" and member.get("task_id"):
         guidance = _complete_task_guidance(store, str(member["task_id"]))
         if guidance is not None:
@@ -5568,6 +5591,8 @@ def finish_member(args: argparse.Namespace) -> int:
             "--verification-id, --actor, --reason, and --idempotency-key require --accept-report"
         )
     if accept_report:
+        if getattr(args, "close_pane", False):
+            raise TeamctlError("--close-pane cannot be combined with --accept-report")
         return _accept_member_report_operation(args)
     require_herdr()
     root = resolve_project_root(args.cwd)
@@ -8365,6 +8390,11 @@ def _wake_prompt(store: StateStore, wake_item: Any, target_session_id: str) -> s
         ack,
         "After handling its work, mark it processed with:",
         process,
+        "For any settled (idle/done) worker whose deliverables have been reviewed and accepted (or are no longer needed), promptly mark the member completed and close its idle pane with `python3 "
+        + shlex.quote(script)
+        + " complete <member> --close-pane --cwd "
+        + shlex.quote(root)
+        + "` (never close active working/blocked panes or the CEO's own pane).",
         "Prompt submission alone is not acknowledgement or completion. Do not create duplicate Tasks or Attempts for repeated event data.",
     ])
 
@@ -9962,6 +9992,10 @@ def build_parser() -> argparse.ArgumentParser:
         finish_parser.add_argument(
             "--force", action="store_true",
             help="release ownership despite a verified working, blocked, or unknown state",
+        )
+        finish_parser.add_argument(
+            "--close-pane", action="store_true",
+            help="close the member's verified Herdr pane after recording completion/release (refused for CEO or caller's own pane)",
         )
         if name == "complete":
             finish_parser.add_argument(

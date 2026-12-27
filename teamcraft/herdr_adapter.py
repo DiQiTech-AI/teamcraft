@@ -153,6 +153,27 @@ class HerdrAdapter:
     def rename_pane(self, pane_id: str, label: str) -> dict[str, Any]:
         """Rename a pane and return Herdr's parsed response payload."""
         return self.request(["pane", "rename", pane_id, label])
+    def close_pane(self, pane_id: str) -> dict[str, Any]:
+        """Close a pane and return Herdr's parsed response payload (or empty dict)."""
+        stdout, _, _ = self.process(["pane", "close", pane_id])
+        stripped = stdout.strip()
+        if not stripped:
+            return {}
+        try:
+            data = json.loads(stripped)
+        except (json.JSONDecodeError, UnicodeError) as exc:
+            raise HerdrError(
+                "invalid_json",
+                f"Herdr returned invalid JSON for pane close: {exc}",
+                argv=["herdr", "pane", "close", pane_id],
+            ) from exc
+        if not isinstance(data, dict):
+            raise HerdrError(
+                "invalid_shape",
+                "Herdr returned a JSON value with an unexpected shape",
+                argv=["herdr", "pane", "close", pane_id],
+            )
+        return data
     def layout(self, pane_id: str) -> dict[str, Any]: return self.request(["pane", "layout", "--pane", pane_id])
     def process_info(self, pane_id: str) -> dict[str, Any]: return self.request(["pane", "process-info", "--pane", pane_id])
 
