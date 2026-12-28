@@ -2,7 +2,7 @@
 
 > 让 AI 各司其职，协作交付。
 
-更新日期：2026-12-26
+更新日期：2026-12-28
 
 本文件是项目当前状态快照（M6 及之后），只转述仓库已登记事实，不产生新的验收结论。逐项证据与历史见 [CHANGELOG.md](CHANGELOG.md)、[doc/TEAMCRAFT_2_0_M0_REVIEW.md](doc/TEAMCRAFT_2_0_M0_REVIEW.md)（§12.x 登记）与 [doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md](doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md)；使用方式见 [README.zh-CN.md](README.zh-CN.md) / [README.md](README.md)。
 
@@ -34,17 +34,31 @@
 - **`[UI-2]` 任务依赖页新建任务与前置依赖管理（§12.101，2026-12-26）** 零后端改动，复用既有任务/里程碑/依赖 API 在 Next 控制台「任务依赖」页及任务抽屉新增界面内「新建任务」（含前置依赖多选、可选里程碑归属、内容级稳定 `Idempotency-Key` 防重及局部失败安全提示）与「管理前置依赖」（打开实时 `GET /api/v1/tasks/{id}` 取权威 `version`/`status`、对齐后端可编辑状态与终态只读、携带 `expected_version` 增删并实时联动 SVG DAG、409 环路与版本冲突内联报错与自动刷新）；双语 **634/634** 对称、零危险 DOM sink。独立只读 `tester_ui2_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--task-kind scout`）**PASS WITH LOW NOTES**（0 Critical/High/Medium）：7 必检 + 2 附加模块 **70/70 OK**（含真实无头 Chrome E2E）；CEO 收口缓存版本正则断言后复跑 7 模块 **44/44 OK**，详见验收摘要 §2.18。
 - **`[QA-1]` Milestone 80 收官全量回归、CI 4/4 全绿与结项（§12.102，2026-12-26）** 提交 `ecd98e3` 补齐 `8d1e935` 在 `test_usage_view` 中暴露的 `common.cancel` i18n 缺口并补充悬挂键门禁断言，GitHub Actions run `51919826566` @ `ecd98e3` **4/4 全绿**（`package`、Ubuntu 3.10、Ubuntu 3.13、macOS 3.13）。独立只读 `tester_qa1_qwen4`（OpenCode `omlx/Qwen4-35B-A3B-oQ8e-mtp`，`--task-kind scout`）完成 Milestone 80（§12.97–§12.101 + `ecd98e3`）全量收官回归，判定 **PASS WITH LOW NOTES**（交付物零缺陷）：里程碑/同步 61、Next Phase 1–3 31、Next Chrome E2E 与契约 71、`test_teamctl` 115、strict-core Skill 153、真实 CPython 3.10.22 20，合计 **451/451 OK（0 失败、0 跳过）**，并确认运行时 bundled 副本字节一致、4 个 hash-pinned 文件与 Classic 零破坏、线上 `127.0.0.1:8765` 静态资产 SHA-256 一致生效；Milestone 80 正式结项（`completed`），详见验收摘要 §2.19。
 
+### 主线更新（2026-12-26 至 2026-12-28，`2c7a410` 至 `6d9cc23`）
+
+- **统一控制台**（`3dd8677`、`202851b`、`62cb6d7`）移除经典控制台，统一从 `/static/index.html` 进入执行概览。顶部项目里程碑以分段进度条展示各阶段，下方汇总成本节省、实时拓扑与告警。角色配色固定，Test 改用粉色以区分 CEO（`5137b60`、`f22729f`）。Toast 不再阻挡操作，macOS E2E 视图切换更稳定（`66b7ebf`）。双语 README 与控制台截图同步更新（`2c7a410`、`8c79c11`、`6990e23`、`2f7d8f7`）。
+- **会话与窗格**（`7be9f4a`、`8a3021d`、`62fc7c8`）新增 `teamcraft/session_probe.py`，实时探测会话模型并据此推导推理强度。拓扑卡片展示多行 Prompt 概览与 CEO 实时阶段摘要。`teamctl complete` 和 `release` 可用 `--close-pane` 关闭空闲窗格。
+- **用量与 CI**（`bdcff96`、`d2960fd`、`6d9cc23`）宿主机后台 `console_worker` 自动补采沙箱拒绝读取的用量账本。修复本地 OpenCode provider 识别和缓存重复计费，重构成本节省面板。CI 跳过纯文档变更，macOS 基线检查拆为独立工作流。
+
+### §12.103 审批绑定的云端调度启动（2026-12-28，`6fcd5de`，里程碑 80 · `4c66dff5`）
+
+- **审批与预留**。`teamctl cloud-decide` 仅在 `approve` 时接受一次 `--reasoning-effort`，重复指定或用于 `needs-human` 均拒绝。`teamcraft/scheduler.py` 新增 `ReservedCloudLaunch`，将显式强度绑定至 Approval v3（`cloud-escalation-approval-v3`）与 Reservation v2。重放时校验版本配对和冻结值，兼容历史 Approval v1/v2 与 Reservation v1，无需数据库迁移。
+- **型号限制**。`validate_cloud_reasoning_effort()` 按版本控制下的型号支持表校验。Codex/OpenAI 支持 `low/medium/high/xhigh`，Agy/Google 要求强度与型号后缀精确匹配，Claude/Anthropic 仅支持 `low/medium/high`，拒绝 `xhigh`。OpenCode/DeepSeek 拒绝任何显式强度。
+- **启动与用量核验**。`teamctl.py` 的 `build_routed_launch_args` 为四种 Harness 生成参数，`launch_reserved` 拒绝成员覆盖 `reasoning_effort` 或 `effort`，`_check_cloud_stage` 在 `SPLIT` 和 `START` 两阶段逐项核对 `argv`。`teamcraft/harness_usage.py` 新增 `_claude_args_from_launch` 解析 Claude `--effort`，由 `_worker_binding` 和 `_identity` 核对预留值，拒绝向 v1 预留注入强度或修改 v2 强度。离线核心 47 个文件及 `.manifest.json` 已同步。
+- **回归与文档**。`tests/test_scheduled_reasoning_effort.py` 新增 25 项测试，覆盖审批绑定、四种 Harness 参数、预留防篡改、启动及阶段校验、历史兼容和 `query.py` 回环。`tests/test_teamctl_direct_acceptance.py` 在 `setUp` 隔离宿主的 `HERDR_ENV`、`HERDR_SOCKET_PATH`、`HERDR_PANE_ID` 并新增回归用例。双语 README 更新了 [Herdr](https://github.com/herdrdev/herdr) 链接。
+- **独立只读审计**。`tester_sched_effort`（OpenCode `razer/qwen4-35b-a3b`）判定 **PASS，649/649 OK**，失败、错误、跳过均为 0。活跃 Herdr 会话下直接结项 6/6，清除审计宿主 `OPENCODE_CONFIG*` 后云调度与推理强度 9 模块 235/235，Claude 与 Harness Usage 10 模块 255/255，`TEAMCRAFT_STRICT_CORE=1` Skill 契约 153/153。47 个核心文件的 SHA-256 均与清单一致，`git diff --check` 无告警。
+
 ## 代码与测试规模（本机可复核）
 
-- 实现代码约 65k 行 Python（Python ≥ 3.10）：`teamcraft/` 核心包约 50k 行（含 `api/`），`teamctl` CLI 约 7.5k 行，`scripts/` 约 8k 行；不含测试与 Git 忽略的运行时 vendored 副本（`.agents/skills/teamcraft/scripts/core/`）。
-- 测试：纳入版本控制的 `tests/test*.py` 共 130 个文件、86,379 行，`.agents/skills/teamcraft/tests/` 下有 5 个 Skill 测试文件。
+- 实现代码约 74k 行 Python（Python ≥ 3.10）：`teamcraft/` 核心包约 55.6k 行（含 `api/`），`teamctl` CLI 约 10.9k 行，`scripts/` 约 7.4k 行；不含测试与 Git 忽略的运行时 vendored 副本（`.agents/skills/teamcraft/scripts/core/`）。
+- 测试：纳入版本控制的 `tests/test*.py` 共 143 个文件、93,366 行，`.agents/skills/teamcraft/tests/` 下有 5 个 Skill 测试文件。
 - 持久化：SQLite，schema v17（`teamcraft/storage.py` `SCHEMA_VERSION = 17`），默认库 `.teamcraft/teamcraft.db`；高于支持版本的库拒绝写入。
 - 历史全量回归（§12.86）：CI 每个测试腿核心 2548 项 OK（Ubuntu Python 3.10 / 3.13 各跳过 8 项，macOS Python 3.13 跳过 5 项），Skill 145/145、隔离安装器 smoke 145/145 均通过。此前本地 pytest 结果见 §12.66。此前快照时点（干净的 HEAD 工作区）复跑 `tests/test_install.py` 为 22/22 通过，覆盖受管 `CLAUDE.md`、`.claude/skills/` 字节一致副本、用户文件冲突、幂等与 dry-run 边界。
 
 ## 主要能力
 
 - **`teamctl` CLI**：`launch`/`resume`/`status`/`release`/`complete`，任务生命周期与策略（`create-task`/`edit-task`/`task-pause`/`task-resume`/`task-policy`），Wake（`wake-request`/`wake-dispatch`/`wake-ack` 等），验证与 Worktree（`verify`/`worktree-verify`/`integration-*`），以及 `providers-probe`、`cloud-decide`、`task-usage-baseline`。ownership 是协调约束，不是操作系统级文件隔离。
-- **本地 API 与控制台**：`python3 -m teamcraft.api` 默认绑定 `127.0.0.1:8765`（session token + CSRF + 同源校验），提供 Query/SSE/Command 路由；经典控制台 `/static/index.html` 与新版控制台 `/static/next/index.html` 共用同一 v17 数据库；`teamcraft-console`（`python3 -m teamcraft.supervisor`）支持 `start`/`restart`/`status`/`stop`/`logs`，其中 `restart`（含 `--if-running`）在单锁内完成停前校验与平滑停启并保持既有 `session-token`（§12.90）。
+- **本地 API 与控制台**：`python3 -m teamcraft.api` 默认绑定 `127.0.0.1:8765`（session token + CSRF + 同源校验），提供 Query/SSE/Command 路由；统一控制台入口为 `/static/index.html`，沿用 v17 数据库；`teamcraft-console`（`python3 -m teamcraft.supervisor`）支持 `start`/`restart`/`status`/`stop`/`logs`，其中 `restart`（含 `--if-running`）在单锁内完成停前校验与平滑停启并保持既有 `session-token`（§12.90）。
 - **调度与交付**：fenced Leader、Scheduler、确定性 Watcher、Wake Dispatcher（不盲重发）、Verifier/Diff Gate、Worktree 生命周期、local-only 提交与证据、GitHub PR adapter（仅 Fake GitHub 验证）。
 - **用量与成本**：harness 账本严格采集（Codex rollout、OpenCode SQLite、Claude C1 合成格式 reader）；`locality_label` 为 local/cloud/unavailable；内置 OpenRouter `openrouter-2026-12-18` 价格目录（35 个 canonical 模型、81 个名称/别名），项目可用 `.teamcraft/model_prices.json` 覆盖（仓库根提供 `model_prices.example.json`），DB `PriceSnapshot` 优先；节省比例仅在本地 avoided cost、云端估算与币种完整一致时给出，未知不补零。
 - **安装器**（`scripts/install.sh`）：复制 Skill/角色/模板，仅在缺失时创建 `opencode.json`，向 `.gitignore` 补充运行目录规则并保留原有内容；同时在 `.claude/skills/` 安装两棵 Skill 树的字节一致受管副本并生成带标记的精简受管 `CLAUDE.md`（标记 + `--force` 升级）；从不创建/编辑 `AGENTS.md`，从不覆盖用户自有 `CLAUDE.md` 或 `opencode.json`；支持 `--dry-run`/`--force`，预检 fail-before-write，不联网、不安装依赖、不安装或探测 Claude Code 二进制。

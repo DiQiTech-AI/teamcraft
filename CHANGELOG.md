@@ -6,8 +6,13 @@
 
 ## [Unreleased]
 
+更新日期：2026-12-28
+
 ### Added
 
+- §12.103（2026-12-28，`6fcd5de`）审批绑定的云端调度启动支持 `teamctl cloud-decide --reasoning-effort`。仅 `approve` 可指定一次。Codex 支持 `low/medium/high/xhigh`，Agy 要求匹配型号后缀，Claude 仅支持 `low/medium/high`，OpenCode/DeepSeek 拒绝显式强度。新增 25 项调度回归测试。
+- `7be9f4a`、`8a3021d`、`62fc7c8` 新增会话模型探测与推理强度推导、拓扑卡片多行 Prompt 和 CEO 实时阶段摘要。`teamctl complete` 与 `release` 新增 `--close-pane`，可关闭空闲窗格。
+- `bdcff96` 宿主机 `console_worker` 自动补采因沙箱拒绝访问而缺失的用量账本。
 - §12.98（2026-12-26）新增纯标准库 `teamcraft/milestone_sync.py`、Web API（只读 `GET /api/v1/projects/{project_id}/milestones/export`、只读预览 `POST .../milestones/import/preview`、单事务幂等 `POST .../milestones/import`）及 Next「里程碑」页导出下载与「预览 → 确认」导入弹窗（含可选同步状态开关与双语对称）；新增 `tests/test_api_milestone_sync.py` 与 `tests/test_web_next_milestone_sync_and_topology.py`。
 - §12.97（2026-12-25）新增 `teamctl milestone-export` 与 `teamctl milestone-import` 声明式跨机里程碑规划同步（`schema_version: 1` 确定性 JSON、NFC 精确标题匹配、默认保留本地状态 / `--sync-status` 显式覆盖、不删本地阶段不解绑任务、路径与敏感内容双端 fail-closed、私有隔离快照零写入只读与 Python 3.10+ / WAL 兼容、租约保护下单事务幂等导入），补充 [doc/milestones.md](doc/milestones.md) 指南与 `tests/test_milestone_sync.py` T01–T18 验收测试矩阵。
 - §12.96（2026-12-25）`c176279` 为 Next 详情抽屉新增遮罩点击外部关闭（含内部拖选守卫）、统一 `closeModal()` 及开关动画；`6669b27` 新增 CEO 自回声 Wake 抑制与经审计的 `teamctl wake-dismiss` 命令。
@@ -54,6 +59,9 @@
 
 ### Changed
 
+- §12.103（`6fcd5de`）Approval v3 与 Reservation v2 绑定推理强度，重放校验版本配对，兼容历史记录，无需迁移数据库。四种 Harness 在 `SPLIT` 和 `START` 核对启动参数，禁止成员覆盖审批强度。Claude 用量核验拒绝向旧预留注入 `--effort` 或篡改冻结值。
+- `3dd8677`、`202851b`、`62cb6d7` 移除经典控制台，统一入口为 `/static/index.html`。执行概览顶部展示里程碑分段进度，汇总成本节省、实时拓扑与告警。角色颜色固定，Test 改用粉色（`5137b60`、`f22729f`）。
+- `6d9cc23` CI 跳过纯文档变更，macOS 基线检查移至独立工作流。
 - §12.102（2026-12-26）`ecd98e3` 补齐 `app.js` 缺失的 `common.cancel` 双语键并在 `tests/test_web_next_task_dependencies_ui.py` 增加 i18n 悬挂键断言（`index.html` 升至 `app.js?v=20261226d`，GitHub Actions run `51919826566` 4/4 全绿）；`[QA-1]` 独立只读全量回归 **451/451 OK**（0 失败、0 跳过），Milestone 80（`Web Console Next & Ops Hardening`）正式结项。
 - §12.101（2026-12-26）`[UI-2]` 在 Next 控制台「任务依赖」页及任务抽屉新增界面内「新建任务」（支持标题/描述/类型/风险/优先级/可选里程碑归属/多选前置依赖与内容级稳定 `Idempotency-Key`）与「管理前置依赖」（实时拉取权威任务版本、携带 `expected_version` 增删前置依赖并实时联动刷新 SVG DAG、409 环路冲突与版本冲突内联报错，双语 634/634 对称，零后端改动）。
 - §12.100（2026-12-26）`[OPS-2]` 为 `POST /api/v1/projects/{project_id}/milestones/import` 与 `/import/preview` 增加流式有界体前置拦截（`_MAX_MILESTONE_IMPORT_BODY_BYTES = 2_200_000`，`Content-Length` 零分块 413 与 chunked 中断 413，同步对齐 `CommandService` 的 `is_file()` 与 `resolve().as_uri()`）；`[UI-1]` 为成员关系面板（`relationships.js`）增加隐藏/终态中间祖先穿透（`resolveLineage` + `.relation-direction-bridged`）并在总览拓扑图例新增 `.swatch-spawn-bridged` 穿透谱系项（双语 539/539 对称）；`f508650` 适度调大 Next 控制台表格文字字号。
@@ -80,6 +88,9 @@
 
 ### Fixed
 
+- §12.103（`6fcd5de`）直接结项测试隔离宿主 `HERDR_ENV`、`HERDR_SOCKET_PATH` 与 `HERDR_PANE_ID`，修复活跃 Herdr 会话干扰测试的问题并补充回归用例。
+- `d2960fd` 修复本地 OpenCode provider 识别错误和缓存重复计费，重构成本节省面板。
+- `66b7ebf` 修复 Toast 阻挡操作的问题，稳定 macOS E2E 视图切换。
 - §12.98（2026-12-26）修复 Next 总览页拓扑图在默认「仅活跃」模式隐藏已完成/已释放中间成员后 `ceo → tester` 谱系箭头断开的问题：`topology.js` 沿全量 `from_pane_id` 链带环路防护向上穿透至最近可见祖先并绘制 `.topo-edge-spawn-bridged` 有向箭头，切换「包含历史」时恢复直接边；同步放宽 `tests/test_web_next_drawer.py` 缓存版本号硬编码断言为通用格式校验。
 - §12.96（2026-12-25）`2dea4e7` 移除 `c176279` 在 `@keyframes drawer-in` / `drawer-in-reduced` 中重新引入的水平位移（恢复 `854eaea` 零点击目标漂移不变量），修复 5 项 Next Chrome E2E 超时失败并补充防回归静态契约与无降噪模式即时点击断言。
 - §12.95（2026-12-25）`9370eae` 修复里程碑测试的 `sys.modules` 预注册、`app.js` 静态 `t()` 调用及 `taskDetails` 的 `needs_human` 对账行。`66f9847`、`527df03` 恢复 macOS 减少动态效果模式下的工作与告警脉冲，补齐 CI 的 `HERDR_SOCKET_PATH` mock。
@@ -100,6 +111,8 @@
 
 ### Docs
 
+- §12.103（`6fcd5de`）双语 README 的 [Herdr](https://github.com/herdrdev/herdr) 链接更新为官方 GitHub 仓库，使用 `target="_blank" rel="noopener noreferrer"`。独立只读审计 649/649 通过，47 个离线核心文件 SHA-256 与清单一致，分项结果见 [PROGRESS.md](PROGRESS.md)。
+- `2c7a410`、`8c79c11`、`6990e23`、`2f7d8f7` 精简双语 README，更新执行概览、成本节省与任务依赖图截图，内部 `doc/` 资料改为仅本地保留。
 - §12.96（2026-12-25）登记 `c176279`、`6669b27`、`2dea4e7` 的实现、独立只读 `tester_drawer_qwen4` PASS（50/50 Chrome E2E + A/B 漂移实测）、CI run `51786878706` Linux 3/3 转绿及本机任务结项；M2–M6 34/34 与 §3 边界不变。
 - §12.95（2026-12-25）登记独立核验 124/124 及 15 条真实 Chrome E2E、76/76 与 GitHub Actions run `51756452058` 4/4、直接结项核验 648/648 及 45 个离线核心文件同步结果。本项目 19 个任务转为 `done`，里程碑 30 达到 14/14，里程碑 40 完成 5 项。
 - §12.94（2026-12-25）新增[项目里程碑操作指南](doc/milestones.md)，登记 `90b1aa6` 独立只读核验 PASS（364 项测试、隔离 CLI 冒烟 12/12、离线安装清单 44/44 一致）。
