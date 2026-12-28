@@ -22,5 +22,6 @@ __pycache__/
 # only user-facing usage and operational guides under doc/ are tracked publicly.
 /doc/*
 !/doc/TEAMCRAFT_BEST_PRACTICES.md
+!/doc/TEAMCRAFT_BEST_PRACTICES.en.md
 !/doc/milestones.md
 !/doc/RELEASING.md

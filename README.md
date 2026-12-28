@@ -124,7 +124,7 @@ python3 -m teamcraft.supervisor stop
 
 ## Further Reading
 
-- [Best Practices](doc/TEAMCRAFT_BEST_PRACTICES.md) — Role workflows, prompting, and verification habits
+- [Best Practices](doc/TEAMCRAFT_BEST_PRACTICES.en.md) — CEO prompts, independent verification, shutdown, and recovery
 - [Releasing Guide](doc/RELEASING.md) — Versioning and release checklist
 - [Project Progress](PROGRESS.md) & [Changelog](CHANGELOG.md) — Detailed delivery history
 

@@ -123,7 +123,7 @@ python3 -m teamcraft.supervisor stop
 
 ## 延伸阅读
 
-- [最佳实践指南](doc/TEAMCRAFT_BEST_PRACTICES.md) — 角色分工、任务派发与验收建议
+- [最佳实践指南](doc/TEAMCRAFT_BEST_PRACTICES.md) — CEO 提示词、独立验收、收工与异常恢复
 - [发布流程](doc/RELEASING.md) — 版本策略与发布检查清单
 - [项目进展](PROGRESS.md) 与 [变更日志](CHANGELOG.md) — 详细演进与交付记录
 
