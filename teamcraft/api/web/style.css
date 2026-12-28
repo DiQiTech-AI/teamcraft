@@ -692,11 +692,25 @@ form,
   display: none;
 }
 
-/* Theme toggle icon visibility */
-.theme-toggle {
+/* Theme toggle & GitHub icon button */
+.theme-toggle,
+.github-link {
   border-color: var(--border-subtle);
   background: var(--surface-elevated);
   color: var(--ink-secondary);
+}
+
+.github-link {
+  text-decoration: none;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.github-link:hover,
+.github-link:focus-visible {
+  color: var(--ink);
+  background: var(--surface-hover);
+  border-color: var(--border-strong, var(--border-subtle));
+  text-decoration: none;
 }
 
 .theme-icon-moon {

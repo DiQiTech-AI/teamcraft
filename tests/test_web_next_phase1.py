@@ -80,11 +80,15 @@ class NextPhase1SecurityAndOfflineTests(unittest.TestCase):
                 self.assertNotIn(sink, text, f"{name} contains forbidden sink {sink!r}")
 
     def test_no_external_urls_in_any_next_asset(self) -> None:
+        allowed_html_urls = {"https://github.com/DiQiTech-AI/teamcraft"}
         for name in NEXT_ASSETS:
             text = _read(name)
-            self.assertIsNone(
-                re.search(r"https?://", text),
-                f"{name} must not contain external http(s):// URLs",
+            found = set(re.findall(r"https?://[^\s\"'<>)]+", text))
+            unexpected = found - allowed_html_urls if name == "index.html" else found
+            self.assertEqual(
+                unexpected,
+                set(),
+                f"{name} must not contain unexpected external http(s):// URLs: {sorted(unexpected)}",
             )
 
     @unittest.skipUnless(shutil.which("node"), "node unavailable")

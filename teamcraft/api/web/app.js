@@ -25,6 +25,7 @@ const I18N = {
     "shell.sidebarExpand": "展开侧边栏",
     "shell.themeToLight": "切换为浅色主题",
     "shell.themeToDark": "切换为暗色主题",
+    "shell.github": "GitHub 仓库 (DiQiTech-AI/teamcraft)",
     "shell.modeOnline": "实时流在线",
     "shell.modeOffline": "等待实时流",
     "shell.allProjects": "项目运行台",
@@ -697,6 +698,7 @@ const I18N = {
     "shell.sidebarExpand": "Expand sidebar",
     "shell.themeToLight": "Switch to light theme",
     "shell.themeToDark": "Switch to dark theme",
+    "shell.github": "GitHub Repository (DiQiTech-AI/teamcraft)",
     "shell.modeOnline": "Live stream",
     "shell.modeOffline": "Stream standby",
     "shell.allProjects": "Project Console",
@@ -1471,6 +1473,12 @@ function applyStatic() {
     b.setAttribute("aria-pressed", b.dataset.lang === lang ? "true" : "false");
   });
   $("page-title").textContent = pageTitle(view);
+  const gh = $("github-link");
+  if (gh) {
+    const ghLabel = t("shell.github");
+    gh.setAttribute("aria-label", ghLabel);
+    gh.setAttribute("title", ghLabel);
+  }
   applyTheme(theme);
   applySidebar(sidebarCollapsed);
   updateBreadcrumb();

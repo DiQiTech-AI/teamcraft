@@ -82,15 +82,22 @@ class Phase3StaticContractTests(unittest.TestCase):
         self.assertTrue((NEXT_DIR / "logo.png").is_file())
         self.assertIn('src="logo.png"', html)
         self.assertIn('href="logo.png"', html)
+        self.assertIn('id="github-link"', html)
+        self.assertIn('href="https://github.com/DiQiTech-AI/teamcraft"', html)
+        self.assertIn('target="_blank"', html)
+        self.assertIn('rel="noopener noreferrer"', html)
 
     def test_security_sinks_urls_and_forbidden_strings_across_all_next_assets(self) -> None:
+        allowed_html_urls = {"https://github.com/DiQiTech-AI/teamcraft"}
         for asset in ALL_NEXT_ASSETS:
             text = _read_next(asset)
             for sink in FORBIDDEN_SINKS:
                 self.assertNotIn(sink, text, f"forbidden sink {sink!r} in {asset}")
             for bad in FORBIDDEN_STRINGS:
                 self.assertNotIn(bad, text, f"forbidden string {bad!r} in {asset}")
-            self.assertIsNone(re.search(r"https?://", text), f"external URL in {asset}")
+            found = set(re.findall(r"https?://[^\s\"'<>)]+", text))
+            unexpected = found - allowed_html_urls if asset == "index.html" else found
+            self.assertEqual(unexpected, set(), f"unexpected external URL in {asset}: {sorted(unexpected)}")
 
     def test_member_alert_ux_static_contracts(self) -> None:
         topo_css = _read_next("topology.css")

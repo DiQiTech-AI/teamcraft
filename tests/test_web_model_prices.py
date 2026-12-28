@@ -82,7 +82,9 @@ class ModelPricesWebStaticTests(unittest.TestCase):
             self.assertNotIn(sink, self.next_js)
             self.assertNotIn(sink, self.next_html)
         self.assertIsNone(re.search(r"https?://", self.next_js))
-        self.assertIsNone(re.search(r"https?://", self.next_html))
+        allowed_html_urls = {"https://github.com/DiQiTech-AI/teamcraft"}
+        found_html_urls = set(re.findall(r"https?://[^\s\"'<>)]+", self.next_html))
+        self.assertEqual(found_html_urls - allowed_html_urls, set())
 
 
 class ModelPricesWebNodeTests(unittest.TestCase):

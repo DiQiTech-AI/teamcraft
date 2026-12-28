@@ -226,13 +226,17 @@ class QueryPhase2BackendTests(unittest.TestCase):
 
 class NextPhase2SecurityAndContractTests(unittest.TestCase):
     def test_no_forbidden_sinks_urls_or_strings_across_next_assets(self) -> None:
+        allowed_html_urls = {"https://github.com/DiQiTech-AI/teamcraft"}
         for name in ALL_NEXT_ASSETS:
             text = _read_next(name)
             for sink in FORBIDDEN_SINKS:
                 self.assertNotIn(sink, text, f"{name} contains forbidden sink {sink!r}")
-            self.assertIsNone(
-                re.search(r"https?://", text),
-                f"{name} must not contain external http(s):// URLs",
+            found = set(re.findall(r"https?://[^\s\"'<>)]+", text))
+            unexpected = found - allowed_html_urls if name == "index.html" else found
+            self.assertEqual(
+                unexpected,
+                set(),
+                f"{name} must not contain unexpected external http(s):// URLs: {sorted(unexpected)}",
             )
             for forbidden in FORBIDDEN_STRINGS:
                 self.assertNotIn(forbidden, text, f"{name} contains forbidden string {forbidden!r}")

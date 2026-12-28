@@ -42,11 +42,14 @@ def _read_next(name: str) -> str:
 
 class TaskDependenciesUIStaticTests(unittest.TestCase):
     def test_security_zero_dangerous_sinks_and_external_urls(self) -> None:
+        allowed_html_urls = {"https://github.com/DiQiTech-AI/teamcraft"}
         for asset in OWNED_NEXT_ASSETS:
             text = _read_next(asset)
             for sink in FORBIDDEN_SINKS:
                 self.assertNotIn(sink, text, f"forbidden sink {sink!r} in {asset}")
-            self.assertIsNone(re.search(r"https?://", text), f"external URL in {asset}")
+            found = set(re.findall(r"https?://[^\s\"'<>)]+", text))
+            unexpected = found - allowed_html_urls if asset == "index.html" else found
+            self.assertEqual(unexpected, set(), f"unexpected external URL in {asset}: {sorted(unexpected)}")
 
     def test_index_html_cache_versions(self) -> None:
         html = _read_next("index.html")
