@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -541,6 +541,10 @@ class _CostEstimate:
     missing_tokens: int
     unpriced: int
     reasons: list[str]
+    priced_count: int = 0
+    known_sum: int | None = None
+    known_currency: str | None = None
+    unpriced_models: list[str] = field(default_factory=list)
 
 
 def _estimate_usage_side(
@@ -551,10 +555,12 @@ def _estimate_usage_side(
     """Price one entire locality or explain why no total is safe."""
 
     total = 0
+    priced_count = 0
     currencies: set[str] = set()
     versions: set[str] = set()
     missing_token_records = 0
     unpriced_records = 0
+    unpriced_models_set: set[str] = set()
     for record in records:
         snapshot = snapshots.get(record.model) if record.model else None
         tokens_known = all(
@@ -565,12 +571,21 @@ def _estimate_usage_side(
             estimate = usage_core.estimate_cost_microunits(record, snapshot)
         if estimate is not None:
             total += estimate
+            priced_count += 1
             currencies.add(snapshot.currency)
             versions.add(snapshot.price_version)
         elif not tokens_known:
             missing_token_records += 1
         else:
             unpriced_records += 1
+            if record.model and (
+                snapshot is None
+                or any(
+                    snapshot.rates.get(rate_name) is None
+                    for rate_name in ("input", "output", "cache")
+                )
+            ):
+                unpriced_models_set.add(record.model)
 
     reasons: list[str] = []
     if not records:
@@ -591,11 +606,21 @@ def _estimate_usage_side(
             " or an exact bill already reported)")
     if len(currencies) > 1:
         reasons.append(f"{locality} estimates span multiple currencies")
+    known_sum = total if priced_count > 0 and len(currencies) == 1 else None
+    known_currency = (
+        next(iter(currencies))
+        if priced_count > 0 and len(currencies) == 1
+        else None
+    )
     return _CostEstimate(
         total=total if not reasons else None,
         currency=next(iter(currencies)) if len(currencies) == 1 else None,
         versions=sorted(versions), missing_tokens=missing_token_records,
-        unpriced=unpriced_records, reasons=reasons)
+        unpriced=unpriced_records, reasons=reasons,
+        priced_count=priced_count,
+        known_sum=known_sum,
+        known_currency=known_currency,
+        unpriced_models=sorted(unpriced_models_set))
 
 
 def _usage_savings_dto(
@@ -986,6 +1011,8 @@ def _exact_savings_estimate_dto(
     cloud_cost = _estimate_usage_side(exact_cloud, effective_prices, "exact cloud")
     avoided = local_cost.total if snapshot_error is None else None
     estimated_cloud = cloud_cost.total if snapshot_error is None else None
+    known_avoided = local_cost.known_sum if snapshot_error is None else None
+    known_cloud = cloud_cost.known_sum if snapshot_error is None else None
 
     reasons = [snapshot_error] if snapshot_error is not None else []
     reasons.extend(local_cost.reasons)
@@ -1001,6 +1028,27 @@ def _exact_savings_estimate_dto(
         else:
             reasons.append(
                 "zero combined exact-only estimated cost — savings ratio unavailable")
+
+    known_currencies = {
+        c for c, val in (
+            (local_cost.known_currency, known_avoided),
+            (cloud_cost.known_currency, known_cloud),
+        )
+        if val is not None and c is not None
+    }
+    known_currency = (
+        next(iter(known_currencies)) if len(known_currencies) == 1 else None
+    )
+    known_ratio = None
+    if (
+        snapshot_error is None
+        and known_avoided is not None
+        and known_cloud is not None
+        and local_cost.known_currency is not None
+        and local_cost.known_currency == cloud_cost.known_currency
+        and known_avoided + known_cloud > 0
+    ):
+        known_ratio = round(known_avoided / (known_avoided + known_cloud), 6)
 
     currencies = {
         c for c, val in (
@@ -1054,6 +1102,16 @@ def _exact_savings_estimate_dto(
         "avoided_cloud_cost_microunits": avoided,
         "estimated_cloud_cost_microunits": estimated_cloud,
         "estimated_saved_ratio": ratio,
+        "known_avoided_cloud_cost_microunits": known_avoided,
+        "known_estimated_cloud_cost_microunits": known_cloud,
+        "known_currency": known_currency,
+        "known_estimated_saved_ratio": known_ratio,
+        "unpriced_local_models": (
+            local_cost.unpriced_models if snapshot_error is None else []
+        ),
+        "unpriced_cloud_models": (
+            cloud_cost.unpriced_models if snapshot_error is None else []
+        ),
         "estimated": True if has_estimate else None,
         "currency": currency,
         "price_version": versions[0] if len(versions) == 1 else None,
