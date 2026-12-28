@@ -669,6 +669,135 @@ def _cloud_actor(conn, project_id, session_id, version):
     return f"ceo:{session_id}"
 
 
+@dataclass(frozen=True)
+class ReservedCloudLaunch:
+    selection: router.RouteSelection
+    reasoning_effort: str | None
+    approval_command_id: str
+    binding_digest: str
+    approval_schema_version: int
+
+
+CLOUD_REASONING_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
+_CLOUD_REASONING_EFFORT_SET: frozenset[str] = frozenset(CLOUD_REASONING_EFFORTS)
+_CLAUDE_CLOUD_EFFORT_SET: frozenset[str] = frozenset({"low", "medium", "high"})
+
+_CODEX_CLOUD_EFFORT_MODELS: frozenset[str] = frozenset({
+    "gpt-6.3-astra",
+    "gpt-6-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-6.1-terra",
+    "gpt-6.1-sol",
+    "gpt-5.4",
+    "gpt-5.4-codex",
+    "gpt-5.3-codex",
+    "gpt-5.2-codex",
+    "gpt-5.2",
+    "gpt-5.1-codex",
+    "gpt-5.1",
+    "gpt-5",
+    "o3",
+    "o4-mini",
+})
+
+_AGY_CLOUD_EFFORT_MODELS: frozenset[str] = frozenset({
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-helium-low",
+    "gemini-helium-medium",
+    "gemini-helium-high",
+    "gemini-helium-xhigh",
+    "gemini-4-carbon-low",
+    "gemini-4-carbon-medium",
+    "gemini-4-carbon-high",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-3-pro-low",
+    "gemini-3-pro-medium",
+    "gemini-3-pro-high",
+})
+
+_CLAUDE_CLOUD_EFFORT_MODELS: frozenset[str] = frozenset({
+    "claude-fable-5.2",
+    "claude-mythos-5.2",
+    "claude-mythos-5.1",
+    "claude-mythos-5",
+    "claude-haiku-5.5",
+    "claude-haiku-5-5",
+    "claude-sonnet-5.5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-opus-5.5",
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-haiku-4.5",
+    "claude-haiku-4-5",
+    "claude-opus-4-6",
+    "claude-opus-4-5",
+    "claude-sonnet-4-6",
+    "claude-sonnet-4-5",
+})
+
+
+def validate_cloud_reasoning_effort(
+    selection: router.RouteSelection,
+    reasoning_effort: str | None,
+) -> str | None:
+    """Validate an explicit cloud reasoning_effort against the supported matrix."""
+    if not isinstance(selection, router.RouteSelection):
+        raise ValidationError("selection must be a RouteSelection")
+    if reasoning_effort is None:
+        return None
+    if (type(reasoning_effort) is not str
+            or reasoning_effort not in _CLOUD_REASONING_EFFORT_SET):
+        raise ValidationError(
+            f"cloud_effort_invalid: reasoning_effort must be one of "
+            f"{', '.join(CLOUD_REASONING_EFFORTS)}"
+        )
+    pair = (selection.harness, selection.provider)
+    model = selection.model
+    if pair == ("codex", "openai"):
+        if model not in _CODEX_CLOUD_EFFORT_MODELS:
+            raise ValidationError(
+                f"cloud_effort_unsupported: codex model {model!r} does not "
+                "support explicit reasoning_effort"
+            )
+        return reasoning_effort
+    if pair == ("agy", "google"):
+        from .agy_usage import is_agy_model
+        if (not is_agy_model(model)
+                or model not in _AGY_CLOUD_EFFORT_MODELS
+                or not model.endswith("-" + reasoning_effort)):
+            raise ValidationError(
+                f"cloud_effort_unsupported: agy model {model!r} does not "
+                f"match reasoning_effort {reasoning_effort!r}"
+            )
+        return reasoning_effort
+    if pair == ("claude", "anthropic"):
+        if reasoning_effort not in _CLAUDE_CLOUD_EFFORT_SET:
+            raise ValidationError(
+                f"cloud_effort_unsupported: claude does not support "
+                f"reasoning_effort {reasoning_effort!r}"
+            )
+        if model not in _CLAUDE_CLOUD_EFFORT_MODELS:
+            raise ValidationError(
+                f"cloud_effort_unsupported: claude model {model!r} does not "
+                "support explicit reasoning_effort"
+            )
+        return reasoning_effort
+    raise ValidationError(
+        f"cloud_effort_unsupported: {selection.harness}/{selection.provider} "
+        "does not support explicit reasoning_effort"
+    )
+
+
 def _cloud_replay(conn, key, kind, request):
     """Compare caller inputs before inspecting mutable task/attempt facts."""
     if not isinstance(key, str) or not key.strip():
@@ -689,7 +818,11 @@ def _cloud_replay(conn, key, kind, request):
                 "project_id", "task_id", "actor", "reason", "ceo_session_id"))):
         # CLI retries the same automatic review through the review replay gate.
         raise ValidationError("human_review_required")
-    if command.kind != kind or any(payload.get(k) != v for k, v in request.items()):
+    if (command.kind != kind
+            or type(payload.get("schema_version")) is not int
+            or payload.get("schema_version") != request.get("schema_version")
+            or ("reasoning_effort" in payload) != ("reasoning_effort" in request)
+            or any(payload.get(k) != v for k, v in request.items())):
         raise ConflictError("cloud decision key already bound")
     return command
 
@@ -807,6 +940,7 @@ def approve_cloud_escalation(
     catalog: tuple[dispatch_routing.CatalogEntry, ...] = (),
     tags: tuple[str, ...] = (),
     required_capabilities: tuple[str, ...] = (),
+    reasoning_effort: str | None = None,
 ) -> tuple[commands.Command, bool]:
     """Durable, human, route-bound cloud-escalation approval."""
     if not isinstance(selection, router.RouteSelection):
@@ -828,7 +962,9 @@ def approve_cloud_escalation(
             "selection": asdict(selection), "limits": limits.payload(),
         }
         if ceo_session_id is None:
-            if expected_version is not None or projected is not None or catalog or tags or required_capabilities:
+            if (expected_version is not None or projected is not None
+                    or catalog or tags or required_capabilities
+                    or reasoning_effort is not None):
                 raise ValidationError("missing CEO session")
             digest = _sha256({"contract": "cloud-escalation-approval-v1", **binding})
         else:
@@ -839,18 +975,26 @@ def approve_cloud_escalation(
             if not isinstance(catalog, tuple) or not all(
                     isinstance(e, dispatch_routing.CatalogEntry) for e in catalog):
                 raise ValidationError("invalid cloud catalog")
-            binding.update(schema_version=2, task_version=expected_version,
+            validated_effort = validate_cloud_reasoning_effort(selection, reasoning_effort)
+            schema_version = 3 if validated_effort is not None else 2
+            binding.update(schema_version=schema_version, task_version=expected_version,
                            ceo_session_id=ceo_session_id, actor=actor, reason=reason,
                            catalog_digest=dispatch_routing.catalog_digest(catalog),
                            tags=_cloud_identifiers(tags, "tag"),
                            required_capabilities=_cloud_identifiers(required_capabilities, "capability"),
                            projected=projected.payload())
+            if validated_effort is not None:
+                binding["reasoning_effort"] = validated_effort
             previous = _cloud_replay(conn, idempotency_key, CLOUD_APPROVAL_COMMAND_KIND, binding)
             if previous:
                 return previous, True
             binding["next_attempt_no"] = _validate_cloud_target(
                 conn, task, approval, limits, projected, catalog, binding, clock)
-            digest = _sha256({"contract": "cloud-escalation-approval-v2", **binding})
+            contract = (
+                "cloud-escalation-approval-v3" if schema_version == 3
+                else "cloud-escalation-approval-v2"
+            )
+            digest = _sha256({"contract": contract, **binding})
         submission = commands.submit_command(
             conn, idempotency_key=idempotency_key,
             kind=CLOUD_APPROVAL_COMMAND_KIND,
@@ -965,7 +1109,22 @@ def _parse_cloud_grant(conn, project_id, task_id, row):
             selection=router.RouteSelection(**payload["selection"]),
             actor=payload["actor"], reason=payload["reason"])
         projected = None
-        if payload.get("schema_version") == 2:
+        if "schema_version" not in payload:
+            if "reasoning_effort" in payload:
+                raise ConflictError("invalid cloud grant facts")
+            expected = _sha256({"contract": "cloud-escalation-approval-v1",
+                                **{k: payload[k] for k in (
+                                    "project_id", "task_id", "selection", "limits")}})
+        else:
+            schema_version = payload["schema_version"]
+            if type(schema_version) is not int or schema_version not in (2, 3):
+                raise ConflictError("unsupported grant schema")
+            if schema_version == 2 and "reasoning_effort" in payload:
+                raise ConflictError("invalid cloud grant facts")
+            if schema_version == 3:
+                if "reasoning_effort" not in payload or payload["reasoning_effort"] is None:
+                    raise ConflictError("invalid cloud grant facts")
+                validate_cloud_reasoning_effort(approval.selection, payload["reasoning_effort"])
             evidence = json.loads(command.evidence_json)
             if (type(payload["task_version"]) is not int or payload["task_version"] < 0
                     or type(payload["next_attempt_no"]) is not int or payload["next_attempt_no"] < 1
@@ -982,13 +1141,11 @@ def _parse_cloud_grant(conn, project_id, task_id, row):
             if (raw != projected.payload() or raw["known"] is not projected.is_known
                     or payload["actor"] != "ceo:" + payload["ceo_session_id"]):
                 raise ConflictError("invalid CEO approval binding")
-            expected = _sha256({"contract": "cloud-escalation-approval-v2", **payload})
-        else:
-            if "schema_version" in payload:
-                raise ConflictError("unsupported grant schema")
-            expected = _sha256({"contract": "cloud-escalation-approval-v1",
-                                **{k: payload[k] for k in (
-                                    "project_id", "task_id", "selection", "limits")}})
+            contract = (
+                "cloud-escalation-approval-v3" if schema_version == 3
+                else "cloud-escalation-approval-v2"
+            )
+            expected = _sha256({"contract": contract, **payload})
         if digest != expected:
             raise ConflictError("cloud approval digest mismatch")
         return _CloudGrant(approval, payload["limits"], command.requested_at, payload, projected,
@@ -1491,11 +1648,19 @@ def _write_cloud_reserved(conn, task, attempt, gate, clock=None):
         "harness_digest": outcome.harness.snapshot_digest,
         "provider_digest": outcome.provider.snapshot_digest,
     }
+    if grant.binding.get("schema_version") == 3:
+        payload["schema_version"] = 2
+        payload["reasoning_effort"] = grant.binding["reasoning_effort"]
     events.append_event(conn, CLOUD_RESERVED_EVENT, project_id=task.project_id, task_id=task.id,
                         attempt_id=attempt.id, payload_json=_canonical_json(payload),
                         event_id=_cloud_reservation_id(grant.command_id), clock=clock)
     # Verify the complete chain before allowing the transaction to commit.
-    if get_reserved_cloud_selection(conn, task.project_id, attempt.id) != grant.approval.selection:
+    frozen = get_reserved_cloud_launch(conn, task.project_id, attempt.id)
+    if (frozen is None
+            or frozen.selection != grant.approval.selection
+            or frozen.reasoning_effort != grant.binding.get("reasoning_effort")
+            or frozen.approval_command_id != grant.command_id
+            or frozen.binding_digest != grant.binding_digest):
         raise ConflictError("incomplete reservation")
 
 
@@ -1511,8 +1676,13 @@ def _reservation_evidence(conn, project_id, attempt_id):
             "SELECT kind,project_id,task_id,event_id,payload_json FROM events "
             "WHERE attempt_id=? AND kind IN (?,?,?,?)", (attempt_id, *kinds)):
         data = json.loads(raw)
+        version = data.get("schema_version")
+        valid_version = (
+            type(version) is int
+            and (version in (1, 2) if kind == CLOUD_RESERVED_EVENT else version == 1)
+        )
         if (kind in evidence or pid != project_id or tid != task.id
-                or data.get("attempt_id") != attempt_id or data["schema_version"] != 1):
+                or data.get("attempt_id") != attempt_id or not valid_version):
             raise ConflictError("contradictory cloud reservation scope")
         evidence[kind] = data
         if kind == CLOUD_RESERVED_EVENT and event_id != _cloud_reservation_id(data["approval_command_id"]):
@@ -1528,6 +1698,21 @@ def _reservation_evidence(conn, project_id, attempt_id):
         return None
     payload = evidence[CLOUD_RESERVED_EVENT]
     grant = _cloud_grant_by_id(conn, project_id, task.id, payload["approval_command_id"])
+    approval_version = grant.binding.get("schema_version")
+    reservation_version = payload["schema_version"]
+    if type(approval_version) is not int or approval_version not in (2, 3):
+        raise ConflictError("cloud approval or route binding mismatch")
+    if approval_version == 3:
+        if (reservation_version != 2
+                or "reasoning_effort" not in payload
+                or payload["reasoning_effort"] != grant.binding.get("reasoning_effort")):
+            raise ConflictError("cloud_effort_mismatch")
+        validate_cloud_reasoning_effort(grant.approval.selection, payload["reasoning_effort"])
+    else:
+        if reservation_version != 1 or "reasoning_effort" in payload:
+            raise ConflictError("cloud_effort_mismatch")
+    if "reasoning_effort" in route:
+        raise ConflictError("cloud approval or route binding mismatch")
     target = asdict(grant.approval.selection)
     audit = evidence[CLOUD_DECISION_EVENT]
     if (grant.projected is None or payload["project_id"] != project_id or payload["task_id"] != task.id
@@ -1580,11 +1765,27 @@ def _reserved_grant(conn, project_id, attempt_id):
         raise ConflictError("incomplete cloud reservation evidence") from exc
 
 
-def get_reserved_cloud_selection(conn, project_id, attempt_id) -> router.RouteSelection | None:
-    """Read the historical selection without rerouting or applying current policy."""
+def get_reserved_cloud_launch(
+    conn: TeamCraftConnection, project_id: str, attempt_id: str,
+) -> ReservedCloudLaunch | None:
+    """Read the frozen cloud launch contract without rerouting or applying current policy."""
     with nullcontext() if conn.in_transaction else transaction(conn, immediate=False):
         grant = _reserved_grant(conn, project_id, attempt_id)
-        return grant.approval.selection if grant else None
+        if grant is None:
+            return None
+        return ReservedCloudLaunch(
+            selection=grant.approval.selection,
+            reasoning_effort=grant.binding.get("reasoning_effort"),
+            approval_command_id=grant.command_id,
+            binding_digest=grant.binding_digest,
+            approval_schema_version=grant.binding.get("schema_version", 1),
+        )
+
+
+def get_reserved_cloud_selection(conn, project_id, attempt_id) -> router.RouteSelection | None:
+    """Read the historical selection without rerouting or applying current policy."""
+    frozen = get_reserved_cloud_launch(conn, project_id, attempt_id)
+    return frozen.selection if frozen else None
 
 
 def get_reserved_local_selection(

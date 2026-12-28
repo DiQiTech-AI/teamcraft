@@ -1353,11 +1353,15 @@ def _agy_worker_ledger(identity, _root):
         finished_at=identity.finished_at, selection=identity.selection)
 
 
-def _claude_model_from_args(args_value: list[str]) -> str | None:
-    """Derive a safe non-routed Claude model from explicit launch args."""
+_CLAUDE_LAUNCH_EFFORTS = frozenset({"low", "medium", "high"})
+
+
+def _claude_args_from_launch(args_value: list[str]) -> tuple[str | None, str | None]:
+    """Derive safe Claude model and optional effort from explicit launch args."""
     if not args_value:
-        return None
+        return None, None
     model: str | None = None
+    effort: str | None = None
     index = 0
     while index < len(args_value):
         arg = args_value[index]
@@ -1371,10 +1375,28 @@ def _claude_model_from_args(args_value: list[str]) -> str | None:
                 raise ValueError("ambiguous claude launch arguments")
             model = arg[len("--model="):]
             index += 1
+        elif arg == "--effort":
+            if effort is not None or index + 1 >= len(args_value):
+                raise ValueError("ambiguous claude launch arguments")
+            effort = args_value[index + 1]
+            index += 2
+        elif arg.startswith("--effort="):
+            if effort is not None:
+                raise ValueError("ambiguous claude launch arguments")
+            effort = arg[len("--effort="):]
+            index += 1
         else:
             raise ValueError("ambiguous claude launch arguments")
     if model is not None and not _claude_model(model):
         raise ValueError("unsafe claude model argument")
+    if effort is not None and effort not in _CLAUDE_LAUNCH_EFFORTS:
+        raise ValueError("ambiguous claude launch arguments")
+    return model, effort
+
+
+def _claude_model_from_args(args_value: list[str]) -> str | None:
+    """Derive a safe non-routed Claude model from explicit launch args."""
+    model, _ = _claude_args_from_launch(args_value)
     return model
 
 
@@ -1502,6 +1524,7 @@ class _WorkerBinding:
     member_json: str | None
     known: tuple[str | None, ...]
     selection: Mapping[str, Any] | None = None
+    reserved_effort: str | None = None
 
 
 def _worker_binding(conn, project_id, attempt):
@@ -1523,6 +1546,8 @@ def _worker_binding(conn, project_id, attempt):
     if not all((name, session, pane, terminal, team)):
         raise ValueError("incomplete worker binding")
     selection = None
+    reserved_effort: str | None = None
+    cloud_reserved_seen = False
     for event_kind, pid, tid, data in conn.execute(
             """SELECT kind,project_id,task_id,payload_json FROM events WHERE attempt_id=?
                AND kind IN ('scheduler.cloud_reserved','route.decided',
@@ -1541,6 +1566,30 @@ def _worker_binding(conn, project_id, attempt):
                 target.get("provider") != "anthropic"
                 or not _claude_model(target.get("model"))):
             raise ValueError("worker route mismatch")
+        if event_kind == "scheduler.cloud_reserved":
+            if cloud_reserved_seen:
+                raise ValueError("worker route mismatch")
+            cloud_reserved_seen = True
+            if "schema_version" not in route:
+                if "reasoning_effort" in route:
+                    raise ValueError("worker route mismatch")
+                reserved_effort = None
+            else:
+                schema_version = route["schema_version"]
+                if type(schema_version) is not int or schema_version not in (1, 2):
+                    raise ValueError("worker route mismatch")
+                if schema_version == 2:
+                    effort = route.get("reasoning_effort")
+                    if kind == HARNESS_CLAUDE:
+                        if type(effort) is not str or effort not in _CLAUDE_LAUNCH_EFFORTS:
+                            raise ValueError("worker route mismatch")
+                    elif type(effort) is not str or not effort:
+                        raise ValueError("worker route mismatch")
+                    reserved_effort = effort
+                else:
+                    if "reasoning_effort" in route:
+                        raise ValueError("worker route mismatch")
+                    reserved_effort = None
         if event_kind == "route.decided" and (
                 route["decision"]["selection"] != target
                 or _digest(route["decision"]) != route["decision_digest"]):
@@ -1639,10 +1688,13 @@ def _worker_binding(conn, project_id, attempt):
                 }
     if kind == HARNESS_CLAUDE:
         if selection is not None:
-            if args_value != ["--model", selection.get("model")]:
+            expected_args = ["--model", selection.get("model")]
+            if reserved_effort is not None:
+                expected_args.extend(["--effort", reserved_effort])
+            if args_value != expected_args:
                 raise ValueError("worker launch arguments changed")
         else:
-            derived_model = _claude_model_from_args(args_value)
+            derived_model, _ = _claude_args_from_launch(args_value)
             if derived_model is not None:
                 selection = {
                     "harness": HARNESS_CLAUDE,
@@ -1656,7 +1708,8 @@ def _worker_binding(conn, project_id, attempt):
     expires = datetime.fromisoformat(requested) + timedelta(seconds=transport + 25 + readiness)
     payload = dict(schema_version=1, attempt_id=attempt.id, session_id=session, command_id=cid,
                    start_command_id=start, member=name, harness=kind, pane_id=pane, terminal_id=terminal)
-    return _WorkerBinding(payload, expires, submitted, reconciled, raw, tuple(known), selection)
+    return _WorkerBinding(
+        payload, expires, submitted, reconciled, raw, tuple(known), selection, reserved_effort)
 
 
 def _worker_value_matches(conn, binding, native):
@@ -1884,9 +1937,12 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
     if shared:
         return ambiguous
     selection = None
+    reserved_effort = None
     if kind in _POST_SUBMIT_NATIVE_HARNESSES:
         try:
-            selection = _worker_binding(conn, project_id, attempt).selection
+            binding = _worker_binding(conn, project_id, attempt)
+            selection = binding.selection
+            reserved_effort = binding.reserved_effort
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError, NotFoundError):
             return ambiguous
         # An unrouted local worker may have no frozen route selection.
@@ -1920,13 +1976,14 @@ def _identity(conn, project_id, attempt, *, clock: Clock | None = None):
                     or not all(isinstance(x, str) for x in native_args)):
                 return ambiguous
             try:
-                derived_model = _claude_model_from_args(native_args)
+                derived_model, derived_effort = _claude_args_from_launch(native_args)
             except ValueError:
                 return ambiguous
             if selection is not None:
-                if derived_model != selection.get("model"):
+                if (derived_model != selection.get("model")
+                        or derived_effort != reserved_effort):
                     return ambiguous
-            elif derived_model is not None:
+            elif derived_model is not None or derived_effort is not None:
                 return ambiguous
     return _Identity(kind, native, role if role in ("ceo", "verifier") else "worker",
                      locality, session=session, terminal=terminal, pane=pane,

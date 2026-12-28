@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -87,11 +88,27 @@ def _signed_report(
 
 
 class TeamctlDirectAcceptanceTests(unittest.TestCase):
+    _HERDR_ENV_VARS: tuple[str, ...] = (
+        "HERDR_ENV",
+        "HERDR_SOCKET_PATH",
+        "HERDR_PANE_ID",
+    )
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.teamctl = _load_teamctl()
 
+    def _isolate_herdr_env(self, *, register_cleanup: bool = True):
+        patcher = mock.patch.dict(os.environ, {}, clear=False)
+        patcher.start()
+        if register_cleanup:
+            self.addCleanup(patcher.stop)
+        for key in self._HERDR_ENV_VARS:
+            os.environ.pop(key, None)
+        return patcher
+
     def setUp(self) -> None:
+        self._isolate_herdr_env()
         self._tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmpdir.cleanup)
         self.root = Path(self._tmpdir.name).resolve()
@@ -453,6 +470,73 @@ class TeamctlDirectAcceptanceTests(unittest.TestCase):
         assert g2 is not None
         self.assertIn("delivery-accept", g2["next_actions"])
         self.assertNotIn("direct-accept", g2["next_actions"])
+
+    def test_herdr_env_isolation_prevents_live_daemon_probe_and_allows_explicit_mock(self) -> None:
+        # setUp must already have stripped host Herdr env vars.
+        self.assertNotIn("HERDR_ENV", os.environ)
+        self.assertNotIn("HERDR_SOCKET_PATH", os.environ)
+
+        seeded = self._seed_task(kind="scout", member_name="hermetic_scout", with_report=True)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "HERDR_ENV": "1",
+                "HERDR_SOCKET_PATH": "/tmp/nonexistent-herdr.sock",
+            },
+            clear=False,
+        ):
+            patcher = self._isolate_herdr_env(register_cleanup=False)
+            try:
+                self.assertNotIn("HERDR_ENV", os.environ)
+                self.assertNotIn("HERDR_SOCKET_PATH", os.environ)
+                with mock.patch.object(
+                    self.teamctl,
+                    "_cloud_decide_ceo_identity",
+                    side_effect=AssertionError(
+                        "live Herdr daemon probe must not run under hermetic isolation"
+                    ),
+                ) as mock_probe:
+                    rc, rev, err = self._run_cli([
+                        "direct-review",
+                        "--task-id", seeded["task"].id,
+                        "--expected-version", str(seeded["task"].version),
+                        "--actor", "ceo",
+                        "--reason", "Hermetic review check",
+                        "--evidence", "Verified without live Herdr probe",
+                        "--idempotency-key", "cli-hermetic-rev-1",
+                    ])
+                self.assertEqual(rc, 0, err)
+                assert isinstance(rev, dict)
+                self.assertEqual(rev["recorded_by"], f"ceo:{self.ceo_session_id}")
+                mock_probe.assert_not_called()
+            finally:
+                patcher.stop()
+
+            # Cleanup restores the simulated parent Herdr environment verbatim.
+            self.assertEqual(os.environ.get("HERDR_ENV"), "1")
+            self.assertEqual(os.environ.get("HERDR_SOCKET_PATH"), "/tmp/nonexistent-herdr.sock")
+
+            # Explicit Herdr-mocked tests continue to work without interference.
+            with mock.patch.object(
+                self.teamctl,
+                "_cloud_decide_ceo_identity",
+                return_value=(f"ceo:{self.ceo_session_id}", {"source": "mock_herdr"}),
+            ) as mock_explicit:
+                rc2, acc, err2 = self._run_cli([
+                    "direct-accept",
+                    "--task-id", seeded["task"].id,
+                    "--expected-version", str(seeded["task"].version),
+                    "--review-id", rev["review_id"],
+                    "--evidence-digest", rev["evidence_digest"],
+                    "--actor", "ceo",
+                    "--reason", "Approved under explicit Herdr mock",
+                    "--idempotency-key", "cli-hermetic-acc-1",
+                ])
+            self.assertEqual(rc2, 0, err2)
+            assert isinstance(acc, dict)
+            self.assertEqual(acc["task_status"], "done")
+            self.assertEqual(acc["approver_identity"], f"ceo:{self.ceo_session_id}")
+            mock_explicit.assert_called_once()
 
 
 if __name__ == "__main__":

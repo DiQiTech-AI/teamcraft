@@ -1063,9 +1063,10 @@ class StateStore:
                 _adapter.STAGE_SPLIT, _adapter.STAGE_START, _adapter.STAGE_PROMPT):
             return
         project_id = _adapter.project_id_for_root(conn, str(self.project_root))
-        selection = _scheduler.get_reserved_cloud_selection(conn, project_id, attempt_id)
-        if selection is None:
+        frozen = _get_reserved_cloud_launch(conn, project_id, attempt_id)
+        if frozen is None:
             return
+        selection = frozen.selection
         task_id = member["task_id"]
         prior = conn.execute(
             "SELECT id FROM commands WHERE kind=? AND json_extract(evidence_json,'$.attempt_id')=?",
@@ -1073,28 +1074,49 @@ class StateStore:
         if [row[0] for row in prior] != ([command_id] if command_id else []):
             raise TeamctlError(f"Task {task_id} Attempt {attempt_id} already claimed {stage}; inspect and reconcile")
         _scheduler.validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease)
+        if member.get("kind") != selection.harness:
+            raise TeamctlError(
+                f"Task {task_id} Attempt {attempt_id} cloud_launch_args_mismatch: launch arguments changed"
+            )
         expected = build_routed_launch_args(
-            self.project_root, role=member["role"], kind=member["kind"],
+            self.project_root, role=member["role"], kind=selection.harness,
             user_args=(), selection=selection, cloud=True,
             standalone=(
                 selection.harness == "opencode"
                 and _probed_opencode_standalone(conn, project_id)
-            ))
-        if (tuple(member.get("agent_args") or ()) != expected.agent_args
-                or member.get("opencode_config_content") != expected.opencode_config_content):
-            raise TeamctlError(f"Task {task_id} Attempt {attempt_id} launch arguments changed")
-        # The effect uses the caller's argv.
-        if selection.harness == "opencode" and stage != _adapter.STAGE_PROMPT:
+            ),
+            reasoning_effort=frozen.reasoning_effort,
+        )
+        if tuple(member.get("agent_args") or ()) != expected.agent_args:
+            raise TeamctlError(
+                f"Task {task_id} Attempt {attempt_id} cloud_launch_args_mismatch: launch arguments changed"
+            )
+        if member.get("opencode_config_content") != expected.opencode_config_content:
+            raise TeamctlError(
+                f"Task {task_id} Attempt {attempt_id} cloud_launch_config_mismatch: launch arguments changed"
+            )
+        # The effect uses the caller's argv; verify exact stage argv for all four harnesses.
+        if stage in (_adapter.STAGE_SPLIT, _adapter.STAGE_START):
             if stage == _adapter.STAGE_SPLIT:
-                argv = ["pane", "split", "--pane", member["from_pane_id"], "--direction",
-                        member["direction"], "--cwd", str(self.project_root), "--no-focus",
-                        "--env", "OPENCODE_CONFIG_CONTENT=" + expected.opencode_config_content]
+                argv = _build_split_argv(
+                    parent_pane_id=member["from_pane_id"],
+                    direction=member["direction"],
+                    cwd=str(self.project_root),
+                    kind=selection.harness,
+                    opencode_config_override=expected.opencode_config_content,
+                )
             else:
-                argv = ["agent", "start", member["name"], "--kind", "opencode", "--pane",
-                        member["pane_id"], "--timeout", str(member["start_timeout_ms"]),
-                        "--", *expected.agent_args]
+                argv = _build_start_argv(
+                    name=member["name"],
+                    kind=selection.harness,
+                    pane_id=member["pane_id"],
+                    start_timeout_ms=member["start_timeout_ms"],
+                    agent_args=expected.agent_args,
+                )
             if payload.get("argv") != argv:
-                raise TeamctlError(f"Task {task_id} Attempt {attempt_id} launch arguments changed")
+                raise TeamctlError(
+                    f"Task {task_id} Attempt {attempt_id} cloud_launch_argv_mismatch: launch arguments changed"
+                )
 
     def admit_ceo_bootstrap_effect(self, nonce: str, *, lease: _leader.Lease) -> None:
         conn = self._connect()
@@ -1752,6 +1774,40 @@ def opencode_config_content(
     return json.dumps(config, ensure_ascii=False, separators=(",", ":"))
 
 
+def _build_split_argv(
+    *,
+    parent_pane_id: str,
+    direction: str,
+    cwd: str,
+    kind: str,
+    opencode_config_override: str | None = None,
+) -> list[str]:
+    argv = [
+        "pane", "split", "--pane", parent_pane_id, "--direction", direction,
+        "--cwd", cwd, "--no-focus",
+    ]
+    if kind == "opencode" and opencode_config_override is not None:
+        argv.extend(["--env", f"OPENCODE_CONFIG_CONTENT={opencode_config_override}"])
+    return argv
+
+
+def _build_start_argv(
+    *,
+    name: str,
+    kind: str,
+    pane_id: str,
+    start_timeout_ms: int,
+    agent_args: Sequence[str] = (),
+) -> list[str]:
+    argv = [
+        "agent", "start", name, "--kind", kind, "--pane", pane_id,
+        "--timeout", str(start_timeout_ms),
+    ]
+    if agent_args:
+        argv.extend(["--", *agent_args])
+    return argv
+
+
 def split_for_member(
     member: dict[str, Any], store: StateStore, session: dict[str, Any],
     *, lease: _leader.Lease | None = None,
@@ -1768,15 +1824,18 @@ def split_for_member(
         layout = _herdr_adapter().layout(parent_id)
         width, height = get_target_rect(layout, parent_id)
         direction = choose_direction(member.get("direction"), width, height)
-        split_args = [
-            "pane", "split", "--pane", parent_id, "--direction", direction,
-            "--cwd", member["cwd"], "--no-focus",
-        ]
+        override = None
         if member["kind"] == "opencode":
             override = member.get("opencode_config_content")
             if not override:
                 override = opencode_config_content(Path(member["cwd"]), member["role"])
-            split_args.extend(["--env", f"OPENCODE_CONFIG_CONTENT={override}"])
+        split_args = _build_split_argv(
+            parent_pane_id=parent_id,
+            direction=direction,
+            cwd=member["cwd"],
+            kind=member["kind"],
+            opencode_config_override=override,
+        )
         update_member(
             store, session, member["name"], lease=lease,
             phase="split_requested",
@@ -1864,12 +1923,14 @@ def start_member(
     try:
         update_member(store, session, name, lease=lease,
                              phase="start_requested")
-        args = [
-            "agent", "start", name, "--kind", member["kind"], "--pane", pane_id,
-            "--timeout", str(member["start_timeout_ms"]),
-        ]
-        if member.get("agent_args"):
-            args.extend(["--", *member["agent_args"]])
+        agent_args = tuple(member.get("agent_args") or ())
+        args = _build_start_argv(
+            name=name,
+            kind=member["kind"],
+            pane_id=pane_id,
+            start_timeout_ms=member["start_timeout_ms"],
+            agent_args=agent_args,
+        )
         command = store.stage_claim(
             name, _adapter.STAGE_START, lease=lease, payload={"argv": args},
         )
@@ -1881,7 +1942,7 @@ def start_member(
                 try:
                     adapter.start_agent(
                         name, member["kind"], pane_id, member["start_timeout_ms"],
-                        member.get("agent_args", []),
+                        list(agent_args),
                     )
                     break
                 except HerdrCommandError as exc:
@@ -2314,11 +2375,24 @@ def _probed_opencode_standalone(conn: Any, project_id: str | None) -> bool:
     return False
 
 
+def _require_cloud_effort_core() -> None:
+    if (_scheduler is None
+            or not callable(getattr(_scheduler, "get_reserved_cloud_launch", None))
+            or not callable(getattr(_scheduler, "validate_cloud_reasoning_effort", None))):
+        raise TeamctlError("cloud reasoning_effort requires an updated TeamCraft core")
+
+
+def _get_reserved_cloud_launch(conn: Any, project_id: str, attempt_id: str) -> Any:
+    _require_cloud_effort_core()
+    return _scheduler.get_reserved_cloud_launch(conn, project_id, attempt_id)
+
+
 def build_routed_launch_args(
     root: Path, *, role: str, kind: str,
     user_args: Sequence[str],
     selection: _router.RouteSelection, cloud: bool = False,
     standalone: bool = False,
+    reasoning_effort: str | None = None,
 ) -> HarnessLaunchArgs:
     """Resolve the per-harness launch arguments for one frozen route."""
 
@@ -2339,6 +2413,16 @@ def build_routed_launch_args(
             "routed model is not a router-legal identifier:"
             f" {model!r}; refusing to launch"
         )
+    if reasoning_effort is not None:
+        if not cloud:
+            raise TeamctlError(
+                "cloud_effort_unsupported: reasoning_effort is only allowed on approved cloud launches"
+            )
+        _require_cloud_effort_core()
+        try:
+            _scheduler.validate_cloud_reasoning_effort(selection, reasoning_effort)
+        except _CoreError as exc:
+            raise TeamctlError(str(exc)) from exc
     if kind == "opencode" and cloud:
         if user_args:
             raise TeamctlError("routed cloud launches do not accept user --agent-arg")
@@ -2386,7 +2470,16 @@ def build_routed_launch_args(
         _check_claude_cloud_environment()
     if kind == "codex":
         args = [*launch_agent_args(role, kind, user_args), "-m", selection.model]
-    else:  # Claude or agy
+        if reasoning_effort is not None:
+            args.extend(["-c", f'model_reasoning_effort="{reasoning_effort}"'])
+    elif kind == "claude":
+        args = [
+            *launch_agent_args(role, kind, user_args),
+            "--model", selection.model,
+        ]
+        if reasoning_effort is not None:
+            args.extend(["--effort", reasoning_effort])
+    else:  # agy
         args = [
             *launch_agent_args(role, kind, user_args),
             "--model", selection.model,
@@ -3646,14 +3739,25 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
                         raise TeamctlError("cloud_intent_inactive")
                     if grant.projected is None:
                         raise TeamctlError("cloud_reapproval_required")
+                    _require_cloud_effort_core()
                     is_cloud = True
                     selection = grant.approval.selection
-                    if attempt and _scheduler.get_reserved_cloud_selection(
-                            conn, project_id, attempt_id) != selection:
-                        raise TeamctlError("cloud_intent_inactive")
+                    effort = grant.binding.get("reasoning_effort")
+                    expected_identity = (
+                        selection, effort, grant.command_id, grant.binding_digest,
+                    )
+                    if attempt:
+                        frozen = _get_reserved_cloud_launch(conn, project_id, attempt_id)
+                        if (frozen is None
+                                or (frozen.selection, frozen.reasoning_effort,
+                                    frozen.approval_command_id, frozen.binding_digest)
+                                != expected_identity):
+                            raise TeamctlError("cloud_intent_inactive")
                 else:
                     is_cloud = False
                     selection = None
+                    effort = None
+                    expected_identity = None
                     if attempt:
                         selection = _scheduler.get_reserved_local_selection(
                             conn, project_id, attempt_id)
@@ -3673,7 +3777,8 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
             _worker_core(args.role, selection.harness)
             build_routed_launch_args(root, role=args.role, kind=selection.harness,
                                      user_args=args.agent_arg, selection=selection, cloud=True,
-                                     standalone=opencode_standalone)
+                                     standalone=opencode_standalone,
+                                     reasoning_effort=effort)
             local_tags: tuple[str, ...] = ()
         else:
             if ((args.route_risk and args.route_risk != task.risk)
@@ -3752,8 +3857,11 @@ def _scheduled_launch_operation(args: argparse.Namespace) -> int:
                                 catalog=catalog, transports=transports, only_task_id=task_id)
                             if result.attempts:
                                 attempt_id = result.attempts[0].id
-                                if _scheduler.get_reserved_cloud_selection(
-                                        conn, project_id, attempt_id) != selection:
+                                frozen = _get_reserved_cloud_launch(conn, project_id, attempt_id)
+                                if (frozen is None
+                                        or (frozen.selection, frozen.reasoning_effort,
+                                            frozen.approval_command_id, frozen.binding_digest)
+                                        != expected_identity):
                                     raise TeamctlError("approval_target_mismatch")
                         else:
                             if latest and not _scheduler._local_redirect(conn, latest):
@@ -3839,7 +3947,9 @@ def launch_reserved(
         normalized = normalize_ownership(task_ownership, not task_ownership)
         if normalized != task_ownership:
             raise TeamctlError("reserved Task ownership is not canonical")
-        selection = _scheduler.get_reserved_cloud_selection(conn, project_id, attempt_id)
+        frozen = _get_reserved_cloud_launch(conn, project_id, attempt_id)
+        selection = frozen.selection if frozen else None
+        reasoning_effort = frozen.reasoning_effort if frozen else None
         local_selection = None
         if selection:
             _scheduler.validate_reserved_cloud(conn, project_id, task_id, attempt_id, lease)
@@ -3888,7 +3998,8 @@ def launch_reserved(
             )
         if any(assigned.get(k) is not None for k in
                ("model", "config", "opencode_model", "opencode_config_content",
-                "provider", "selection", "env", "agent_session")):
+                "provider", "selection", "env", "agent_session",
+                "reasoning_effort", "effort")):
             raise TeamctlError(
                 "reserved cloud launch refuses model or config overrides"
                 if is_cloud_selection else "reserved local launch refuses model or config overrides"
@@ -3900,7 +4011,8 @@ def launch_reserved(
             store.project_root, role=assigned["role"], kind=routed_selection.harness,
             user_args=tuple(assigned.get("agent_args") or ()) if is_cloud_selection else (),
             selection=routed_selection, cloud=is_cloud_selection,
-            standalone=opencode_standalone)
+            standalone=opencode_standalone,
+            reasoning_effort=reasoning_effort if is_cloud_selection else None)
         assigned["agent_args"] = list(routed_args.agent_args)
         assigned["opencode_config_content"] = routed_args.opencode_config_content
     assigned["phase"] = "reserved"
@@ -8021,13 +8133,17 @@ def cloud_decide(args: argparse.Namespace) -> int:
     model_fields = (args.harness, args.provider, args.model)
     budget_fields = (args.projected_input, args.projected_output,
                      args.projected_cost_microunits)
+    reasoning_effort = getattr(args, "reasoning_effort", None)
     if args.decision == "approve" and any(value is None for value in model_fields):
         raise TeamctlError("approve requires --harness, --provider, and --model")
     if args.decision == "needs-human" and (
             any(value is not None for value in model_fields + budget_fields)
+            or reasoning_effort is not None
             or args.tag or args.require_capability):
         raise TeamctlError(
-            "needs-human does not accept model, budget, tag, or capability arguments")
+            "needs-human does not accept model, budget, tag, capability, or reasoning-effort arguments")
+    if reasoning_effort is not None:
+        _require_cloud_effort_core()
     store = StateStore(resolve_project_root(args.cwd))
     project_id = store.ensure_project()
     actor, initialization = _cloud_decide_ceo_identity(store)
@@ -8058,6 +8174,9 @@ def cloud_decide(args: argparse.Namespace) -> int:
                 for dimension in capped:
                     if projected.amount(dimension) is None:
                         raise TeamctlError(f"{dimension} requires a projected value")
+                approval_kwargs: dict[str, Any] = {}
+                if reasoning_effort is not None:
+                    approval_kwargs["reasoning_effort"] = reasoning_effort
                 try:
                     command, replayed = _scheduler.approve_cloud_escalation(
                         conn, project_id, args.task_id, selection=selected,
@@ -8066,7 +8185,8 @@ def cloud_decide(args: argparse.Namespace) -> int:
                         ceo_session_id=initialization.teamcraft_session_id,
                         expected_version=args.task_version, projected=projected,
                         catalog=catalog, tags=tuple(args.tag),
-                        required_capabilities=tuple(args.require_capability))
+                        required_capabilities=tuple(args.require_capability),
+                        **approval_kwargs)
                 except _CoreError as exc:
                     if str(exc) != "human_review_required":
                         raise
@@ -10094,6 +10214,7 @@ def build_parser() -> argparse.ArgumentParser:
     cloud_decide_parser.add_argument("--harness", choices=_ROUTED_LAUNCH_KINDS)
     cloud_decide_parser.add_argument("--provider")
     cloud_decide_parser.add_argument("--model")
+    cloud_decide_parser.add_argument("--reasoning-effort", action=_SingleAttestationAction)
     cloud_decide_parser.add_argument("--projected-input", type=int)
     cloud_decide_parser.add_argument("--projected-output", type=int)
     cloud_decide_parser.add_argument("--projected-cost-microunits", type=int)
