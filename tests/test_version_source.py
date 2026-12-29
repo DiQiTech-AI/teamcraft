@@ -169,7 +169,7 @@ class ResolutionBranchTests(unittest.TestCase):
                 self.assertEqual(
                     version_module.resolve_version(), version_module.FALLBACK_VERSION
                 )
-                self.assertEqual(version_module.FALLBACK_VERSION, "0.2.1")
+                self.assertEqual(version_module.FALLBACK_VERSION, "0.3.0")
 
     def test_broken_pyproject_falls_through_instead_of_crashing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

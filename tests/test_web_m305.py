@@ -173,10 +173,17 @@ class ConsoleAssetTests(unittest.TestCase):
             self.assertIn("src=", tag, f"inline script tag: {tag}")
 
     def test_external_resource_urls_are_absent(self) -> None:
+        allowed_html_urls = {"https://github.com/DiQiTech-AI/teamcraft"}
         for name in ("index.html", "app.js", "style.css"):
             text = read_web(name)
             self.assertNotIn("http://", text, f"{name} references http://")
-            self.assertNotIn("https://", text, f"{name} references https://")
+            found = set(re.findall(r"https?://[^\s\"'<>)]+", text))
+            unexpected = found - allowed_html_urls if name == "index.html" else found
+            self.assertEqual(
+                unexpected,
+                set(),
+                f"{name} references unexpected external URLs: {sorted(unexpected)}",
+            )
 
     def test_only_local_asset_wiring_and_containers(self) -> None:
         html = read_web("index.html")

@@ -2,13 +2,13 @@
 
 > 让 AI 各司其职，协作交付。
 
-更新日期：2026-12-28
+更新日期：2026-12-29
 
 本文件是项目当前状态快照（M6 及之后），只转述仓库已登记事实，不产生新的验收结论。逐项证据与历史见 [CHANGELOG.md](CHANGELOG.md)、[doc/TEAMCRAFT_2_0_M0_REVIEW.md](doc/TEAMCRAFT_2_0_M0_REVIEW.md)（§12.x 登记）与 [doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md](doc/TEAMCRAFT_2_0_ACCEPTANCE_SUMMARY.md)；使用方式见 [README.zh-CN.md](README.zh-CN.md) / [README.md](README.md)。
 
 ## 当前状态
 
-- **版本**：`0.2.1`（2026-12-06 补丁版本，尚未上传公共包索引）；首个正式版本 `0.2.0`（2026-11-30）。发布流程见 [doc/RELEASING.md](doc/RELEASING.md)。
+- **版本**：`0.3.0`（2026-12-29，GitHub Release `v0.3.0`，尚未上传公共包索引）；此前正式版本 `0.2.0`（2026-11-30）与 `0.2.1`（2026-12-06）。发布流程见 [doc/RELEASING.md](doc/RELEASING.md)。
 - **里程碑**：M2–M6 共 34 项全部登记「验收通过（含范围限定）」（2026-11-29 统计，验收摘要 §2.6）。「验收通过」仅指里程碑交付层面；外部条件（真实云端 E2E、GAP-7 人类第二方评审、CEO ack 等）仍逐条保留在验收摘要 §3。
 - **后 2.0 工作流**：Lane A–E（用量计量、云门禁与云决策、Codex native 对账、worker 停稳 Wake、OpenCode 只读 reader 与隔离实机验证）已实现并分范围登记（验收摘要 §2.7）；Lane A–D 已登记独立只读 tester PASS（§12.68），Lane E 有 CTO 只读评审 approve 与隔离实机 harness 账本验证。
 - **CEO Protocol 1.1.0**：由 `8edaa2b` 准备，2026-12-17 运行库 reset/reinit 后由新 CEO 初始化 pin 住并生效（§12.67）；`receipt_source=assumed_default` 是临时假设，不是 host-trusted receipt。

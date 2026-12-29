@@ -16,7 +16,7 @@ __all__ = [
 DISTRIBUTION_NAME = "teamcraft"
 
 # Last-resort version when neither the source checkout's ``pyproject.toml`` nor installed distribution metadata can resolve a value.
-FALLBACK_VERSION = "0.2.1"
+FALLBACK_VERSION = "0.3.0"
 
 # Line-anchored ``version = "..."`` (double or single quotes) key matcher.
 _VERSION_KEY_RE = re.compile(

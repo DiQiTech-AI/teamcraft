@@ -2,14 +2,18 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的组织方式，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-`0.2.0` 为首个正式版本（2026-11-30）；`0.2.1` 为其后的补丁版本（2026-12-06），尚未上传公共包索引。本文件只记录仓库中已经存在的能力，不补写历史日期或未发生的发布记录。发布步骤见 [doc/RELEASING.md](doc/RELEASING.md)。
+`0.3.0` 为当前正式发布版本（2026-12-29），由人类 release manager 授权创建注解 tag `v0.3.0` 与 GitHub Release；此前历史版本为 `0.2.0`（2026-11-30）与 `0.2.1`（2026-12-06）。本文件只记录仓库中已经存在的能力，不补写历史日期或未发生的发布记录。发布步骤见 [doc/RELEASING.md](doc/RELEASING.md)。
 
 ## [Unreleased]
 
-更新日期：2026-12-28
+## [0.3.0] - 2026-12-29
 
 ### Added
 
+- `3c54fc5` 在 `README.md` 与 `README.zh-CN.md` 新增支持暗色/亮色主题自动切换的 Star History 历史曲线图。
+- `2b51cd8` 在统一 Web 运行台顶栏新增 GitHub 仓库入口链接及对应测试覆盖。
+- `1d430ad` 全面精简 `doc/TEAMCRAFT_BEST_PRACTICES.md`（289 行 → 122 行），新增完整对应英文版 `doc/TEAMCRAFT_BEST_PRACTICES.en.md` 并同步 README / `.gitignore` 链接。
+- `924a91e` 在 `estimates.exact_savings` 新增增量部分下界字段（`known_avoided_cloud_cost_microunits`、`known_estimated_cloud_cost_microunits`、`known_currency`、`known_estimated_saved_ratio`、`unpriced_local_models`、`unpriced_cloud_models`）并在统一 Web 运行台总览与用量节省面板展示覆盖条数与未定价模型提示（100% 保持严格 `null` 语义不变；新增 `tests/test_partial_savings_lower_bound.py`）。
 - §12.103（2026-12-28，`6fcd5de`）审批绑定的云端调度启动支持 `teamctl cloud-decide --reasoning-effort`。仅 `approve` 可指定一次。Codex 支持 `low/medium/high/xhigh`，Agy 要求匹配型号后缀，Claude 仅支持 `low/medium/high`，OpenCode/DeepSeek 拒绝显式强度。新增 25 项调度回归测试。
 - `7be9f4a`、`8a3021d`、`62fc7c8` 新增会话模型探测与推理强度推导、拓扑卡片多行 Prompt 和 CEO 实时阶段摘要。`teamctl complete` 与 `release` 新增 `--close-pane`，可关闭空闲窗格。
 - `bdcff96` 宿主机 `console_worker` 自动补采因沙箱拒绝访问而缺失的用量账本。
