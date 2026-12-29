@@ -128,6 +128,16 @@ python3 -m teamcraft.supervisor stop
 - [Releasing Guide](doc/RELEASING.md) — Versioning and release checklist
 - [Project Progress](PROGRESS.md) & [Changelog](CHANGELOG.md) — Detailed delivery history
 
+## Star History
+
+<a href="https://www.star-history.com/#DiQiTech-AI/teamcraft&Date" target="_blank" rel="noopener noreferrer">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=diqitech-ai/teamcraft&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=diqitech-ai/teamcraft&type=Date&theme=light" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=diqitech-ai/teamcraft&type=Date" />
+  </picture>
+</a>
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).

@@ -127,6 +127,16 @@ python3 -m teamcraft.supervisor stop
 - [发布流程](doc/RELEASING.md) — 版本策略与发布检查清单
 - [项目进展](PROGRESS.md) 与 [变更日志](CHANGELOG.md) — 详细演进与交付记录
 
+## Star History
+
+<a href="https://www.star-history.com/#DiQiTech-AI/teamcraft&Date" target="_blank" rel="noopener noreferrer">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=diqitech-ai/teamcraft&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=diqitech-ai/teamcraft&type=Date&theme=light" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=diqitech-ai/teamcraft&type=Date" />
+  </picture>
+</a>
+
 ## 许可证
 
 Apache License 2.0，详见 [LICENSE](LICENSE)。
