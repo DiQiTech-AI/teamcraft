@@ -22,6 +22,8 @@ name: CI
     branches: ["**"]
     paths-ignore:
       - "assets/**"
+      - "site/**"
+      - ".github/workflows/pages.yml"
       - "README.md"
       - "README.*.md"
       - "doc/**"
@@ -30,6 +32,8 @@ name: CI
   pull_request:
     paths-ignore:
       - "assets/**"
+      - "site/**"
+      - ".github/workflows/pages.yml"
       - "README.md"
       - "README.*.md"
       - "doc/**"
