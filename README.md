@@ -6,6 +6,10 @@
   <strong>Specialized AI agents, working as one delivery team.</strong>
 </p>
 
+<p align="center">
+  <a href="https://nipunaranasinghe.github.io/awesome-ai-agents/#emerging?q=TeamCraft"><img src="https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da" alt="Emerging in Awesome AI Agents"></a>
+</p>
+
 TeamCraft (`teamcraft`) is a local-first, stateful AI software team orchestrator built on <a href="https://github.com/herdrdev/herdr" target="_blank" rel="noopener noreferrer">Herdr</a>. Start with a single CEO agent, then assemble CTO, Developer, Designer, Tester, or custom specialists on demand—each running in its own pane with clear file ownership, live observability, and human-in-the-loop delivery control.
 
 <p align="center">
